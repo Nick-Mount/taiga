@@ -839,8 +839,9 @@ impl World {
         if flow.turnover != Some(self.turnover) {
             self.come_near(&mut flow, centers);
         }
-        // It may have been emptied again since.
-        let is_there = |(p, poured): (IVec3, bool)| (p, poured && self.is_wet_at(p));
+        // It may have been emptied again since, and even filled once more, which counts once.
+        let mut counted = HashSet::default();
+        let is_there = |(p, poured): (IVec3, bool)| (p, poured && self.is_wet_at(p) && counted.insert(p));
         let touched: Vec<_> = std::mem::take(&mut flow.touched).into_iter().map(is_there).collect();
         for (p, poured) in touched {
             self.change_column(&mut flow, p, poured);
@@ -1545,6 +1546,30 @@ mod tests {
             tick(&mut sim);
             assert!((left - water(&sim)).abs() < 0.05, "{block:?}: {left}, {}", water(&sim));
         }
+    }
+
+    #[test]
+    fn water_poured_again_before_it_moves_counts_once() {
+        let pours = |times: usize| {
+            let mut sim = made::sim(1, 1);
+            sim.world.prepare(0, 0);
+            let p = IVec3::Y * (made::GROUND + 20);
+            for (x, z) in (-1..=1).flat_map(|x| (-1..=1).map(move |z| (x, z))) {
+                (-1..=5).for_each(|y| sim.world.set(p + IVec3::new(x, y, z), Block::Stone));
+            }
+            let tick = |sim: &mut Sim| (0..60).for_each(|i| sim.world.tick_water(&[ChunkPos::new(0, 0)], i));
+            (0..5).for_each(|y| sim.world.set(p + IVec3::Y * y, Block::Air));
+            (0..2).for_each(|y| sim.world.set(p + IVec3::Y * y, Block::Water));
+            tick(&mut sim);
+            for _ in 0..times {
+                sim.world.empty(p + IVec3::Y * 3);
+                sim.world.set(p + IVec3::Y * 3, Block::Water);
+            }
+            tick(&mut sim);
+            sim.world.flow.pool_at(p).map_or(0.0, |i| sim.world.flow.pools[i as usize].water)
+        };
+        let (none, once, thrice) = (pours(0), pours(1), pours(3));
+        assert!(once > none + 0.5 && (once - thrice).abs() < 0.05, "{none}, {once}, {thrice}");
     }
 
     #[test]
