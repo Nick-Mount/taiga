@@ -279,12 +279,14 @@ impl World {
 
     /// Whether snow gets through a cell, or lies in it.
     fn lets_snow_past(&self, p: IVec3) -> bool {
-        self.at(p).is_some_and(|b| lets_snow_by(b) || self.covering(p).is_some())
+        // Ice around a block doesn't.
+        self.at(p).is_some_and(|b| (lets_snow_by(b) || self.covering(p).is_some()) && !self.is_iced_with(p, b))
     }
 
     /// What it lands on from there, and what's under the snow that's there already.
-    fn floor_under(&self, mut p: IVec3) -> IVec3 {
-        while p.y > 0 && (self.lets_snow_past(p) || self.lets_fall_past(p)) {
+    pub(crate) fn floor_under(&self, mut p: IVec3) -> IVec3 {
+        let is_iced = |p: IVec3| self.at(p).is_some_and(|b| self.is_iced_with(p, b));
+        while p.y > 0 && !is_iced(p) && (self.lets_snow_past(p) || self.lets_fall_past(p)) {
             p.y -= 1;
         }
         p

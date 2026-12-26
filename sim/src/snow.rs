@@ -1059,7 +1059,7 @@ impl World {
 
     /// The floor that wind gets to from over the one beside it, at most a block higher or lower, and whether
     /// there's a closed door on it.
-    fn floor_beside(&self, floor: IVec3, side: IVec3) -> Option<(IVec3, bool)> {
+    pub(crate) fn floor_beside(&self, floor: IVec3, side: IVec3) -> Option<(IVec3, bool)> {
         let mut p = floor + side + IVec3::Y * 2;
         let mut door = false;
         // Snow that's up to here closes it, but not what lies below.
@@ -1068,6 +1068,9 @@ impl World {
         }
         while p.y >= floor.y - 1 {
             let block = self.at(p)?;
+            if self.is_iced_with(p, block) {
+                break;
+            }
             door |= block.is_door() && !block.is_open_door();
             let built = block == Block::PackedSnow;
             if !(lets_snow_by(block) || block.is_door() || (self.covering(p).is_some() && !built)) {
@@ -1075,7 +1078,10 @@ impl World {
             }
             p.y -= 1;
         }
-        let found = (floor.y - 1..=floor.y + 1).contains(&p.y) && self.at(p)?.is_solid();
+        let found = (floor.y - 1..=floor.y + 1).contains(&p.y) && {
+            let block = self.at(p)?;
+            block.is_solid() || self.is_iced_with(p, block)
+        };
         found.then_some((p, door))
     }
 

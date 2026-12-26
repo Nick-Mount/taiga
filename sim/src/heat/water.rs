@@ -181,9 +181,8 @@ impl World {
     fn surface(&self, pos: ChunkPos) -> impl Iterator<Item = IVec3> + use<> {
         let chunk = self.chunks.get(&pos).cloned();
         let mut soaked = [None; (SIZE * SIZE) as usize];
-        for p in self.fills.get(&pos).into_iter().flat_map(|fills| fills.keys()).filter(|&&p| self.is_soaked(p)) {
-            let top = &mut soaked[nth_column(p.x, p.z)];
-            *top = (*top).max(Some(p.y));
+        for ((x, z), (y, _)) in self.soaked_tops(pos) {
+            soaked[nth_column(x, z)] = Some(y);
         }
         (0..SIZE * SIZE).map(|i| (i / SIZE, i % SIZE)).map(move |(x, z)| {
             let y = chunk.as_ref().map_or(WATER_LEVEL, |c| c.water_top_with(x, z, soaked[nth_column(x, z)]));
@@ -448,6 +447,25 @@ mod tests {
         sim.world.disturbed.clear();
         sim.world.open_ice(p);
         assert!(!sim.world.disturbed.is_empty());
+    }
+
+    #[test]
+    fn ice_around_a_block_stops_snow_and_the_camera() {
+        for block in [Block::Fence, Block::Ladder] {
+            let (mut sim, p, becomes) = around(block);
+            let beside = p + IVec3::X;
+            sim.world.set(beside, Block::Stone);
+            let above = p + IVec3::Y * 3;
+            // Not right over the post.
+            let from = above.as_vec3() + Vec3::new(0.15, 0.0, 0.15);
+            becomes(&mut sim.world, 5.0, 0.0);
+            assert_ne!(sim.world.floor_under(above), p, "{block:?}");
+            becomes(&mut sim.world, 0.0, 1.5);
+            assert_eq!(sim.world.floor_under(above), p, "{block:?}");
+            assert_eq!(sim.world.floor_beside(beside, IVec3::NEG_X), Some((p, false)), "{block:?}");
+            let far = sim.room_toward(from.into(), Vec3::NEG_Y, 9.0, 0.01);
+            assert!((far - 2.0 - (1.0 - crate::water::FULL)).abs() < 0.05, "{block:?}: {far}");
+        }
     }
 
     #[test]

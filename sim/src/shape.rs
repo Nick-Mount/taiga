@@ -94,11 +94,15 @@ impl World {
             }
             _ => shape,
         };
-        if self.at(p).is_some_and(|block| self.is_iced_with(p, block)) {
-            // The block in the ice has to come out first.
-            aimed_at.push(Part::between(Vec3::ZERO, Vec3::ONE.with_y(FULL)).moved(p.as_vec3()));
-        }
+        // The block in the ice has to come out first.
+        aimed_at.extend(self.ice_shape(p));
         aimed_at
+    }
+
+    /// The ice around the block in a cell, if there's some that carries.
+    pub(crate) fn ice_shape(&self, p: IVec3) -> Option<Part> {
+        let is_iced = self.at(p).is_some_and(|block| self.is_iced_with(p, block));
+        is_iced.then(|| Part::between(Vec3::ZERO, Vec3::ONE.with_y(FULL)).moved(p.as_vec3()))
     }
 }
 
