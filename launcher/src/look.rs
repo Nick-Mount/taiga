@@ -33,7 +33,7 @@ pub fn set(context: &Context) {
     context.set_theme(egui::Theme::Dark);
     context.all_styles_mut(|style| {
         style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-        style.spacing.scroll = egui::style::ScrollStyle::thin();
+        style.spacing.scroll = egui::style::ScrollStyle::floating();
         let look = &mut style.visuals;
         look.panel_fill = SPACE;
         look.extreme_bg_color = SPACE;

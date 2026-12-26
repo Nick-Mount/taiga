@@ -386,7 +386,7 @@ impl App {
             let (status, version) = match way {
                 Way::Asking => ("Asking which version it needs...".into(), None),
                 Way::Ready(version) => (version.to_string(), Some(version)),
-                Way::Get(version) => (format!("{version}, not downloaded yet"), Some(version)),
+                Way::Get(version) => (format!("Gets {version} first"), Some(version)),
                 Way::No(why) => (why, None),
             };
             let name = server.name.as_deref().unwrap_or(&server.address);
@@ -394,7 +394,7 @@ impl App {
             ui.painter().rect_filled(area, 0.0, BUTTON);
             // Those they've joined are forgotten in the game, as that also has the password.
             let can_forget = !server.was_joined;
-            let button = Rect::from_min_max(pos2(area.right() - 62.0, area.top()), area.max);
+            let button = Rect::from_min_max(pos2(area.right() - 82.0, area.top()), area.max);
             let left =
                 if version.is_some() { button.left() } else { area.right() - if can_forget { 24.0 } else { 0.0 } };
             let text = Rect::from_min_max(area.min + vec2(10.0, 0.0), pos2(left - 6.0, area.bottom()));
@@ -703,7 +703,7 @@ fn text(ui: &mut Ui, spans: &[Span], font: &FontId, color: Color32) {
         for span in spans {
             let text = egui::RichText::new(&span.text).font(font.clone());
             match &span.link {
-                Some(to) => drop(ui.hyperlink_to(text, to)),
+                Some(to) => drop(ui.hyperlink_to(text.color(YELLOW).underline(), to)),
                 None => drop(ui.label(text.color(if span.is_strong { YELLOW } else { color }))),
             }
         }
