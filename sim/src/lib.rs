@@ -21,6 +21,7 @@ mod boulders;
 mod bow;
 pub mod burrows;
 mod by_chunk;
+mod by_seed;
 mod carcasses;
 mod cave_life;
 pub mod caves;
