@@ -43,8 +43,10 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           # Without a release of its own, it's for the newest there is.
-          newest=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '.[0].tag_name')
-          docker build -t "$IMAGE:$TAG" site --build-arg "VERSION=${VERSION:-${newest#v}}" \
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | .tag_name')
+          newest=$(sed -n 's/^v//p' <<< "$tags" | sed -n 1p)
+          launcher=$(sed -n 's/^launcher-v//p' <<< "$tags" | sort -V | tail -n 1)
+          docker build -t "$IMAGE:$TAG" site --build-arg "VERSION=${VERSION:-$newest}" --build-arg "LAUNCHER=$launcher" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
             --label "org.opencontainers.image.url="
@@ -61,7 +63,7 @@ jobs:
           downloads=$(grep -o 'https://[^"]*/download/[^"]*' page.html | sort -u)
           test "$(wc -l <<< "$downloads")" = 3
           # A new release gets its Mac download a bit later.
-          if [ -n "$VERSION" ]; then downloads=$(grep -v -- '-mac\.' <<< "$downloads"); fi
+          if [ -n "$VERSION" ]; then downloads=$(grep -v '/v.*-mac\.' <<< "$downloads"); fi
           for download in $downloads; do curl -fsSIL --retry 3 "$download" -o /dev/null; done
       - name: Publish
         if: github.event_name != 'pull_request'

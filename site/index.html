@@ -122,9 +122,9 @@
       <p class="version">{version}</p>
     </div>
     <nav aria-label="Download">
-      <a href="https://github.com/thetazero/taiga/releases/download/v{version}/taiga-{version}-windows.zip">Windows</a>
-      <a href="https://github.com/thetazero/taiga/releases/download/v{version}/taiga-{version}-mac.zip">Mac</a>
-      <a href="https://github.com/thetazero/taiga/releases/download/v{version}/taiga-{version}-linux.tar.gz">Linux</a>
+      <a href="https://github.com/thetazero/taiga/releases/download/launcher-v{launcher}/taiga-launcher-windows.exe">Windows</a>
+      <a href="https://github.com/thetazero/taiga/releases/download/launcher-v{launcher}/taiga-launcher-mac.zip">Mac</a>
+      <a href="https://github.com/thetazero/taiga/releases/download/launcher-v{launcher}/taiga-launcher-linux.tar.gz">Linux</a>
     </nav>
   </header>
   <figure class="whole"><img src="pictures/rain.webp" srcset="pictures/rain-small.webp 1200w, pictures/rain.webp 2560w" alt="Two people row on a lake, in the rain, by a wooden house with a red roof, a greenhouse and a pier"></figure>
@@ -149,21 +149,21 @@
   <footer>
     <p class="version">{version}</p>
     <nav aria-label="Download">
-      <a href="https://github.com/thetazero/taiga/releases/download/v{version}/taiga-{version}-windows.zip">Windows</a>
-      <a href="https://github.com/thetazero/taiga/releases/download/v{version}/taiga-{version}-mac.zip">Mac</a>
-      <a href="https://github.com/thetazero/taiga/releases/download/v{version}/taiga-{version}-linux.tar.gz">Linux</a>
+      <a href="https://github.com/thetazero/taiga/releases/download/launcher-v{launcher}/taiga-launcher-windows.exe">Windows</a>
+      <a href="https://github.com/thetazero/taiga/releases/download/launcher-v{launcher}/taiga-launcher-mac.zip">Mac</a>
+      <a href="https://github.com/thetazero/taiga/releases/download/launcher-v{launcher}/taiga-launcher-linux.tar.gz">Linux</a>
     </nav>
     <details>
       <summary>Other versions</summary>
-      <p>To play together, everyone needs the same version.</p>
+      <p>The launcher gets the game, and the version that a server needs. This is for without it: to play together, everyone needs the same version.</p>
       <ul><li><a href="https://github.com/thetazero/taiga/releases">All of them are on GitHub</a></li></ul>
     </details>
   </footer>
 </main>
 <dialog aria-labelledby="mac">
   <h2 id="mac">Your Mac won't trust this</h2>
-  <p>Apple wants $99 a year to call an app trusted. I'm not paying that, so your Mac blocks the game if your browser downloads it.</p>
-  <p>This gets around it. Open Terminal, paste this and press Enter. It downloads the game to your home folder and starts it:</p>
+  <p>Apple wants $99 a year to call an app trusted. I'm not paying that, so your Mac blocks this if your browser downloads it.</p>
+  <p>This gets around it. Open Terminal, paste this and press Enter. It downloads it to your home folder and starts it:</p>
   <code></code>
   <div><button type="button" class="copy">Copy</button><button type="button" class="close">Close</button></div>
   <p>Or <a>download it</a> anyway: open it once, then choose "Open Anyway" in System Settings, under Privacy &amp; Security.</p>
@@ -204,7 +204,8 @@
     if (!link || mac.contains(link) || event.ctrlKey || event.metaKey || event.shiftKey) return;
     event.preventDefault();
     const folder = link.href.split('/').pop().replace('.zip', '');
-    command.textContent = `cd ~ && curl -fL ${link.href} -o taiga.zip && unzip -oq taiga.zip && ./${folder}/taiga`;
+    const start = folder === 'taiga-launcher-mac' ? 'open "Taiga Launcher.app"' : `./${folder}/taiga`;
+    command.textContent = `cd ~ && curl -fL ${link.href} -o taiga.zip && unzip -oq taiga.zip && ${start}`;
     mac.querySelector('a').href = link.href;
     copy.textContent = 'Copy';
     mac.showModal();
@@ -224,7 +225,8 @@
   const versions = document.querySelector('details');
   versions.addEventListener('toggle', async () => {
     const answer = await fetch('https://api.github.com/repos/thetazero/taiga/releases?per_page=100').catch(() => null);
-    const releases = answer?.ok ? await answer.json() : [];
+    // Not the launcher's.
+    const releases = (answer?.ok ? await answer.json() : []).filter(({ tag_name }) => tag_name.startsWith('v'));
     const lines = releases.map(({ tag_name, published_at, assets }) => {
       const version = tag_name.slice(1), live = version === '{version}';
       const line = make('li', '', { className: live ? 'live' : '' });

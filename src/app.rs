@@ -12,7 +12,6 @@ use crate::map::Map;
 use crate::menu::{self, Menu, Page};
 use crate::perspective::Perspective;
 use crate::render::Renderer;
-use crate::servers::{self, Server};
 use crate::settings::{self, Identity, Settings};
 use crate::sight::Sight;
 use crate::signs::Writing;
@@ -28,6 +27,7 @@ use taiga_sim::chat::type_message;
 use taiga_sim::news::{Answer, Question};
 use taiga_sim::player::FASTEST_FLIGHT;
 use taiga_sim::server::Start;
+use taiga_sim::servers::{self, Server};
 use taiga_sim::{
     Action, Character, Client, HOTBAR, Input, LOAD_RADIUS, Land, Lookout, Move, NOT_LISTED, OFF_HAND, ON_CURSOR,
     Refusal, Sim, UNNAMED, Wait,
@@ -53,10 +53,21 @@ const SCROLL_STEP: f32 = 40.0;
 /// How fast the view behind the main menu turns, in radians per second.
 const MENU_TURN: f32 = 0.02;
 
-/// Play, from the main menu, or in this world right away.
-pub fn run(world: Option<&Path>) {
+/// Where to go as the game starts.
+pub enum To<'a> {
+    Menu,
+    /// In this file.
+    World(&'a Path),
+    /// At this address.
+    Server(&'a str),
+}
+
+pub fn run(to: To) {
     // Before it goes to another folder.
-    let world = world.map(|file| std::path::absolute(file).expect("it's the name of a file"));
+    let world = match to {
+        To::World(file) => Some(std::path::absolute(file).expect("it's the name of a file")),
+        _ => None,
+    };
     kept::go_there();
     crash::report_to(crash::FOLDER.into(), "taiga");
     let event_loop = EventLoop::new().expect("couldn't connect to the display");
@@ -69,6 +80,9 @@ pub fn run(world: Option<&Path>) {
         eprintln!("couldn't open {}: {error}", file.display());
         std::process::exit(1);
     }
+    if let To::Server(address) = to {
+        app.bound_for = Some(servers::plain(address.trim()));
+    }
     if app.joining.is_none() {
         if let Some(report) = crash::take_new(Path::new(crash::FOLDER)) {
             app.show(Page::Crashed, None);
@@ -77,6 +91,8 @@ pub fn run(world: Option<&Path>) {
             }
         } else if app.identity.character.is_none() {
             app.show(Page::Character { paused: false }, None);
+        } else {
+            app.go_on(None);
         }
     }
     event_loop.run_app(&mut app).expect("the window failed");
@@ -170,6 +186,8 @@ struct App {
     shown: Option<(Instant, Vec2)>,
     /// The file with the servers that they've joined.
     servers: PathBuf,
+    /// The server that the game was started to join, until it's on the way there: first it may have to be known who they are.
+    bound_for: Option<String>,
     /// Once something was copied. On Linux, that's gone once this is.
     clipboard: Option<arboard::Clipboard>,
     /// Looks for worlds that are open on this network, while they can be picked.
@@ -299,6 +317,7 @@ impl App {
             identity,
             shown: None,
             servers: servers::file(),
+            bound_for: None,
             clipboard: None,
             lookout: None,
             joining: None,
@@ -498,7 +517,8 @@ impl App {
             menu::Action::Show(page) => {
                 let page = self.after_crash(page);
                 let error = self.save_character().or(self.save_settings());
-                self.show(page, error);
+                self.show(page, None);
+                self.go_on(error);
             }
             menu::Action::Switch(setting) => {
                 if let hud::Screen::Menu(menu) = &mut self.mode {
@@ -651,6 +671,22 @@ impl App {
             screen.renderer.perspective = Perspective::First;
         }
         self.show(Page::Main, error);
+    }
+
+    /// Join the server that the game was started for, once nothing else comes first. If something went wrong, say that instead.
+    fn go_on(&mut self, error: Option<String>) {
+        if let (Some(_), hud::Screen::Menu(menu)) = (&error, &mut self.mode) {
+            menu.error = error;
+        } else if let Some(address) = self.next_stop() {
+            self.show(Page::Play, None);
+            self.join(address, None);
+        }
+    }
+
+    /// That server, if nothing else comes first. It's only told once.
+    fn next_stop(&mut self) -> Option<String> {
+        let is_free = matches!(&self.mode, hud::Screen::Menu(menu) if menu.page() == Page::Main);
+        self.bound_for.take_if(|_| is_free)
     }
 
     /// Go to the world at this address, with the password that was typed, or else the one that's saved. That takes a while,
@@ -1691,6 +1727,20 @@ mod tests {
         assert!(app.joining.is_none());
         start(&mut app, Start::Made(1));
         pass_until(&mut app, is_played);
+    }
+
+    #[test]
+    fn started_for_a_server_it_goes_there_once_it_is_known_who_they_are() {
+        let mut app = new_app(39);
+        let (_host, address) = elsewhere(None);
+        // What the launcher asks it first.
+        assert!(taiga_sim::version_needed(&address).unwrap().starts_with("dev-"));
+        app.bound_for = Some(address.clone());
+        app.show(Page::Character { paused: false }, None);
+        assert_eq!(app.next_stop(), None);
+        app.show(Page::Main, None);
+        assert_eq!(app.next_stop(), Some(address));
+        assert_eq!(app.next_stop(), None);
     }
 
     #[test]

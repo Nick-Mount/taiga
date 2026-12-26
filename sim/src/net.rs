@@ -119,6 +119,29 @@ fn wrong_version(said: &str, needed: &str, name: &str) -> Option<String> {
     (version != needed).then(|| format!("it needs version {name}, and you have {theirs}"))
 }
 
+/// What `wrong_version` said is needed. Servers of any version may have said it.
+fn needed_by(why: &str) -> Option<&str> {
+    Some(why.strip_prefix("it needs version ")?.split_once(',')?.0)
+}
+
+/// What version of the game the server at this address lets in, like 0.8.0. For the launcher, which isn't any version of it.
+pub fn version_needed(address: &str) -> Result<String, String> {
+    let ask = |stream: TcpStream| -> io::Result<Welcome> {
+        prepare(&stream)?;
+        Writer::new(stream.try_clone()?)?.send(&Hello { version: told_version("0", "a launcher"), was: 0 })?;
+        // It only refuses.
+        Reader::new(stream, MOST_ASKED)?.receive()
+    };
+    let stream = connect(address).map_err(|refusal| match refusal {
+        Refusal::Gone(why) | Refusal::Other(why) => why,
+        Refusal::Password { .. } => unreachable!("nothing was asked yet"),
+    })?;
+    match ask(stream) {
+        Ok(Welcome::Refused(why)) => needed_by(&why).map(str::to_string).ok_or(why),
+        _ => Err("there's no world there".into()),
+    }
+}
+
 /// Who a server lets in. By default, that's anyone.
 #[derive(Default)]
 pub struct Guard {
@@ -535,17 +558,8 @@ pub(crate) struct Joined {
     pub thread: JoinHandle<()>,
 }
 
-/// Connect to a server at an address, which may be a name, and have a port. `was` is what the player was known by before
-/// there were keys. If it isn't open yet, or they're out, this waits until they're let in. Others who wait for it to open are
-/// told their `name`. `tell` is told what they wait for, and returns whether to go on.
-pub(crate) fn join(
-    address: &str,
-    key: &Key,
-    was: PlayerId,
-    password: Option<&str>,
-    name: &str,
-    mut tell: impl FnMut(Wait) -> bool,
-) -> Result<Joined, Refusal> {
+/// Reach whoever listens at an address, which may be a name, and have a port.
+fn connect(address: &str) -> Result<TcpStream, Refusal> {
     let address = address.trim();
     let found = address.to_socket_addrs().or_else(|_| (address, PORT).to_socket_addrs());
     let found: Vec<_> = found.map_err(|_| Refusal::Gone("there's no such address".into()))?.collect();
@@ -556,7 +570,21 @@ pub(crate) fn join(
             break;
         }
     }
-    let stream = connected?;
+    connected
+}
+
+/// Join the server at an address. `was` is what the player was known by before there were keys. If it isn't open yet, or
+/// they're out, this waits until they're let in. Others who wait for it to open are told their `name`. `tell` is told what
+/// they wait for, and returns whether to go on.
+pub(crate) fn join(
+    address: &str,
+    key: &Key,
+    was: PlayerId,
+    password: Option<&str>,
+    name: &str,
+    mut tell: impl FnMut(Wait) -> bool,
+) -> Result<Joined, Refusal> {
+    let stream = connect(address)?;
     let greet = || -> io::Result<_> {
         prepare(&stream)?;
         let mut writer = Writer::new(stream.try_clone()?)?;
@@ -623,6 +651,9 @@ mod tests {
         assert_eq!(why("11").unwrap(), "it needs version 0.4.0, and you have an older one");
         // Only what's in it counts, not what it's called.
         assert!(why(&told_version("12", "dev-1a2b3c4d")).is_none());
+        // And the launcher gets that version.
+        assert_eq!(needed_by(&why("0 a launcher").unwrap()), Some("0.4.0"));
+        assert_eq!(needed_by("you aren't on its whitelist"), None);
     }
 
     #[test]

@@ -127,6 +127,7 @@ pub mod schematic;
 mod seats;
 mod senses;
 pub mod server;
+pub mod servers;
 pub mod shape;
 pub mod signs;
 mod skies;
@@ -205,7 +206,7 @@ pub const LOAD_RADIUS: i32 = 16;
 pub const FAR_VIEW: i32 = 2048;
 
 pub use nearby::{Lookout, Nearby};
-pub use net::{Guard, LONGEST_PASSWORD, NOT_LISTED, PORT, Refusal, fits_password};
+pub use net::{Guard, LONGEST_PASSWORD, NOT_LISTED, PORT, Refusal, fits_password, version_needed};
 pub use opening::{Crowd as Waiting, Opening, countdown};
 pub use players::{Crowd, Person, PlayerId, Someone, UNNAMED};
 pub use point::{Flat, Point};

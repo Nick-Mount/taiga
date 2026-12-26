@@ -1,6 +1,6 @@
 # taiga
 
-A block game about surviving a taiga winter, alone or with friends. Download it for Windows, Mac or Linux from [taiga.losha.dev](https://taiga.losha.dev).
+A block game about surviving a taiga winter, alone or with friends. Get the launcher for Windows, Mac or Linux from [taiga.losha.dev](https://taiga.losha.dev): it gets the game, and keeps it up to date.
 
 ## Build
 
