@@ -158,10 +158,13 @@ impl Neighborhood {
                                 // It's a bit lower than other ice, so that what's in it shows. Snow lies on both.
                                 let is_buried = self.buried.get(&(at + IVec3::Y)).is_some_and(|&layers| layers > 0);
                                 let is_under_snow = is_buried || blocks.get(p + IVec3::Y).snow().is_some();
-                                let high = if is_under_snow { 1.0 } else { FULL };
+                                let high = if is_under_snow { 1.0 - ICE_ENDS } else { FULL };
                                 let (light, layer) = (plain_light(&blocks, p + IVec3::Y), textures::layer(ice, 1));
-                                let to = Vec3::new(1.0, high, 1.0);
-                                add_box(&mut mesh.solid, Vec3::ZERO, to, layer, light, |p| base + p);
+                                // It ends right before the sides of the cell, where those of the block in it may be.
+                                let ends = |out: IVec3| if blocks.has_ice(p + out) { 0.0 } else { ICE_ENDS };
+                                let from = Vec3::new(ends(IVec3::NEG_X), ends(IVec3::NEG_Y), ends(IVec3::NEG_Z));
+                                let to = Vec3::new(1.0 - ends(IVec3::X), high, 1.0 - ends(IVec3::Z));
+                                add_box(&mut mesh.solid, from, to, layer, light, |p| base + p);
                             }
                             Some(water) => add_block(&mut mesh, &blocks, self.pos, p, water, 0),
                             None => {}
@@ -459,6 +462,10 @@ impl Looseness {
         self.from_logs[Self::index(corner)].min(high.clamp(0, LOOSE) as u8 * 10)
     }
 }
+
+/// How far ice around a block is from the sides of its cell, or it'd flicker where the block gets there too. Thin logs end a bit
+/// before those themselves.
+const ICE_ENDS: f32 = 0.008;
 
 /// Whether there's air over water. Also under a block that's right over a lake, as the surface is a bit lower than that.
 /// But not under one that's down in it: water is pressed against that, unless it's known to be less full.
@@ -1590,6 +1597,7 @@ mod tests {
     use taiga_sim::chunk::all_columns;
     use taiga_sim::hash::HashMap;
     use taiga_sim::shape::in_snow;
+    use taiga_sim::water::kept;
 
     const P: IVec3 = IVec3::splat(8);
     /// It takes long to make.
@@ -2067,7 +2075,10 @@ mod tests {
                     for layers in [0, 1, 3, 4, 8].into_iter().filter(|&n| n <= most) {
                         // What's random is different elsewhere.
                         let is_random = block.is_dug_out() || block.is_campfire();
-                        for p in [P, IVec3::new(5, 8, 10)].into_iter().take(if is_random { 2 } else { 1 }) {
+                        let at = [P, IVec3::new(5, 8, 10)].into_iter().take(if is_random { 2 } else { 1 });
+                        // In ice, it's enough to look at it by itself.
+                        let in_ice = (block.holds_water() && places.is_empty() && layers == 0).then_some((P, true));
+                        for (p, is_iced) in at.map(|p| (p, false)).chain(in_ice) {
                             let mut chunk = Chunk::default();
                             chunk.set(p.x, p.y, p.z, block);
                             // The ground hides what's under it.
@@ -2109,7 +2120,7 @@ mod tests {
                                 pos: ChunkPos::new(0, 0),
                                 chunks,
                                 buried: buried.into_iter().map(|p| (p, layers)).collect(),
-                                fills: Places::default(),
+                                fills: is_iced.then_some((p, kept(14, Block::Ice))).into_iter().collect(),
                                 stripped: PlaceSet::default(),
                             };
                             for (at, way, textures) in
@@ -2121,7 +2132,7 @@ mod tests {
                                 }
                                 let at = at - p.as_vec3();
                                 failed.push(format!(
-                                    "{block:?} next to {other:?} at {places:?} in {layers} snow: {at}, facing {way}, {textures:?}"
+                                    "{block:?} next to {other:?} at {places:?} in {layers} snow, in ice: {is_iced}: {at}, facing {way}, {textures:?}"
                                 ));
                             }
                         }

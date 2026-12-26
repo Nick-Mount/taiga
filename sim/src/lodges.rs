@@ -716,13 +716,12 @@ impl Sim {
     /// it a while.
     fn break_through(&mut self, animal: &mut Animal, p: IVec3) -> bool {
         match self.world.ice_in(p) {
-            // Around a block it isn't dug, or they'd dig at that.
-            Some(ice) if ice == Block::ThinIce || self.world.is_soaked(p) => {
-                self.block_noise(Sound::Break, ice, p);
+            Some(Block::ThinIce) => {
+                self.block_noise(Sound::Break, Block::ThinIce, p);
                 self.world.break_ice(p);
                 true
             }
-            Some(block) if block.is_ice() => self.dig_and(animal, p, |sim, p| sim.world.break_ice(p)) == Dug::Through,
+            Some(_) => self.dig_ice(animal, p) == Dug::Through,
             _ => true,
         }
     }

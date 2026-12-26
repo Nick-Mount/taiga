@@ -107,7 +107,8 @@ pub fn around_block(kept: u8) -> Block {
     AROUND_BLOCKS[usize::from(kept >> FROZEN_BITS) % AROUND_BLOCKS.len()]
 }
 
-fn kept(sixteenths: u8, around: Block) -> u8 {
+/// What's kept of a cell with this many sixteenths of water in it, and this around the block there.
+pub fn kept(sixteenths: u8, around: Block) -> u8 {
     let frozen = AROUND_BLOCKS.iter().position(|&b| b == around).unwrap_or(0);
     sixteenths | (frozen as u8) << FROZEN_BITS
 }
@@ -670,7 +671,7 @@ impl World {
 
     /// Whether the block in a cell bears what's over that by itself, whatever is around it, as upper slabs do.
     pub(crate) fn bears_over_water(&self, p: IVec3) -> bool {
-        self.at(p).is_some_and(|b| b.holds_water() && b.is_solid() && !b.stands_in_snow() && !b.is_twigs())
+        self.at(p).is_some_and(|b| b.holds_water() && b.bears_snow())
     }
 
     /// The ice in a cell, even if it's thin, with a block in it or not.

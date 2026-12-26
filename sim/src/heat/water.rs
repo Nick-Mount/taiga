@@ -404,8 +404,12 @@ mod tests {
 
     #[test]
     fn ice_around_a_block_carries_who_stands_on_it_until_it_is_too_thin() {
+        [Block::Slab, Block::Ladder].map(carries_until_it_is_too_thin);
+    }
+
+    fn carries_until_it_is_too_thin(block: Block) {
         let (mut sim, p, becomes) = around(Block::Fence);
-        sim.world.set(p, Block::Slab);
+        sim.world.set(p, block);
         sim.inventory.add(crate::Item::Block(Block::SpruceLog), 30);
         sim.player = crate::Player::at(p.as_vec3() + Vec3::new(0.5, crate::water::FULL, 0.5));
         let mut step = |ice: f32| {
@@ -415,7 +419,7 @@ mod tests {
             sim.strain_ice(&loads);
             sim.world.ice_in(p).is_some()
         };
-        assert!(step(1.5), "it carries");
+        assert!(step(1.5), "{block:?} carries");
         assert!(!step(CARRIES), "it doesn't carry someone with a load");
     }
 
@@ -448,6 +452,13 @@ mod tests {
         world.pile(p, 3);
         becomes(world, 5.0, 0.0);
         assert_eq!(world.snow_on(p), 3);
+        // So does what was put on something that snow lies around.
+        let (mut sim, p, becomes) = around(Block::ThinSpruceLog);
+        let (world, above) = (&mut sim.world, p + IVec3::Y);
+        world.set(above, Block::Rug);
+        becomes(world, 0.0, 1.5);
+        becomes(world, 5.0, 0.0);
+        assert_eq!(world.at(above), Some(Block::Rug));
     }
 
     #[test]

@@ -10,6 +10,7 @@ use crate::player::GRAVITY;
 use crate::players::PlayerId;
 use crate::shape::Part;
 use crate::sleds::{CRATE_SIZE, Loaded};
+use crate::water::FULL;
 use crate::{Block, Input, Material, Player, Point, Sim, Sound, TICK, TICK_RATE, Target, World, eases};
 use glam::{IVec3, Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -482,7 +483,8 @@ impl Boat {
             let height = |y: i32| {
                 let p = p.with_y(y);
                 let layers = world.layers_at(p).map_or(0.0, |s| f32::from(s.0) / 8.0);
-                layers.max(f32::from(u8::from(world.at(p).is_some_and(Block::is_ice))))
+                let ice = world.ice_in(p).filter(|ice| ice.is_ice());
+                layers.max(ice.map_or(0.0, |_| if world.is_soaked(p) { FULL } else { 1.0 }))
             };
             let tops = (p.y..=p.y + 2).map(|y| (y, height(y))).take_while(|t| t.1 > 0.0);
             tops.last().map_or(0.0, |(y, height)| y as f32 + height - b.pos.y)
@@ -506,7 +508,7 @@ impl Boat {
     /// How much of its weight is felt here.
     fn friction(&self, world: &World) -> f32 {
         let below = (self.pos + Vec3::NEG_Y * 0.1).floor().as_ivec3();
-        let slides = |p: IVec3| world.layers_at(p).is_some() || world.at(p).is_some_and(Block::is_ice);
+        let slides = |p: IVec3| world.layers_at(p).is_some() || world.ice_in(p).is_some_and(Block::is_ice);
         match () {
             _ if self.afloat => IN_WATER,
             _ if slides(below) || slides(below + IVec3::Y) => ON_SNOW,

@@ -17,7 +17,6 @@ use crate::sleds::{SledKind, SledPart};
 use crate::sound::Material;
 use crate::tame::AnimalClick;
 use crate::vitals::Vitals;
-use crate::water::FULL;
 use crate::{Block, Bush, ChunkPos, Input, OpenChest, Sim, Sound, Sown, TICK};
 use glam::{IVec3, Vec3};
 use serde::{Deserialize, Serialize};
@@ -619,11 +618,7 @@ impl Sim {
             let mut hit = block.is_litter() && Litter::at(&self.world, pos).is_some_and(|l| l.is_hit(eye, dir, reach));
             // What's on a table is for that, and over it.
             let table = pos - IVec3::Y;
-            let mut shape = self.world.aimed_at(pos);
-            if self.world.is_iced_with(pos, block) {
-                // The block in it has to come out first.
-                shape.push(Part::between(Vec3::ZERO, Vec3::ONE.with_y(FULL)).moved(pos.as_vec3()));
-            }
+            let shape = self.world.aimed_at(pos);
             if self.world.at(table).is_some_and(Block::is_table)
                 && let Some((at, _)) = self.thing_hit(table, eye, dir)
                 && shape.iter().filter_map(|part| part.hit(eye, dir)).all(|snow| at <= snow.0)

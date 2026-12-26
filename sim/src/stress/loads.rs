@@ -201,7 +201,7 @@ impl World {
     fn bears(&self, mut p: IVec3) -> Option<IVec3> {
         loop {
             match self.at(p)? {
-                block if block.holds() => return Some(p),
+                block if block.holds() || self.is_iced_with(p, block) => return Some(p),
                 block if only_lies(block) => p.y -= 1,
                 _ => return None,
             }

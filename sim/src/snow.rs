@@ -410,7 +410,7 @@ impl World {
         match (self.snow_at(p), self.at(p)) {
             (Some((layers, _)), _) => layers == 8,
             (None, Some(block)) if self.is_iced_with(p, block) => true,
-            (None, Some(block)) => block.is_ice() || (block.is_solid() && !block.stands_in_snow() && !block.is_twigs()),
+            (None, Some(block)) => block.is_ice() || block.bears_snow(),
             (None, None) => true,
         }
     }

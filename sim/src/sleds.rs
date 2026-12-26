@@ -514,7 +514,9 @@ impl Sled {
             match [at(cell), at(below)].into_iter().find_map(|p| world.layers_at(p)) {
                 Some((_, true)) => Some(ON_PACKED),
                 Some((_, false)) => Some(ON_LOOSE),
-                None if world.at(at(below)).is_some_and(Block::is_any_ice) => Some(ON_PACKED),
+                None if world.at(at(below)).is_some_and(|b| b.is_any_ice() || world.is_iced_with(at(below), b)) => {
+                    Some(ON_PACKED)
+                }
                 None => world.at(at(below)).is_some_and(Block::is_solid).then_some(ON_GROUND),
             }
         };
@@ -1176,6 +1178,11 @@ mod tests {
             assert_eq!(sled.friction(&world), friction, "{snow:?}");
         }
         world.set(p - IVec3::Y, Block::Stone);
+        world.set_soaked(p, Block::Slab, Some(14));
+        world.freeze(p, Block::Ice);
+        let on_ice = Sled::at(p.as_vec3() + Vec3::new(0.5, crate::water::FULL + GAP, 0.5), 0.0);
+        assert_eq!(on_ice.friction(&world), ON_PACKED);
+        world.empty(p);
         world.set(p, Block::Water);
         assert_eq!(sled.friction(&world), IN_WATER);
         let mut stones = Stored::new(Item::Block(Block::Stone));

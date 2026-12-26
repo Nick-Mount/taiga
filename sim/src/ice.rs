@@ -189,6 +189,10 @@ impl World {
             }
             lying.y += 1;
         }
+        // What stands on the block in the water stays.
+        if self.at(p).is_some_and(Block::is_level) {
+            return;
+        }
         if self.at(above) == Some(Block::Sticks) {
             self.set_snow(above, Block::Air);
         }
