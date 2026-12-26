@@ -534,12 +534,14 @@ impl Sim {
             return 0;
         }
         let hive = self.hives.iter_mut().find(|h| same(h.place, p) && !h.gone);
-        let looks = hive.map_or(looks - 1, |hive| {
-            hive.honey = (hive.honey - 1.0).max(0.0);
-            hive.looks()
+        let (taken, looks) = hive.map_or((1, looks - 1), |hive| {
+            // It may look fuller than it is.
+            let taken = hive.combs().min(1);
+            hive.honey -= taken as f32;
+            (taken, hive.looks())
         });
         self.world.show_hive(p, block.with_combs(looks));
-        1
+        taken
     }
 
     /// A nest is destroyed. Returns how many combs were in it, if that's known.

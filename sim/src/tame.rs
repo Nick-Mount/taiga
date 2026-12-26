@@ -22,6 +22,7 @@
 //! The land around tame animals stays loaded, so they live on where they are when the players are away.
 
 use crate::animals::{Animal, Animals, EATS_PLANT, Kind};
+use crate::eating::{Larder, Mouthful, eat_from_hand};
 use crate::ecology::HUNGRY;
 use crate::food::Holder;
 use crate::milk::Vessel;
@@ -165,9 +166,13 @@ impl Sim {
         let fills = animal.kind.filled_by_piece(item.feeds());
         let is_full = animal.life.tame && animal.food + fills > 1.0;
         self.hands.feeding |= pressed;
-        if self.hands.feeding && !is_full && self.inventory.take(item, 1) {
+        if !self.hands.feeding || is_full {
+            return;
+        }
+        let eaten = eat_from_hand(&mut self.inventory, item);
+        if eaten != Mouthful::NOTHING {
             let animal = &mut self.animals.all[i];
-            animal.food = (animal.food + fills).min(1.0);
+            animal.eats_piece(eaten);
             let was_tame = std::mem::replace(&mut animal.life.tame, true);
             animal.leave_herd_if_tame();
             (animal.fear, animal.asleep) = (0.0, false);
@@ -221,10 +226,7 @@ impl Sim {
         let lying = self.drops.iter().position(|d| d.is_at_rest() && kind.likes(d.item) && in_reach(d.pos));
         if let Some(i) = lying {
             animal.turn_to((self.drops[i].pos - pos).with_y(0.0));
-            if self.finishes(animal, EATS_PLANT, kind.filled_by_piece(self.drops[i].item.feeds())) {
-                self.make_noise(Sound::Eat, animal.middle());
-                self.eat_drop(i);
-            }
+            self.eat_from(animal, Larder::Lying(i));
             return Some(Vec3::ZERO);
         }
         let middle = |p: IVec3| p.as_vec3() + 0.5;
@@ -234,10 +236,7 @@ impl Sim {
         let nearest = nearest.min_by(|a, b| far(middle(*a).into()).total_cmp(&far(middle(*b).into())));
         if let Some(p) = nearest {
             animal.turn_to((middle(p) - pos).with_y(0.0));
-            if self.finishes(animal, EATS_PLANT, kind.filled_by_piece(self.crates[&p].item.feeds())) {
-                self.make_noise(Sound::Eat, animal.middle());
-                self.lose_stored(Holder::Block(p));
-            }
+            self.eat_from(animal, Larder::Stored(Holder::Block(p)));
             return Some(Vec3::ZERO);
         }
         let away = |p: IVec3| pos.distance(middle(p));
@@ -261,6 +260,15 @@ impl Sim {
             return None;
         }
         Some(animal.walk(&self.world, 1.5))
+    }
+
+    /// It eats a piece of fodder, which takes a while.
+    fn eat_from(&mut self, animal: &mut Animal, larder: Larder) {
+        if self.finishes(animal, EATS_PLANT) {
+            self.make_noise(Sound::Eat, animal.middle());
+            let eaten = self.eat_piece(larder, true);
+            animal.eats_piece(eaten);
+        }
     }
 
     /// Tame geese stay on land, and for the winter, and lay all year.

@@ -86,6 +86,8 @@ const EATS: f32 = 5.0;
 const RESTS: (f32, f32) = (40.0, 120.0);
 /// How far from the middle of a tree they gnaw at it, in blocks, and seconds between two.
 const GNAWS_FROM: f32 = 1.4;
+/// How much fuller it is once it gnawed through a trunk, 0 to 1.
+pub(crate) const GNAWED: f32 = 0.2;
 const UNTIL_NEXT: f32 = 45.0;
 /// How many ticks it takes to pick up a log, about.
 const PICKS_UP: u32 = 21;
@@ -1175,13 +1177,12 @@ impl Sim {
             return None;
         };
         animal.turn_to(to);
-        // What was on it comes down.
-        self.dig_and(animal, tree, |sim, p| sim.world.set(p, Block::Stump));
+        let eaten = self.eat_trunk(animal, tree);
+        animal.eats(eaten);
         if self.world.at(tree) == Some(Block::Stump) {
             animal.felling = None;
             // First comes what falls.
             animal.until_fell = UNTIL_NEXT;
-            animal.food = (animal.food + 0.2).min(1.0);
             self.block_noise(Sound::Break, log, tree);
         }
         Some(Vec3::ZERO)
