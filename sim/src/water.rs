@@ -839,7 +839,10 @@ impl World {
         if flow.turnover != Some(self.turnover) {
             self.come_near(&mut flow, centers);
         }
-        for (p, poured) in std::mem::take(&mut flow.touched) {
+        // It may have been emptied again since.
+        let is_there = |(p, poured): (IVec3, bool)| (p, poured && self.is_wet_at(p));
+        let touched: Vec<_> = std::mem::take(&mut flow.touched).into_iter().map(is_there).collect();
+        for (p, poured) in touched {
             self.change_column(&mut flow, p, poured);
         }
         flow.dried = Places::default();
@@ -1535,6 +1538,12 @@ mod tests {
             (0..2).for_each(|y| sim.world.set_soaked(p + IVec3::Y * y, block, None));
             tick(&mut sim);
             assert!((before - water(&sim) - 2.0).abs() < 0.05, "{block:?}: {before}, {}", water(&sim));
+            // What's poured on it and taken away again at once doesn't count.
+            let (left, over) = (water(&sim), p + IVec3::Y * 8);
+            sim.world.set_soaked(over, Block::Water, None);
+            sim.world.set_soaked(over, block, None);
+            tick(&mut sim);
+            assert!((left - water(&sim)).abs() < 0.05, "{block:?}: {left}, {}", water(&sim));
         }
     }
 
