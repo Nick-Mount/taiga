@@ -424,6 +424,33 @@ mod tests {
     }
 
     #[test]
+    fn ice_around_a_post_does_not_bear_who_stands_on_top_of_that() {
+        let (mut sim, p, becomes) = around(Block::Fence);
+        sim.inventory.add(crate::Item::Block(Block::SpruceLog), 30);
+        let top = Block::Fence.standing_height();
+        sim.player = crate::Player::at(p.as_vec3() + Vec3::new(0.5, top, 0.5));
+        becomes(&mut sim.world, 0.0, CARRIES);
+        let loads = sim.loads_that_strain();
+        sim.strain_ice(&loads);
+        assert_eq!(sim.world.ice_in(p), Some(Block::Ice));
+    }
+
+    #[test]
+    fn ice_around_a_ladder_holds_what_is_built_on_it_and_stops_what_falls() {
+        let (mut sim, p, becomes) = around(Block::Ladder);
+        let mut on_it = |top: f32, ice: f32| {
+            becomes(&mut sim.world, top, ice);
+            (sim.world.stress_with(&[(p + IVec3::Y, Block::Planks)]) < 1.0, sim.world.stops_falling(p))
+        };
+        assert_eq!((on_it(5.0, 0.0), on_it(0.0, 1.5)), ((false, false), (true, true)));
+        // Once that thaws, it's to be looked at again.
+        sim.world.set(p + IVec3::Y, Block::Planks);
+        sim.world.disturbed.clear();
+        sim.world.open_ice(p);
+        assert!(!sim.world.disturbed.is_empty());
+    }
+
+    #[test]
     fn ice_stays_in_the_cell_it_formed_in_with_blocks_in_the_water() {
         for (lower, upper) in [(Block::Fence, None), (Block::Air, Some(Block::Fence))] {
             let (mut sim, p, becomes) = around(Block::Fence);

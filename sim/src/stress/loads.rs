@@ -10,6 +10,7 @@ use crate::places::same;
 use crate::players::Someone;
 use crate::sleds::Sled;
 use crate::walker;
+use crate::water::FULL;
 use crate::{Block, Inventory, Point, Sim, World};
 use glam::IVec3;
 
@@ -115,20 +116,30 @@ impl Load {
     /// None if it's on nothing.
     fn of(world: &World, thing: &dyn Heavy, footing: Footing) -> Option<Self> {
         let weight = thing.heaviness();
-        let on: Vec<(IVec3, f32)> = match footing {
-            Footing::Under(bodies) => bodies.iter().flat_map(|body| body.rests_on(world)).collect(),
-            Footing::In(cells) => cells.into_iter().map(|p| (p, 1.0)).collect(),
+        // On a block that sticks out of the ice around it, that doesn't bear anything.
+        let is_over_ice = |p: IVec3, body: &Body| {
+            body.pos.y > p.y as f32 + FULL + 0.05 && world.at(p).is_some_and(|block| world.is_iced_with(p, block))
+        };
+        let on: Vec<(IVec3, f32, bool)> = match footing {
+            Footing::Under(bodies) => {
+                let mut on = Vec::new();
+                for body in &bodies {
+                    on.extend(body.rests_on(world).into_iter().map(|(p, part)| (p, part, is_over_ice(p, body))));
+                }
+                on
+            }
+            Footing::In(cells) => cells.into_iter().map(|p| (p, 1.0, false)).collect(),
             Footing::Nothing => return None,
         };
         let all: f32 = on.iter().map(|on| on.1).sum();
         let [from, to] = thing.went();
         let mut load = Self { blocks: Vec::new(), rails: Vec::new(), steps: from.floor() != to.floor() };
-        for (p, part) in on {
+        for (p, part, is_over_ice) in on {
             let weight = weight * part / all;
             if world.at(p).is_some_and(|b| b.rails().is_some()) {
                 press(&mut load.rails, p, weight);
             }
-            if let Some(p) = world.bears(p) {
+            if let Some(p) = world.bears(p).filter(|_| !is_over_ice) {
                 press(&mut load.blocks, p, weight);
             }
         }

@@ -148,6 +148,10 @@ impl World {
             if around != block {
                 self.freeze_around(p, block);
                 hide(self);
+                // It may have been all that held what's on it.
+                if around.is_ice() != block.is_ice() && self.at(p + IVec3::Y).is_some_and(|b| b.holds()) {
+                    self.disturbed.insert(pos);
+                }
             }
             if !block.is_ice() && !self.bears_over_water(p) {
                 self.drop_into_water(p);
@@ -232,6 +236,20 @@ impl World {
         let is_soaked = |y: &i32| self.is_soaked_with(IVec3::new(x, *y, z), column[*y as usize]);
         let soaked = (0..column.len() as i32).rev().find(is_soaked);
         IVec3::new(x, chunk.water_top_with(x, z, soaked), z)
+    }
+
+    /// The topmost cell in each column of a chunk that has water along with a block, and what's around that there: water, or
+    /// some kind of ice.
+    pub fn soaked_tops(&self, pos: ChunkPos) -> impl Iterator<Item = ((i32, i32), (i32, Block))> + use<> {
+        let mut tops: HashMap<_, (i32, Block)> = HashMap::default();
+        for &p in self.fills.get(&pos).into_iter().flat_map(|fills| fills.keys()) {
+            let Some(around) = self.at(p).and_then(|block| self.around(p, block)) else { continue };
+            let top = tops.entry(in_chunk(p.x, p.z)).or_insert((p.y, around));
+            if p.y > top.0 {
+                *top = (p.y, around);
+            }
+        }
+        tops.into_iter()
     }
 
     /// Take a block of ice off water, or what there is of one. If there's more, that floats up. Returns how many layers

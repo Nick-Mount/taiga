@@ -656,14 +656,18 @@ fn paint_other(ui: &mut Painter, layout: &Layout, map: &Map, who: &Someone) {
 
 /// The chunks that are loaded, by where they are in the middle of the world: there, it's known what's frozen.
 #[derive(Default)]
-struct Loaded(HashMap<ChunkPos, Arc<Chunk>>);
+struct Loaded(HashMap<ChunkPos, (Arc<Chunk>, SoakedTops)>);
+
+/// See `World::soaked_tops`.
+type SoakedTops = HashMap<(i32, i32), (i32, Block)>;
 
 impl Loaded {
     fn of(sim: &Sim) -> Self {
         let near = ChunkPos::containing(sim.player.pos).within(sim.world.load_radius());
         // The outermost aren't frozen as they should be.
         let near = near.into_iter().filter(|&pos| sim.world.is_snowed(pos));
-        Self(near.filter_map(|pos| Some((Self::place(pos), sim.world.chunk(pos)?.clone()))).collect())
+        let known = |pos| Some((sim.world.chunk(pos)?.clone(), sim.world.soaked_tops(pos).collect()));
+        Self(near.filter_map(|pos| Some((Self::place(pos), known(pos)?))).collect())
     }
 
     fn place(pos: ChunkPos) -> ChunkPos {
@@ -672,10 +676,12 @@ impl Loaded {
 
     /// The ice on the water in a column.
     fn ice(&self, p: IVec2) -> Option<Ice> {
-        let chunk = self.0.get(&Self::place(ChunkPos::of_block(p.x, p.y)))?;
+        let (chunk, soaked) = self.0.get(&Self::place(ChunkPos::of_block(p.x, p.y)))?;
         let (x, z) = (p.x.rem_euclid(chunk::SIZE), p.y.rem_euclid(chunk::SIZE));
         let y = chunk.water_top(x, z);
-        let thickness = match chunk.get(x, y, z) {
+        // Around a block, if that's in the surface.
+        let (y, top) = soaked.get(&(x, z)).copied().filter(|soaked| soaked.0 >= y).unwrap_or((y, chunk.get(x, y, z)));
+        let thickness = match top {
             Block::ThinIce => 0.1,
             Block::Ice => 0.5,
             Block::ThickIce => 1.0,

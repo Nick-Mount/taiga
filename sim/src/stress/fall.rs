@@ -38,6 +38,11 @@ impl Block {
 }
 
 impl World {
+    /// Whether what falls stops at what's in a cell, which may be ice around a block that wouldn't stop it.
+    pub(crate) fn stops_falling(&self, p: IVec3) -> bool {
+        self.at(p).is_some_and(|block| block.stops_falling() || self.is_iced_with(p, block))
+    }
+
     /// The nearest chunk to check.
     fn next_to_check(&mut self, centers: &[ChunkPos]) -> Option<ChunkPos> {
         let next = self.disturbed.iter().min_by_key(|p| (chunks_from(centers, **p), p.x, p.z)).copied()?;
@@ -202,7 +207,7 @@ impl Sim {
         }
         let holds = |f: &mut FallingBlock| {
             let cell = f.pos.floor().as_ivec3();
-            cell.y < 0 || world.at(cell).is_none_or(Block::stops_falling)
+            cell.y < 0 || world.at(cell).is_none() || world.stops_falling(cell)
         };
         let landed: Vec<_> = self.falling_blocks.extract_if(.., holds).collect();
         for (who, hurts, at) in hit {
@@ -216,7 +221,7 @@ impl Sim {
     /// Whatever it is, it breaks.
     fn land_block(&mut self, falling: FallingBlock) {
         let mut p = falling.pos.floor().as_ivec3();
-        while p.y < HEIGHT - 1 && (p.y < 0 || self.world.at(p).is_some_and(Block::stops_falling)) {
+        while p.y < HEIGHT - 1 && (p.y < 0 || self.world.stops_falling(p)) {
             p.y += 1;
         }
         self.crash(falling.block, p);
