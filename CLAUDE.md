@@ -34,4 +34,5 @@ A block game about surviving a taiga winter. Design: `docs/design.md`.
 - Each tab has its own limits: 4 GB of memory, past which its biggest process is killed, and 6 cores. Keep what you run at once within that. No slots or locks shared between tabs.
 - Talk to the other tabs over the ether, so that two of you don't fix the same thing.
 - If the tests go over CI's time limit, make them faster, never raise the limit.
+- Failing or slow tests are your job, whoever caused them. Never call them out of scope, or hand them to an issue or another tab: fix them.
 - Only the user decides what merges.

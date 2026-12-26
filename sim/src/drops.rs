@@ -208,7 +208,7 @@ impl Drop {
 
 impl Sim {
     /// One of what's lying there is gone.
-    pub(crate) fn eat_drop(&mut self, i: usize) {
+    pub(crate) fn lose_drop(&mut self, i: usize) {
         self.drops[i].batch.count -= 1;
         if self.drops[i].batch.count == 0 {
             self.drops.remove(i);

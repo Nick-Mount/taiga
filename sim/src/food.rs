@@ -739,6 +739,16 @@ impl Sim {
         (!self.world.at(p).is_some_and(Block::is_stone_store)).then_some(food)
     }
 
+    /// What's in a crate or on a rack, or some food in a chest on a sled: what `lose_stored` removes a piece of.
+    pub(crate) fn held_in(&self, holder: Holder) -> Option<Item> {
+        if let Holder::Sled(i, n) = holder
+            && let Some(chest) = &self.sleds.get(i)?.crates[n].as_ref()?.chest
+        {
+            return chest.food();
+        }
+        Some(self.stored_in(holder)?.item)
+    }
+
     /// Remove a piece of what's in a crate or on a rack, the oldest.
     pub(crate) fn lose_stored(&mut self, holder: Holder) {
         if let Holder::Sled(i, n) = holder

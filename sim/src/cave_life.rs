@@ -567,7 +567,7 @@ mod tests {
         assert!(until(&mut sim, 60.0, |sim| sim.animals.all[0].food > 0.35));
         sim.animals.all.clear();
         // It's so small that it leaves most of one.
-        sim.world.eat(at, false);
+        sim.world.lose_growth(at, false);
         assert_eq!(sim.world.at(at), Some(Block::Air));
         sim.world.let_grow(12.0);
         let others =
