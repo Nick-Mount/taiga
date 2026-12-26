@@ -51,6 +51,7 @@ mod doze;
 pub mod dragons;
 pub mod driving;
 mod drops;
+mod eating;
 pub mod ecology;
 pub mod engines;
 mod feeding;

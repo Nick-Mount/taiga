@@ -120,6 +120,7 @@ impl Kind {
 mod tests {
     use super::*;
     use crate::Sown;
+    use crate::eating::Mouthful;
     use crate::hands::all_drops;
     use glam::IVec3;
 
@@ -190,7 +191,7 @@ mod tests {
         for kind in [Kind::Salamander, Kind::CaveSpider] {
             let mut food = PECKISH;
             let kcal = Kind::Beetle.worth(&Life::default());
-            crate::ecology::feast(kind, kcal, std::iter::once(&mut food));
+            crate::ecology::feast(kind, Mouthful::of(kcal), std::iter::once(&mut food));
             assert!((food - PECKISH - kind.filled_by_catch(kcal)).abs() < 1e-4, "{kind:?} {food}");
         }
         assert_eq!([Kind::Wolf, Kind::Owl, Kind::Bat, Kind::Beetle].map(Kind::holds), [1.0; 4]);
