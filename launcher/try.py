@@ -25,7 +25,7 @@ from pathlib import Path
 SYSTEM = {"win32": "windows", "darwin": "mac"}.get(sys.platform, "linux")
 GAME = "0.0.1-rc.1"
 # Where "Play" is in a window of the size that it opens with.
-PLAY = "434,405"
+PLAY = "115,652"
 
 old, new, version, download = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), sys.argv[3], Path(sys.argv[4])
 folder = Path(tempfile.mkdtemp(prefix="taiga-launcher-"))

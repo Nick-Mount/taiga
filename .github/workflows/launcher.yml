@@ -5,7 +5,7 @@ name: Launcher
 # not released.
 on:
   pull_request:
-    paths: [launcher/**, sim/src/kept.rs, sim/src/net.rs, sim/src/servers.rs, .github/workflows/launcher.yml]
+    paths: [launcher/**, .github/workflows/launcher.yml]
   workflow_dispatch:
     inputs:
       version:

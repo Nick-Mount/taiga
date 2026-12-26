@@ -141,7 +141,6 @@ fn frame(context: &Context, app: &mut App, textures: &mut Textures, input: RawIn
     textures.set(&changes);
     let scale = output.pixels_per_point;
     let shapes = context.tessellate(std::mem::take(&mut output.shapes), scale);
-    canvas.pixels.fill(0);
     canvas.draw(&shapes, scale, textures);
     textures.free(&changes);
     // It wants to know that nothing was forgotten.

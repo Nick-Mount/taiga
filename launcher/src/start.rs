@@ -112,12 +112,9 @@ pub fn tidy(store: &Store, own: Version) {
     }
 }
 
-/// Start the game, and join this server if there's one. Returns once it's known that it started.
-pub fn play(program: &Path, join: Option<&str>) -> Result<(), String> {
+/// Start the game. Returns once it's known that it started.
+pub fn play(program: &Path) -> Result<(), String> {
     let mut game = Command::new(program);
-    if let Some(address) = join {
-        game.args(["join", address]);
-    }
     if let Some(folder) = program.parent() {
         game.current_dir(folder);
     }

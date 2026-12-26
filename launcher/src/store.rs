@@ -14,6 +14,7 @@ use crate::version::Version;
 use crate::web;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -60,7 +61,25 @@ impl Kind {
     }
 }
 
+/// Where the game keeps what's the player's, too. As in `sim/src/kept.rs`: the launcher has nothing else of the game's code.
+fn game_folder(system: &str, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let var = |name| var(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    let folder = match system {
+        "windows" => var("APPDATA"),
+        "macos" => var("HOME").map(|home| home.join("Library/Application Support")),
+        _ => var("XDG_DATA_HOME")
+            .filter(|folder| folder.is_absolute())
+            .or_else(|| var("HOME").map(|home| home.join(".local/share"))),
+    };
+    folder.map(|folder| folder.join("taiga"))
+}
+
 impl Store {
+    /// The one of whoever uses this computer, if the system says where that is.
+    pub fn own() -> Option<Self> {
+        Some(Self(game_folder(std::env::consts::OS, |name| std::env::var_os(name))?.join("launcher")))
+    }
+
     pub fn folder(&self, kind: Kind, version: Version) -> PathBuf {
         self.0.join(kind.folder()).join(version.to_string())
     }
@@ -277,6 +296,15 @@ pub mod tests {
             browser_download_url: web::tests::serve(bytes.clone()),
         };
         (bytes, asset)
+    }
+
+    #[test]
+    fn it_is_in_the_folder_of_the_game() {
+        let on = |system| game_folder(system, |name| Some(format!("/{name}").into())).unwrap();
+        assert_eq!(on("windows"), Path::new("/APPDATA/taiga"));
+        assert_eq!(on("macos"), Path::new("/HOME/Library/Application Support/taiga"));
+        assert_eq!(on("linux"), Path::new("/XDG_DATA_HOME/taiga"));
+        assert_eq!(game_folder("linux", |_| None), None);
     }
 
     #[test]

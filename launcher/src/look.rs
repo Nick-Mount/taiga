@@ -3,14 +3,18 @@
 use egui::{Color32, Context, FontData, FontDefinitions, FontFamily, FontId, Stroke};
 use std::sync::Arc;
 
-pub const SPACE: Color32 = Color32::from_rgb(0x05, 0x06, 0x09);
-pub const SIDE: Color32 = Color32::from_rgb(0x0d, 0x0f, 0x13);
-pub const WHITE: Color32 = Color32::from_rgb(0xf0, 0xf0, 0xeb);
-pub const GRAY: Color32 = Color32::from_rgb(0x96, 0x9b, 0x9e);
-pub const BUTTON: Color32 = Color32::from_rgb(0x22, 0x26, 0x2b);
-pub const POINTED_AT: Color32 = Color32::from_rgb(0x46, 0x50, 0x3c);
-pub const YELLOW: Color32 = Color32::from_rgb(0xff, 0xd6, 0x6e);
-pub const RED: Color32 = Color32::from_rgb(0xff, 0x8f, 0x7a);
+pub const DARK: Color32 = Color32::from_rgb(0x0b, 0x0e, 0x11);
+pub const WHITE: Color32 = Color32::from_rgb(0xf4, 0xf5, 0xf2);
+/// Longer texts, and what matters less.
+pub const TEXT: Color32 = Color32::from_rgb(0xd2, 0xd7, 0xd6);
+pub const GRAY: Color32 = Color32::from_rgb(0x9a, 0xa4, 0xa6);
+pub const PINE: Color32 = Color32::from_rgb(0x34, 0x78, 0x50);
+pub const LIGHT_PINE: Color32 = Color32::from_rgb(0x43, 0x94, 0x64);
+pub const ICE: Color32 = Color32::from_rgb(0xa3, 0xd3, 0xe6);
+pub const RED: Color32 = Color32::from_rgb(0xff, 0xa0, 0x90);
+/// Buttons on a panel, and those that are pointed at.
+pub const RAISED: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
+pub const POINTED_AT: Color32 = Color32::from_rgba_premultiplied(52, 52, 52, 52);
 
 const GAME: &str = "taiga";
 
@@ -35,13 +39,13 @@ pub fn set(context: &Context) {
         style.spacing.item_spacing = egui::vec2(8.0, 8.0);
         style.spacing.scroll = egui::style::ScrollStyle::floating();
         let look = &mut style.visuals;
-        look.panel_fill = SPACE;
-        look.extreme_bg_color = SPACE;
+        look.panel_fill = DARK;
+        look.extreme_bg_color = Color32::TRANSPARENT;
         look.override_text_color = Some(WHITE);
-        look.hyperlink_color = YELLOW;
-        look.selection.bg_fill = POINTED_AT;
-        look.selection.stroke = Stroke::new(1.0, YELLOW);
-        look.text_cursor.stroke = Stroke::new(2.0, YELLOW);
+        look.hyperlink_color = ICE;
+        look.selection.bg_fill = PINE;
+        look.selection.stroke = Stroke::new(1.0, WHITE);
+        look.text_cursor.stroke = Stroke::new(2.0, WHITE);
         for state in [&mut look.widgets.inactive, &mut look.widgets.hovered, &mut look.widgets.active] {
             state.corner_radius = 0.into();
         }

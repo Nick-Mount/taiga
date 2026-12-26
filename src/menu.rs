@@ -3,6 +3,7 @@
 use crate::audio::LAST;
 use crate::globe::Globe;
 use crate::hud::{self, GRAY, LETTER, Painter, RED, SHADE, WHITE};
+use crate::servers::Server;
 use crate::settings::{Setting, Settings};
 use glam::Vec2;
 use std::f32::consts::PI;
@@ -10,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use taiga_sim::character::Feature;
 use taiga_sim::climate::year_and_day;
-use taiga_sim::servers::Server;
 use taiga_sim::worlds::{self, Saved};
 use taiga_sim::{Character, Inventory, LONGEST_PASSWORD, Nearby, PlayerId, Rules, Waiting, countdown};
 

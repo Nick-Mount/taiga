@@ -1,7 +1,7 @@
 //! What the launcher shows and does. All that takes a while happens in the background, and comes back as `News`.
 
 use crate::draw::LONGEST;
-use crate::look::{self, BUTTON, GRAY, POINTED_AT, RED, SIDE, SPACE, WHITE, YELLOW, dots, plain};
+use crate::look::{self, DARK, GRAY, ICE, LIGHT_PINE, PINE, POINTED_AT, RAISED, RED, TEXT, WHITE, dots, plain};
 use crate::notes::{Block, Span};
 use crate::releases::{self, Asset, Game, Listed, SYSTEM};
 use crate::start::{self, Up};
@@ -11,47 +11,36 @@ use crate::web;
 use egui::{Align2, Color32, Context, CursorIcon, FontId, Pos2, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
 use image::RgbaImage;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant, SystemTime};
-use taiga_sim::servers;
+use std::time::{Duration, Instant};
 
-const SIDE_WIDTH: f32 = 292.0;
+/// How far things are from the window's edges, and from each other.
+const EDGE: f32 = 20.0;
+const GAP: f32 = 8.0;
+/// The buttons at the bottom.
+const TALL: f32 = 56.0;
+const PLAY_WIDTH: f32 = 190.0;
+/// Room for one like 0.10.0-rc.12.
+const PICKER_WIDTH: f32 = 246.0;
+/// A version in the list.
+const ROW: f32 = 36.0;
 /// How often to ask again, while it's open.
 const ASKS_GITHUB: Duration = Duration::from_secs(10 * 60);
-const ASKS_SERVERS: Duration = Duration::from_secs(30);
 /// By then it works, also if GitHub hasn't answered yet.
 const SURELY_UP: Duration = Duration::from_secs(5);
 
 enum News {
     Releases(Result<Vec<Listed>, String>),
     Picture(String, Result<RgbaImage, String>),
-    /// What version the server at an address needs.
-    Needs(String, Result<String, String>),
+    /// A picture is ready to be drawn behind everything.
+    Behind(Behind),
     /// How many bytes of the download there are.
     Got(u64),
     /// The game has started, or not. With whether there may be another version installed now.
     Played(Result<(), String>),
     /// A newer launcher is there, for the next time.
     Launcher(Result<Version, String>),
-}
-
-struct Server {
-    address: String,
-    name: Option<String>,
-    was_joined: bool,
-    /// None until it has answered.
-    needs: Option<Result<String, String>>,
-}
-
-/// Whether a server can be joined, and with which version.
-#[derive(PartialEq, Debug)]
-enum Way {
-    Asking,
-    Ready(Version),
-    /// It has to be downloaded first.
-    Get(Version),
-    No(String),
 }
 
 /// A version that's on its way.
@@ -63,9 +52,17 @@ struct Busy {
 
 struct Picture {
     /// None until it's there, or if it can't be had.
-    image: Option<RgbaImage>,
+    image: Option<Arc<RgbaImage>>,
     /// As big as it was last drawn.
     drawn: Option<egui::TextureHandle>,
+}
+
+/// A picture that fills the window, and the same like through frosted glass, for the panels.
+struct Behind {
+    at: String,
+    size: [u32; 2],
+    clear: egui::TextureHandle,
+    frosted: egui::TextureHandle,
 }
 
 pub struct App {
@@ -78,10 +75,13 @@ pub struct App {
     games: Vec<Game>,
     installed: Vec<Version>,
     selected: Option<Version>,
-    servers_file: PathBuf,
-    servers: Vec<Server>,
-    typed: String,
     pictures: HashMap<String, Picture>,
+    behind: Option<Behind>,
+    is_making_behind: bool,
+    /// Whether the list of versions is open.
+    is_picking: bool,
+    /// How tall the notes were when they were last drawn.
+    notes_height: f32,
     busy: Option<Busy>,
     error: Option<String>,
     /// Why the releases couldn't be asked for.
@@ -89,7 +89,6 @@ pub struct App {
     has_asked: bool,
     next_launcher: Option<Version>,
     asked_github: Instant,
-    asked_servers: Instant,
     is_done: bool,
     news: Receiver<News>,
     tell: Sender<News>,
@@ -117,29 +116,12 @@ fn newest(shown: &[Game], installed: &[Version]) -> Option<Version> {
     can.or(shown.first()).map(|game| game.version)
 }
 
-/// How to join a server that said this. Release candidates count whether they're shown or not.
-fn way(needs: Option<&Result<String, String>>, games: &[Game], installed: &[Version]) -> Way {
-    let needed = match needs {
-        None => return Way::Asking,
-        Some(Err(why)) => return Way::No(sentence(why)),
-        Some(Ok(needed)) => needed,
-    };
-    let Ok(version) = needed.parse::<Version>() else {
-        return Way::No(format!("Needs {needed}, not a release"));
-    };
-    if installed.contains(&version) {
-        return Way::Ready(version);
+fn system() -> &'static str {
+    match SYSTEM {
+        "windows" => "Windows",
+        "mac" => "Mac",
+        _ => "Linux",
     }
-    match games.iter().find(|game| game.version == version) {
-        Some(Game { asset: Some(_), .. }) => Way::Get(version),
-        Some(_) => Way::No(format!("{version} isn't out for this computer yet")),
-        None => Way::No(format!("Needs {version}, not in the launcher")),
-    }
-}
-
-fn sentence(text: &str) -> String {
-    let mut letters = text.chars();
-    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
 fn megabytes(bytes: u64) -> String {
@@ -160,17 +142,17 @@ impl App {
             games: releases::games(&store.releases(), SYSTEM),
             installed: store.installed(Kind::Game),
             selected: None,
-            servers_file: servers::file(),
-            servers: Vec::new(),
-            typed: String::new(),
             pictures: HashMap::new(),
+            behind: None,
+            is_making_behind: false,
+            is_picking: false,
+            notes_height: 0.0,
             busy: None,
             error: None,
             offline: None,
             has_asked: false,
             next_launcher: None,
             asked_github: Instant::now(),
-            asked_servers: Instant::now(),
             is_done: false,
             news,
             tell,
@@ -178,9 +160,8 @@ impl App {
             store,
         };
         let first = image::load_from_memory(include_bytes!("../../site/pictures/rain.webp")).expect("it's a picture");
-        app.pictures.insert(FIRST.into(), Picture { image: Some(first.into_rgba8()), drawn: None });
+        app.pictures.insert(FIRST.into(), Picture { image: Some(Arc::new(first.into_rgba8())), drawn: None });
         app.ask_github();
-        app.ask_servers();
         app
     }
 
@@ -219,30 +200,6 @@ impl App {
         self.work(|_| News::Releases(web::releases()));
     }
 
-    /// Ask every server that's in the list which version it needs now.
-    fn ask_servers(&mut self) {
-        self.asked_servers = Instant::now();
-        let listed = match servers::list(&self.servers_file) {
-            Ok(listed) => listed,
-            Err(error) => return self.error = Some(format!("Couldn't read your servers: {error}")),
-        };
-        let mut known: HashMap<_, _> = self.servers.drain(..).map(|server| (server.address, server.needs)).collect();
-        for server in listed {
-            let address = server.address.clone();
-            self.work(move |_| {
-                let needs = taiga_sim::version_needed(&address);
-                News::Needs(address, needs)
-            });
-            self.servers.push(Server {
-                // What it said before is shown until it has answered.
-                needs: known.remove(&server.address).flatten(),
-                was_joined: server.joined != SystemTime::UNIX_EPOCH,
-                address: server.address,
-                name: server.name,
-            });
-        }
-    }
-
     fn hear(&mut self) {
         while let Ok(news) = self.news.try_recv() {
             if !matches!(news, News::Got(_)) {
@@ -260,14 +217,10 @@ impl App {
                 News::Releases(Err(error)) => (self.has_asked, self.offline) = (true, Some(error)),
                 News::Picture(at, image) => {
                     if let (Ok(image), Some(picture)) = (image, self.pictures.get_mut(&at)) {
-                        picture.image = Some(image);
+                        picture.image = Some(Arc::new(image));
                     }
                 }
-                News::Needs(address, needs) => {
-                    if let Some(server) = self.servers.iter_mut().find(|server| server.address == address) {
-                        server.needs = Some(needs);
-                    }
-                }
+                News::Behind(behind) => (self.behind, self.is_making_behind) = (Some(behind), false),
                 News::Got(bytes) => {
                     if let Some(busy) = &mut self.busy {
                         busy.got = bytes;
@@ -300,7 +253,7 @@ impl App {
     }
 
     /// Start this version, and get it first if it isn't there.
-    fn play(&mut self, version: Version, join: Option<String>) {
+    fn play(&mut self, version: Version) {
         if self.busy.is_some() {
             return;
         }
@@ -324,13 +277,8 @@ impl App {
                 })
             };
             let got = asset.as_ref().map_or(Ok(()), get);
-            News::Played(got.and_then(|()| start::play(&store.program(Kind::Game, version), join.as_deref())))
+            News::Played(got.and_then(|()| start::play(&store.program(Kind::Game, version))))
         });
-    }
-
-    fn remove(&mut self, version: Version) {
-        self.error = self.store.remove(Kind::Game, version).err();
-        self.installed = self.store.installed(Kind::Game);
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
@@ -338,236 +286,224 @@ impl App {
         if self.asked_github.elapsed() > ASKS_GITHUB {
             self.ask_github();
         }
-        if self.asked_servers.elapsed() > ASKS_SERVERS {
-            self.ask_servers();
-        }
-        ui.ctx().request_repaint_after(ASKS_SERVERS);
+        ui.ctx().request_repaint_after(ASKS_GITHUB);
         let shown = shown(&self.games, &self.installed, self.settings.candidates);
         let is_there = |version: &Version| shown.iter().any(|game| game.version == *version);
         let selected = self.selected.filter(is_there).or_else(|| newest(&shown, &self.installed));
-        let side = egui::Panel::left("side").exact_size(SIDE_WIDTH).resizable(false).show_separator_line(false);
-        side.frame(egui::Frame::new().fill(SIDE).inner_margin(egui::Margin::symmetric(16, 20)))
-            .show(ui, |ui| self.side(ui, &shown, selected));
-        egui::CentralPanel::no_frame().show(ui, |ui| {
-            ui.painter().rect_filled(ui.max_rect(), 0.0, SPACE);
-            self.release(ui, shown.iter().find(|game| Some(game.version) == selected));
-        });
+        let game = shown.iter().find(|game| Some(game.version) == selected);
+        let window = ui.max_rect();
+        self.draw_behind(ui, window, game.and_then(|game| game.picture.as_deref()).unwrap_or(FIRST));
+        shadowed(ui, window.min + vec2(EDGE + 4.0, EDGE + 26.0), "TAIGA", dots(ui.ctx(), 6.0));
+        let play =
+            Rect::from_min_size(pos2(window.left() + EDGE, window.bottom() - EDGE - TALL), vec2(PLAY_WIDTH, TALL));
+        let picker = Rect::from_min_size(play.right_top() + vec2(GAP, 0.0), vec2(PICKER_WIDTH, TALL));
+        self.notes(ui, window, game);
+        self.trouble(ui, play.left_top());
+        self.play_button(ui, play, game);
+        self.picker(ui, picker, &shown, game);
     }
 
-    fn side(&mut self, ui: &mut Ui, shown: &[Game], selected: Option<Version>) {
-        let title = dots(ui.ctx(), 6.0);
-        ui.label(egui::RichText::new("TAIGA").font(title));
-        egui::Panel::bottom("launcher").frame(egui::Frame::NONE).show_separator_line(false).show(ui, |ui| {
-            ui.add_space(8.0);
-            self.about(ui);
-        });
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.add_space(14.0);
-            heading(ui, "Servers");
-            self.servers(ui);
-            ui.add_space(18.0);
-            heading(ui, "Versions");
-            for game in shown {
-                if self.version(ui, game, selected == Some(game.version)).clicked() {
-                    (self.selected, self.error) = (Some(game.version), None);
-                }
+    /// Something to put things on, which the picture shimmers through.
+    fn panel(&self, painter: &egui::Painter, area: Rect) {
+        let window = self.context.content_rect();
+        match &self.behind {
+            Some(behind) => {
+                let at = |p: Pos2| ((p - window.min) / window.size()).to_pos2();
+                painter.image(
+                    behind.frosted.id(),
+                    area,
+                    Rect::from_min_max(at(area.min), at(area.max)),
+                    Color32::WHITE,
+                );
             }
-            if shown.is_empty() {
-                small(ui, if self.has_asked { "None yet" } else { "Looking for them..." });
-            }
-        });
-    }
-
-    fn servers(&mut self, ui: &mut Ui) {
-        let mut join = None;
-        let mut forget = None;
-        for server in &self.servers {
-            let way = way(server.needs.as_ref(), &self.games, &self.installed);
-            let (status, version) = match way {
-                Way::Asking => ("Asking which version it needs...".into(), None),
-                Way::Ready(version) => (version.to_string(), Some(version)),
-                Way::Get(version) => (format!("Gets {version} first"), Some(version)),
-                Way::No(why) => (why, None),
-            };
-            let name = server.name.as_deref().unwrap_or(&server.address);
-            let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::hover());
-            ui.painter().rect_filled(area, 0.0, BUTTON);
-            // Those they've joined are forgotten in the game, as that also has the password.
-            let can_forget = !server.was_joined;
-            let button = Rect::from_min_max(pos2(area.right() - 82.0, area.top()), area.max);
-            let left =
-                if version.is_some() { button.left() } else { area.right() - if can_forget { 24.0 } else { 0.0 } };
-            let text = Rect::from_min_max(area.min + vec2(10.0, 0.0), pos2(left - 6.0, area.bottom()));
-            line(ui, text.left_top() + vec2(0.0, 16.0), text.width(), name, plain(15.0), WHITE);
-            line(ui, text.left_top() + vec2(0.0, 35.0), text.width(), &status, plain(12.5), GRAY);
-            ui.interact(text, ui.scope_id().with(("server", &server.address)), Sense::hover())
-                .on_hover_text(format!("{}\n{status}", server.address));
-            if let Some(version) = version {
-                let id = ui.scope_id().with(("join", &server.address));
-                let font = dots(ui.ctx(), 2.0);
-                if button_at(ui, button, id, "Join", font, [YELLOW, SPACE], self.busy.is_none()).clicked() {
-                    join = Some((version, server.address.clone()));
-                }
-            } else if can_forget {
-                let cross = Rect::from_center_size(pos2(area.right() - 15.0, area.center().y), Vec2::splat(24.0));
-                let id = ui.scope_id().with(("forget", &server.address));
-                if button_at(ui, cross, id, "x", dots(ui.ctx(), 2.0), [BUTTON, GRAY], true).clicked() {
-                    forget = Some(server.address.clone());
-                }
-            }
-        }
-        if let Some((version, address)) = join {
-            self.play(version, Some(address));
-        }
-        if let Some(address) = forget {
-            self.error =
-                servers::forget(&self.servers_file, &address).err().map(|e| format!("Couldn't forget it: {e}"));
-            self.ask_servers();
-        }
-        let field = egui::TextEdit::singleline(&mut self.typed)
-            .hint_text("Add one by its address")
-            .font(plain(14.0))
-            .margin(egui::Margin::symmetric(10, 8))
-            .desired_width(f32::INFINITY);
-        let is_entered = ui.add(field).lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-        if is_entered && !self.typed.trim().is_empty() {
-            let added = servers::add(&self.servers_file, &self.typed);
-            self.error = added.err().map(|error| format!("Couldn't add it: {error}"));
-            self.typed.clear();
-            self.ask_servers();
+            None => drop(painter.rect_filled(area, 0.0, DARK)),
         }
     }
 
-    fn version(&self, ui: &mut Ui, game: &Game, is_selected: bool) -> Response {
-        let (area, row) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    /// What went wrong, over the buttons.
+    fn trouble(&self, ui: &Ui, buttons: Pos2) {
+        let Some(trouble) = self.error.as_ref().or(self.offline.as_ref()) else { return };
+        let room = PLAY_WIDTH + GAP + PICKER_WIDTH - 28.0;
+        let laid_out = ui.painter().layout(trouble.clone(), plain(14.5), RED, room);
+        let size = laid_out.size() + vec2(28.0, 20.0);
+        let area = Rect::from_min_size((buttons - vec2(0.0, GAP + size.y)).round(), size.ceil());
+        self.panel(ui.painter(), area);
+        ui.painter().galley(area.min + vec2(14.0, 10.0), laid_out, RED);
+    }
+
+    fn play_button(&mut self, ui: &Ui, area: Rect, game: Option<&Game>) {
+        if let Some(Busy { got, size, .. }) = &self.busy {
+            let part = if *size > 0 { *got as f32 / *size as f32 } else { 1.0 };
+            self.panel(ui.painter(), area);
+            ui.painter().rect_filled(area.with_max_x(area.left() + (area.width() * part).round()), 0.0, PINE);
+            let text = if part < 1.0 { format!("{:.0}%", part * 100.0) } else { "Starting".into() };
+            ui.painter().text(area.center(), Align2::CENTER_CENTER, text, dots(ui.ctx(), 2.0), WHITE);
+            return;
+        }
+        let ready = game.filter(|game| game.asset.is_some() || self.installed.contains(&game.version));
+        self.panel(ui.painter(), area);
+        let button = button_at(ui, area, "play", ready.is_some(), [PINE, LIGHT_PINE]);
+        let color = if ready.is_some() { WHITE } else { GRAY };
+        ui.painter().text(area.center(), Align2::CENTER_CENTER, "Play", dots(ui.ctx(), 4.0), color);
+        if let Some(game) = ready.filter(|_| button.clicked()) {
+            self.play(game.version);
+        }
+    }
+
+    /// Which version it is, and the list to pick another from.
+    fn picker(&mut self, ui: &mut Ui, area: Rect, shown: &[Game], game: Option<&Game>) {
+        self.panel(ui.painter(), area);
+        let button = button_at(ui, area, "picker", true, [RAISED, POINTED_AT]);
+        let left = area.left() + 14.0;
+        let version = self.busy.as_ref().map(|busy| busy.version).or(game.map(|game| game.version));
+        let name = version.map_or("No version".into(), |version| version.to_string());
+        line(ui.painter(), pos2(left, area.top() + 20.0), area.width() - 40.0, &name, dots(ui.ctx(), 2.0), WHITE);
+        let state = match (game, &self.busy) {
+            (_, Some(Busy { got, size, .. })) if *size > 0 => format!("{} of {}", megabytes(*got), megabytes(*size)),
+            (Some(game), _) if self.installed.contains(&game.version) => "Installed".into(),
+            (Some(Game { asset: Some(asset), .. }), _) => format!("{} download", megabytes(asset.size)),
+            (Some(_), _) => format!("Not out for {} yet", system()),
+            (None, _) if self.has_asked => "Nothing released yet".into(),
+            (None, _) => "Looking...".into(),
+        };
+        line(ui.painter(), pos2(left, area.top() + 40.0), area.width() - 28.0, &state, plain(13.0), GRAY);
+        let tip = area.right_center() - vec2(20.0, 0.0);
+        for row in 0..4 {
+            // Up, as that's where the list is.
+            let half = 1.0 + 2.0 * row as f32;
+            let step = Rect::from_center_size(tip + vec2(0.0, 2.0 * row as f32 - 12.0), vec2(2.0 * half, 2.0));
+            ui.painter().rect_filled(step, 0.0, GRAY);
+        }
+        if button.clicked() {
+            self.is_picking = !self.is_picking;
+        }
+        if !self.is_picking {
+            return;
+        }
+        let most = area.top() - 2.0 * EDGE - 88.0;
+        let list = (shown.len().max(1) as f32 * ROW).min(most.max(ROW));
+        let size = vec2(340.0, list + 88.0);
+        let place = Rect::from_min_size(pos2(area.left(), area.top() - GAP - size.y).round(), size);
+        let versions =
+            egui::Area::new(egui::Id::unique("versions")).order(egui::Order::Foreground).fixed_pos(place.min);
+        versions.show(ui.ctx(), |ui| {
+            ui.set_clip_rect(ui.ctx().content_rect());
+            ui.allocate_rect(place, Sense::click());
+            self.panel(ui.painter(), place);
+            let rows = Rect::from_min_size(place.min + vec2(0.0, 8.0), vec2(size.x, list));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rows), |ui| {
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    shown
+                        .iter()
+                        .for_each(|each| self.version(ui, each, game.is_some_and(|g| g.version == each.version)));
+                });
+            });
+            self.about(ui, Rect::from_min_max(pos2(place.left(), rows.bottom() + 8.0), place.max));
+        });
+        let is_elsewhere = ui.input(|input| {
+            let at = input.pointer.interact_pos().filter(|_| input.pointer.any_pressed());
+            input.key_pressed(egui::Key::Escape) || at.is_some_and(|at| !place.contains(at) && !area.contains(at))
+        });
+        self.is_picking &= !is_elsewhere;
+    }
+
+    fn version(&mut self, ui: &mut Ui, game: &Game, is_selected: bool) {
+        let (area, row) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
         let row = row.on_hover_cursor(CursorIcon::PointingHand);
-        if is_selected || row.hovered() || row.has_focus() {
-            ui.painter().rect_filled(area, 0.0, if is_selected { POINTED_AT } else { BUTTON });
+        if is_selected || row.contains_pointer() || row.has_focus() {
+            ui.painter().rect_filled(area, 0.0, if is_selected { POINTED_AT } else { RAISED });
         }
-        let is_installed = self.installed.contains(&game.version);
-        let color = if is_installed || is_selected { WHITE } else { GRAY };
         let font = dots(ui.ctx(), 2.0);
-        ui.painter().text(area.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, game.version, font, color);
-        let day = day(&game.day, false);
-        ui.painter().text(area.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, day, plain(12.5), GRAY);
-        row
+        ui.painter().text(area.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, game.version, font, WHITE);
+        if self.installed.contains(&game.version) && self.busy.is_none() {
+            let remove = Rect::from_min_max(pos2(area.right() - 82.0, area.top() + 5.0), area.max - vec2(10.0, 5.0));
+            let button = button_at(ui, remove, ("remove", game.version), true, [RAISED, POINTED_AT]);
+            ui.painter().text(remove.center(), Align2::CENTER_CENTER, "Remove", plain(13.0), TEXT);
+            if button.clicked() {
+                self.error = self.store.remove(Kind::Game, game.version).err();
+                self.installed = self.store.installed(Kind::Game);
+                return;
+            }
+        } else {
+            let day = day(&game.day, false);
+            ui.painter().text(area.right_center() - vec2(16.0, 0.0), Align2::RIGHT_CENTER, day, plain(13.0), GRAY);
+        }
+        if row.clicked() {
+            (self.selected, self.error, self.is_picking) = (Some(game.version), None, false);
+        }
     }
 
-    /// At the bottom: what's set, and about the launcher itself.
-    fn about(&mut self, ui: &mut Ui) {
-        let before = self.settings.candidates;
-        let (area, row) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
-        let row = row.on_hover_cursor(CursorIcon::PointingHand);
-        let square = Rect::from_center_size(area.left_center() + vec2(8.0, 0.0), Vec2::splat(16.0));
-        ui.painter().rect_filled(square, 0.0, if row.hovered() || row.has_focus() { POINTED_AT } else { BUTTON });
-        if before {
-            ui.painter().rect_filled(square.shrink(4.0), 0.0, YELLOW);
+    /// Under the versions: whether release candidates are shown, and which launcher this is.
+    fn about(&mut self, ui: &Ui, area: Rect) {
+        let top = Rect::from_min_size(area.min, vec2(area.width(), 34.0));
+        let row = button_at(ui, top, "candidates", true, [Color32::TRANSPARENT, RAISED]);
+        let square = Rect::from_center_size(top.left_center() + vec2(24.0, 0.0), Vec2::splat(16.0));
+        ui.painter().rect_filled(square, 0.0, POINTED_AT);
+        if self.settings.candidates {
+            ui.painter().rect_filled(square.shrink(4.0), 0.0, WHITE);
         }
-        let at = square.right_center() + vec2(8.0, 0.0);
-        ui.painter().text(at, Align2::LEFT_CENTER, "Show release candidates", plain(14.0), WHITE);
+        let at = square.right_center() + vec2(10.0, 0.0);
+        ui.painter().text(at, Align2::LEFT_CENTER, "Release candidates", plain(14.5), TEXT);
         if row.clicked() {
-            self.settings.candidates = !before;
+            self.settings.candidates = !self.settings.candidates;
             let kept = self.store.keep_settings(&self.settings);
             self.error = kept.err().map(|error| format!("Couldn't save that: {error}"));
         }
-        let own = self.own.map_or("that was built here".into(), |own| own.to_string());
-        let next = self.next_launcher.map(|next| format!(", and {next} the next time")).unwrap_or_default();
-        small(ui, &format!("Launcher {own}{next}"));
+        let own = self.own.map_or("dev".into(), |own| own.to_string());
+        let next = self.next_launcher.map(|next| format!(". {next} starts next time")).unwrap_or_default();
+        let at = pos2(area.left() + 16.0, area.bottom() - 18.0);
+        line(ui.painter(), at, area.width() - 32.0, &format!("Launcher {own}{next}"), plain(12.5), GRAY);
     }
 
-    /// The picture of a release, with what can be done with it, and its notes.
-    fn release(&mut self, ui: &mut Ui, game: Option<&Game>) {
-        // Each starts at its top.
-        let area = egui::ScrollArea::vertical().id_salt(game.map(|game| game.version.to_string())).auto_shrink(false);
-        area.show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let width = ui.available_width();
-            let height = (width * 9.0 / 16.0).min(ui.ctx().content_rect().height() * 0.74).round();
-            let (hero, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-            let at = game.and_then(|game| game.picture.clone()).unwrap_or_default();
-            self.draw_picture(ui, hero, &at);
-            shade(ui, hero);
-            self.banner(ui, hero, game);
-            egui::Frame::new().inner_margin(egui::Margin { left: 32, right: 32, top: 20, bottom: 32 }).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 10.0;
-                for block in game.map_or(&[][..], |game| &game.notes) {
-                    self.block(ui, block);
-                }
+    /// What's new in a release, on a card that's only as tall as it has to be.
+    fn notes(&mut self, ui: &mut Ui, room: Rect, game: Option<&Game>) {
+        let Some(game) = game else { return };
+        let width = (room.width() * 0.4).clamp(340.0, 620.0).round();
+        // In a small window, it ends above the buttons.
+        let is_over_buttons = room.right() - EDGE - width < room.left() + 2.0 * EDGE + PLAY_WIDTH + GAP + PICKER_WIDTH;
+        let most = room.height() - 2.0 * EDGE - if is_over_buttons { TALL + GAP } else { 0.0 };
+        let area = Rect::from_min_size(
+            pos2(room.right() - EDGE - width, room.top() + EDGE),
+            vec2(width, self.notes_height.min(most).round()),
+        );
+        self.panel(ui.painter(), area);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+            ui.set_clip_rect(area);
+            // Each starts at its top.
+            let scroll = egui::ScrollArea::vertical().id_salt(game.version.to_string()).auto_shrink(false);
+            let height = scroll.show(ui, |ui| {
+                egui::Frame::new().inner_margin(egui::Margin::symmetric(24, 22)).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 10.0;
+                    let title = dots(ui.ctx(), 3.0);
+                    let (top, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+                    ui.painter().text(top.left_center(), Align2::LEFT_CENTER, game.version, title, WHITE);
+                    ui.label(egui::RichText::new(day(&game.day, true)).font(plain(13.5)).color(GRAY));
+                    game.notes.iter().for_each(|block| self.block(ui, block));
+                });
             });
-        });
-    }
-
-    fn banner(&mut self, ui: &mut Ui, hero: Rect, game: Option<&Game>) {
-        let left = hero.left() + 32.0;
-        let button = Rect::from_min_size(pos2(left, hero.bottom() - 68.0), vec2(220.0, 60.0));
-        let beside = pos2(button.right() + 20.0, button.center().y);
-        let room = hero.right() - 32.0 - beside.x;
-        let Some(game) = game else {
-            let text = match &self.offline {
-                Some(error) => error,
-                None if self.has_asked && !self.settings.candidates => "Nothing has been released yet",
-                None if self.has_asked => "There's nothing to play yet",
-                None => "Looking for the game...",
-            };
-            let color = if self.offline.is_some() { RED } else { WHITE };
-            line(ui, button.left_center(), hero.width() - 64.0, text, plain(18.0), color);
-            return;
-        };
-        let title = dots(ui.ctx(), 5.0);
-        let above = button.top() - 20.0;
-        shadowed(ui, pos2(left, above - 24.0), &game.version.to_string(), title);
-        ui.painter().text(pos2(left, above - 62.0), Align2::LEFT_CENTER, day(&game.day, true), plain(15.0), WHITE);
-        if let Some(Busy { version, got, size }) = &self.busy {
-            let part = if *size > 0 { *got as f32 / *size as f32 } else { 1.0 };
-            ui.painter().rect_filled(button, 0.0, BUTTON);
-            let bar = Rect::from_min_size(button.min, vec2(button.width() * part, button.height()));
-            ui.painter().rect_filled(bar, 0.0, POINTED_AT);
-            let text = if part < 1.0 { format!("{:.0}%", part * 100.0) } else { "Starting".into() };
-            let font = dots(ui.ctx(), 3.0);
-            ui.painter().text(button.center(), Align2::CENTER_CENTER, text, font, WHITE);
-            let text = if part < 1.0 { format!("Getting {version}") } else { format!("Starting {version}") };
-            line(ui, beside, room, &text, plain(15.0), WHITE);
-            return;
-        }
-        let is_installed = self.installed.contains(&game.version);
-        let can_play = is_installed || game.asset.is_some();
-        let id = ui.scope_id().with("play");
-        let is_clicked = button_at(ui, button, id, "Play", dots(ui.ctx(), 4.0), [YELLOW, SPACE], can_play).clicked();
-        let (text, color) = match (&self.error, &game.asset, &self.offline) {
-            (Some(error), ..) => (error.clone(), RED),
-            _ if is_installed => ("Installed".into(), WHITE),
-            (_, None, _) => ("It isn't there for this computer yet".into(), WHITE),
-            (_, Some(_), Some(error)) => (error.clone(), RED),
-            (_, Some(asset), None) => (format!("{} to download", megabytes(asset.size)), WHITE),
-        };
-        let end = line(ui, beside, room, &text, plain(15.0), color);
-        if is_installed && self.error.is_none() {
-            let area = Rect::from_min_size(pos2(end + 12.0, beside.y - 13.0), vec2(72.0, 26.0));
-            let id = ui.scope_id().with("remove");
-            if button_at(ui, area, id, "Remove", plain(13.0), [BUTTON, WHITE], true).clicked() {
-                self.remove(game.version);
+            let height = height.content_size.y.ceil();
+            if height != self.notes_height {
+                self.notes_height = height;
+                ui.ctx().request_repaint();
             }
-        }
-        if is_clicked {
-            self.play(game.version, None);
-        }
+        });
     }
 
     fn block(&mut self, ui: &mut Ui, block: &Block) {
         match block {
             Block::Heading(spans) => {
-                ui.add_space(10.0);
-                let font = dots(ui.ctx(), 2.0);
-                text(ui, spans, &font, YELLOW);
+                ui.add_space(8.0);
+                text(ui, spans, &dots(ui.ctx(), 2.0), WHITE);
             }
-            Block::Text(spans) => text(ui, spans, &plain(16.0), WHITE),
+            Block::Text(spans) => text(ui, spans, &plain(15.5), TEXT),
             Block::Item(depth, spans) => {
                 ui.horizontal_top(|ui| {
-                    ui.add_space(4.0 + 22.0 * *depth as f32);
-                    let (dot, _) = ui.allocate_exact_size(vec2(12.0, 20.0), Sense::hover());
-                    ui.painter().rect_filled(Rect::from_center_size(dot.center(), Vec2::splat(6.0)), 0.0, YELLOW);
-                    ui.vertical(|ui| text(ui, spans, &plain(16.0), WHITE));
+                    ui.add_space(18.0 * *depth as f32);
+                    let (dot, _) = ui.allocate_exact_size(vec2(8.0, 19.0), Sense::hover());
+                    let dot = Rect::from_center_size(dot.left_center() + vec2(3.0, 0.0), Vec2::splat(5.0));
+                    ui.painter().rect_filled(dot, 0.0, GRAY);
+                    ui.vertical(|ui| text(ui, spans, &plain(15.5), TEXT));
                 });
             }
             Block::Picture(at) => {
@@ -586,6 +522,36 @@ impl App {
         }
     }
 
+    /// Fill the window with a picture. It's made as big as that in the background: until it's ready, the last one stays.
+    fn draw_behind(&mut self, ui: &Ui, window: Rect, at: &str) {
+        self.fetch(at);
+        match &self.behind {
+            Some(behind) => ui.painter().image(behind.clear.id(), window, WHOLE, Color32::WHITE),
+            None => ui.painter().rect_filled(window, 0.0, DARK),
+        };
+        let scale = ui.ctx().pixels_per_point();
+        let size = pixels(window.size(), scale);
+        // Until it's there, and offline, that's the last one, or the one that's always there.
+        let at = match (&self.pictures[at].image, &self.behind) {
+            (Some(_), _) => at,
+            (None, Some(behind)) => &behind.at.clone(),
+            (None, None) => FIRST,
+        };
+        let is_right = self.behind.as_ref().is_some_and(|behind| behind.at == at && behind.size == size);
+        let Some(image) = self.pictures[at].image.clone().filter(|_| !is_right && !self.is_making_behind) else {
+            return;
+        };
+        self.is_making_behind = true;
+        let (at, context) = (at.to_string(), self.context.clone());
+        self.work(move |_| {
+            let clear = fit(&image, size);
+            let load =
+                |name: &str, image: &RgbaImage| context.load_texture(name, colors(image), egui::TextureOptions::LINEAR);
+            let frosted = load("frosted", &frost(&clear, scale));
+            News::Behind(Behind { at, size, clear: load("clear", &clear), frosted })
+        });
+    }
+
     /// Get a picture, the first time that it's needed.
     fn fetch(&mut self, at: &str) {
         if !self.pictures.contains_key(at) {
@@ -598,24 +564,41 @@ impl App {
         }
     }
 
-    /// Fill this with a picture. What doesn't fit is cut off. Until it's there, and offline, that's the first one.
+    /// Fill this with a picture that's there, pixel by pixel, so that it's sharp.
     fn draw_picture(&mut self, ui: &Ui, area: Rect, at: &str) {
-        self.fetch(at);
-        let scale = ui.ctx().pixels_per_point();
-        let size = [area.width(), area.height()].map(|side| (side * scale).round().clamp(1.0, LONGEST as f32) as u32);
-        let at = if self.pictures[at].image.is_some() { at } else { FIRST };
+        let size = pixels(area.size(), ui.ctx().pixels_per_point());
         let Some(Picture { image: Some(image), drawn }) = self.pictures.get_mut(at) else { return };
-        // As big as it's shown, pixel by pixel, so that it's sharp.
         if drawn.as_ref().is_none_or(|drawn| drawn.resolution() != size.map(|side| side as usize)) {
-            let fitted = fit(image, size);
-            let pixels = egui::ColorImage::from_rgba_unmultiplied(size.map(|side| side as usize), &fitted);
-            *drawn = Some(ui.ctx().load_texture(at, pixels, egui::TextureOptions::LINEAR));
+            *drawn = Some(ui.ctx().load_texture(at, colors(&fit(image, size)), egui::TextureOptions::LINEAR));
         }
         if let Some(drawn) = drawn {
-            let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-            ui.painter().image(drawn.id(), area, whole, Color32::WHITE);
+            ui.painter().image(drawn.id(), area, WHOLE, Color32::WHITE);
         }
     }
+}
+
+const WHOLE: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
+
+fn pixels(size: Vec2, scale: f32) -> [u32; 2] {
+    [size.x, size.y].map(|side| (side * scale).round().clamp(1.0, LONGEST as f32) as u32)
+}
+
+fn colors(image: &RgbaImage) -> egui::ColorImage {
+    egui::ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image)
+}
+
+/// Like through frosted glass, and dark enough for white letters.
+fn frost(image: &RgbaImage, scale: f32) -> RgbaImage {
+    let (width, height) = image.dimensions();
+    let small = |side: u32| ((side as f32 / (28.0 * scale)).round() as u32).max(2);
+    let tiny = image::imageops::thumbnail(image, small(width), small(height));
+    let mut frosted = image::imageops::resize(&tiny, width, height, image::imageops::FilterType::CatmullRom);
+    for pixel in frosted.pixels_mut() {
+        for (channel, dark) in pixel.0.iter_mut().zip([DARK.r(), DARK.g(), DARK.b()]) {
+            *channel = (f32::from(*channel) * 0.24 + f32::from(dark) * 0.76) as u8;
+        }
+    }
+    frosted
 }
 
 /// The middle of a picture that has the shape of this size, and is that big.
@@ -638,26 +621,12 @@ fn day(day: &str, with_year: bool) -> String {
     if with_year { format!("{day} {month} {year}") } else { format!("{day} {month}") }
 }
 
-fn heading(ui: &mut Ui, text: &str) {
-    let font = dots(ui.ctx(), 2.0);
-    ui.label(egui::RichText::new(text).font(font).color(YELLOW));
-    ui.add_space(4.0);
-}
-
-fn small(ui: &mut Ui, text: &str) {
-    ui.label(egui::RichText::new(text).font(plain(12.5)).color(GRAY));
-}
-
-/// One line with its middle at this height, cut off if there's no room. Returns where it ends.
-fn line(ui: &Ui, left: Pos2, room: f32, text: &str, font: FontId, color: Color32) -> f32 {
+/// One line with its middle at this height, cut off if there's no room.
+fn line(painter: &egui::Painter, left: Pos2, room: f32, text: &str, font: FontId, color: Color32) {
     let mut job = egui::text::LayoutJob::simple(text.into(), font, color, room);
-    let is_error = color == RED;
-    job.wrap.max_rows = if is_error { 3 } else { 1 };
-    job.wrap.break_anywhere = !is_error;
-    let laid_out = ui.painter().layout_job(job);
-    let size = laid_out.size();
-    ui.painter().galley(left - vec2(0.0, size.y / 2.0), laid_out, color);
-    left.x + size.x
+    (job.wrap.max_rows, job.wrap.break_anywhere) = (1, true);
+    let laid_out = painter.layout_job(job);
+    painter.galley(left - vec2(0.0, laid_out.size().y / 2.0), laid_out, color);
 }
 
 fn shadowed(ui: &Ui, left: Pos2, text: &str, font: FontId) {
@@ -667,34 +636,18 @@ fn shadowed(ui: &Ui, left: Pos2, text: &str, font: FontId) {
     ui.painter().text(left, Align2::LEFT_CENTER, text, font, WHITE);
 }
 
-fn button_at(ui: &Ui, area: Rect, id: egui::Id, text: &str, font: FontId, colors: [Color32; 2], can: bool) -> Response {
-    let sense = if can { Sense::click() } else { Sense::hover() };
-    let button = ui.interact(area, id, sense);
-    let [mut fill, mut color] = colors;
-    if !can {
-        (fill, color) = (BUTTON, GRAY);
-    } else if button.hovered() || button.has_focus() {
-        fill = if fill == YELLOW { Color32::WHITE } else { POINTED_AT };
-    }
-    ui.painter().rect_filled(area, 0.0, fill);
-    ui.painter().text(area.center(), Align2::CENTER_CENTER, text, font, color);
+/// The ground of a button, in the second color while it's pointed at.
+fn button_at(
+    ui: &Ui,
+    area: Rect,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    can: bool,
+    colors: [Color32; 2],
+) -> Response {
+    let button = ui.interact(area, ui.scope_id().with(id), if can { Sense::click() } else { Sense::hover() });
+    let is_pointed_at = button.hovered() || button.has_focus();
+    ui.painter().rect_filled(area, 0.0, if !can { RAISED } else { colors[usize::from(is_pointed_at)] });
     if can { button.on_hover_cursor(CursorIcon::PointingHand) } else { button }
-}
-
-/// The bottom of a picture goes over into what's below it, so that what's written there can be read.
-fn shade(ui: &Ui, area: Rect) {
-    let mut mesh = egui::Mesh::default();
-    let start = area.top() + area.height() * 0.45;
-    for (y, part) in [(start, 0.0), (area.top() + area.height() * 0.75, 0.45), (area.bottom(), 1.0)] {
-        for x in [area.left(), area.right()] {
-            mesh.colored_vertex(pos2(x, y), SPACE.gamma_multiply(part));
-        }
-    }
-    for row in [0, 2] {
-        mesh.add_triangle(row, row + 1, row + 2);
-        mesh.add_triangle(row + 2, row + 1, row + 3);
-    }
-    ui.painter().add(mesh);
 }
 
 /// Text with links in it.
@@ -704,8 +657,8 @@ fn text(ui: &mut Ui, spans: &[Span], font: &FontId, color: Color32) {
         for span in spans {
             let text = egui::RichText::new(&span.text).font(font.clone());
             match &span.link {
-                Some(to) => drop(ui.hyperlink_to(text.color(YELLOW).underline(), to)),
-                None => drop(ui.label(text.color(if span.is_strong { YELLOW } else { color }))),
+                Some(to) => drop(ui.hyperlink_to(text.color(ICE).underline(), to)),
+                None => drop(ui.label(text.color(if span.is_strong { WHITE } else { color }))),
             }
         }
     });
@@ -745,20 +698,6 @@ mod tests {
         assert_eq!(newest(&games, &[v("0.9.0")]), Some(v("0.9.0")));
         assert_eq!(newest(&games[..1], &[]), Some(v("0.9.0")));
         assert_eq!(newest(&[], &[]), None);
-    }
-
-    #[test]
-    fn a_server_is_joined_with_the_version_it_needs() {
-        let games = [game("0.9.0-rc.1", true), game("0.8.0", false)];
-        let way = |needs: &str| way(Some(&Ok(needs.into())), &games, &[v("0.7.9")]);
-        assert_eq!(way("0.9.0-rc.1"), Way::Get(v("0.9.0-rc.1")));
-        // Also offline, and if it's gone from GitHub.
-        assert_eq!(way("0.7.9"), Way::Ready(v("0.7.9")));
-        for needs in ["0.8.0", "0.6.0", "dev-1a2b3c4d", "an older one"] {
-            assert!(matches!(way(needs), Way::No(_)), "{needs}");
-        }
-        assert_eq!(super::way(None, &games, &[]), Way::Asking);
-        assert_eq!(super::way(Some(&Err("nobody's there".into())), &games, &[]), Way::No("Nobody's there".into()));
     }
 
     #[test]

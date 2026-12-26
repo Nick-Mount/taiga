@@ -1,9 +1,9 @@
 //! The servers that the player has joined, with their passwords, to join again with one click.
 
-use crate::{PORT, keep_secret, kept};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
+use taiga_sim::{PORT, keep_secret, kept};
 
 const FILE: &str = "servers.txt";
 
@@ -42,17 +42,6 @@ pub fn list(file: &Path) -> io::Result<Vec<Server>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(error),
     }
-}
-
-/// Have it be in the list, though they haven't joined it yet.
-pub fn add(file: &Path, address: &str) -> io::Result<()> {
-    let mut servers = list(file)?;
-    let address = plain(address.trim());
-    if servers.iter().all(|s| s.address != address) {
-        servers.push(Server { address, name: None, password: None, joined: SystemTime::UNIX_EPOCH });
-        save(file, &servers)?;
-    }
-    Ok(())
 }
 
 /// They're in this one now. What isn't known of it anymore stays as it was.
@@ -120,12 +109,6 @@ mod tests {
         remember(&file, server("192.168.1.5", Some("cat"), 3)).unwrap();
         let again = Server { name: named.name, ..server("192.168.1.5", Some("cat"), 3) };
         assert_eq!(list(&file).unwrap(), [again.clone(), other]);
-        // One that's added is last, unless it's there already.
-        add(&file, " New.example.org ").unwrap();
-        add(&file, "192.168.1.5:24543").unwrap();
-        let all = list(&file).unwrap();
-        assert!(all.len() == 3 && all[0] == again && all[2] == server("new.example.org", None, 0));
-        forget(&file, "new.example.org").unwrap();
         forget(&file, "example.org:25000").unwrap();
         assert_eq!(list(&file).unwrap(), [again]);
         std::fs::remove_dir_all(folder).unwrap();

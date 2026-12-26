@@ -63,7 +63,10 @@ fn main() {
         eprintln!("{USAGE}");
         std::process::exit(2);
     }
-    let store = Store(taiga_sim::kept::folder().unwrap_or_default().join("launcher"));
+    let Some(store) = Store::own() else {
+        eprintln!("This system doesn't say where to keep things");
+        std::process::exit(1);
+    };
     // That one is running now.
     let Some(up) = start::newest(&store) else { return };
     let context = egui::Context::default();

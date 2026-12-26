@@ -53,6 +53,7 @@ mod roster;
 mod scenes;
 mod scout;
 mod screenshot;
+mod servers;
 mod settings;
 mod shader;
 mod shelter;
@@ -76,8 +77,6 @@ const SEED: u32 = 1;
 
 const USAGE: &str = "\
 usage: taiga
-       taiga join ADDRESS
-       (joins that server right away: the launcher does this)
        taiga play FILE.taiga
        (opens that world right away)
        taiga --screenshot FILE.png [--at X,Z] [--look YAW,PITCH] [--save FILE] [--eye X,Y,Z] [--hour HOUR] [--snow LAYERS] [--grass HOURS] [--dig PROGRESS] [--walk SECONDS] [--warmth WARMTH] [--asleep SECONDS] [--out-for SECONDS] [--carry ITEM,...] [--wear ITEM,...] [--view-distance BLOCKS] [--field-of-view DEGREES] [--low-graphics true] [--perspective behind|facing] [--time FRAMES] [--frames COUNT,SPEED] [--unnoticed true] [--hud play|inventory|map|naming|writing|command|chat|said|pause|menu|character|new|hardcore|cheats|named|taken|crashed|release|servers|join|copied|unlisted|version|full|players|starting|loading|opening|opens|returning|kicked|out|password|wrong|open|settings|controls] [--group GROUP] [--search TEXT] [--only-makeable true] [--cursor X,Y] [--zoom-out STEPS] [--waypoints X,Z,SIGN,NAME;...] [--edit-waypoint INDEX] [--size WIDTH,HEIGHT] [--animals KIND,X[@Y],Z,YAW[,HEALTH,SECONDS_SINCE_HIT];...] [--animals-named NAME,...] [--friends X[@Y],Z,YAW,PITCH,stand|walk|crouch|creep|dig|use[,ITEM...];...] [--characters NAME[,SKIN,HAIR,HAIR COLOR,BEARD,SHIRT,TROUSERS];...] [--friends-cast SECONDS] [--boats X,Z,YAW,wood|hide,LAYOUT;...] [--last-put BLOCK,X,Y,Z,X,Y,Z;...|@FILE] [--last-wait SECONDS] [--moment HOUR] [--weather clear|cloudy|overcast|drizzle|rain|light snow|snow|storm|blizzard] [--conjure WEATHER] [--ground X,Z,X,Z] [--write FILE] [--globe-far DISTANCE]
@@ -111,19 +110,13 @@ fn number<T: std::str::FromStr>(args: &[String], i: usize, or: T) -> T {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
-        app::run(app::To::Menu);
+        app::run(None);
         return;
     }
     if let [command, file] = &args[..]
         && command == "play"
     {
-        app::run(app::To::World(file.as_ref()));
-        return;
-    }
-    if let [command, address] = &args[..]
-        && command == "join"
-    {
-        app::run(app::To::Server(address));
+        app::run(Some(file.as_ref()));
         return;
     }
     if let [option, folder, named @ ..] = &args[..]

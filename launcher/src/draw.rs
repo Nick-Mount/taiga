@@ -19,6 +19,8 @@ struct Texture {
     width: usize,
     height: usize,
     pixels: Vec<Color32>,
+    /// Nothing shines through it.
+    is_opaque: bool,
 }
 
 #[derive(Default)]
@@ -44,8 +46,13 @@ impl Textures {
                         let start = (y + row) * texture.width + x;
                         texture.pixels[start..start + width].copy_from_slice(pixels);
                     }
+                    texture.is_opaque = false;
                 }
-                _ => drop(self.0.insert(*id, Texture { width, height, pixels: image.pixels().to_vec() })),
+                _ => {
+                    let pixels = image.pixels().to_vec();
+                    let is_opaque = pixels.iter().all(|color| color.a() == 255);
+                    self.0.insert(*id, Texture { width, height, pixels, is_opaque });
+                }
             }
         }
     }
@@ -96,10 +103,15 @@ fn times(a: Color32, b: Color32) -> Color32 {
     Color32::from_rgba_premultiplied(r, g, b, a)
 }
 
+fn packed(color: Color32) -> u32 {
+    let [r, g, b, _] = color.to_array().map(u32::from);
+    r << 16 | g << 8 | b
+}
+
 fn put(on: &mut u32, color: Color32) {
     let [r, g, b, a] = color.to_array().map(u32::from);
     if a == 255 {
-        *on = r << 16 | g << 8 | b;
+        *on = packed(color);
     } else if color != Color32::TRANSPARENT {
         let under = |shift: u32, over: u32| (over + ((*on >> shift & 255) * (255 - a) + 127) / 255).min(255) << shift;
         *on = under(16, r) | under(8, g) | under(0, b);
@@ -158,8 +170,20 @@ impl Canvas<'_> {
         let (top, bottom) = span(a.pos.y, c.pos.y, clip.top, clip.bottom);
         let is_plain = a.uv == b.uv && a.uv == c.uv;
         let plain = times(texture.sample(a.uv.x, a.uv.y), a.color);
+        let whole = copies(&[*a, *b, *c], texture, left, top, right, bottom);
         for y in top..bottom {
             let row = &mut self.pixels[y * self.width + left..y * self.width + right];
+            if let Some([from_x, from_y]) = whole {
+                let start = (from_y + y - top) * texture.width + from_x;
+                let from = &texture.pixels[start..start + right - left];
+                if texture.is_opaque && a.color == Color32::WHITE {
+                    // Most of the window is this, so it has to be quick.
+                    row.iter_mut().zip(from).for_each(|(on, color)| *on = packed(*color));
+                } else {
+                    row.iter_mut().zip(from).for_each(|(on, color)| put(on, times(*color, a.color)));
+                }
+                continue;
+            }
             if is_plain {
                 row.iter_mut().for_each(|on| put(on, plain));
                 continue;
@@ -213,6 +237,30 @@ impl Canvas<'_> {
     }
 }
 
+/// Where in the texture the left top pixel comes from, if each pixel is just the next one of the texture, as with pictures and
+/// letters. That's much quicker than looking between them.
+fn copies(
+    [a, b, c]: &[Vertex; 3],
+    texture: &Texture,
+    left: usize,
+    top: usize,
+    right: usize,
+    bottom: usize,
+) -> Option<[usize; 2]> {
+    let start = |from: f32, to: f32, u: f32, v: f32, side: usize, first: usize, count: usize| {
+        let scale = side as f32;
+        // Something as big as the window can be off by a part of a pixel, where one more or less doesn't show.
+        let slack = if count > 64 { 0.6 } else { 0.02 };
+        let at = u * scale + first as f32 - from;
+        let is_as_big = ((v - u) * scale - (to - from)).abs() < slack;
+        let start = at.round().max(0.0) as usize;
+        (is_as_big && (at - at.round()).abs() < slack && start + count <= side).then_some(start)
+    };
+    let across = start(a.pos.x, b.pos.x, a.uv.x, b.uv.x, texture.width, left, right.saturating_sub(left))?;
+    let down = start(a.pos.y, c.pos.y, a.uv.y, c.uv.y, texture.height, top, bottom.saturating_sub(top))?;
+    Some([across, down])
+}
+
 /// Whether these are the left top, right top, left bottom and right bottom of one, all in one color.
 fn is_rectangle([a, b, c, d]: &[Vertex; 4]) -> bool {
     let is_straight = a.pos.y == b.pos.y && c.pos.y == d.pos.y && a.pos.x == c.pos.x && b.pos.x == d.pos.x;
@@ -235,7 +283,7 @@ mod tests {
     /// 8 by 8, with these triangles on it.
     fn drawn(vertices: Vec<Vertex>, indices: Vec<u32>) -> Vec<u32> {
         let mut pixels = vec![0; 64];
-        let texture = Texture { width: 1, height: 1, pixels: vec![Color32::WHITE] };
+        let texture = Texture { width: 1, height: 1, pixels: vec![Color32::WHITE], is_opaque: true };
         let clip = Area { left: 0, top: 0, right: 8, bottom: 8 };
         let mesh = Mesh { indices, vertices, texture_id: TextureId::default() };
         Canvas { pixels: &mut pixels, width: 8, height: 8 }.mesh(&mesh, 1.0, &texture, clip);
@@ -249,6 +297,23 @@ mod tests {
         assert_eq!(whole.iter().filter(|&&on| on == 100 << 16).count(), 36);
         // The other way around isn't taken for a rectangle, but looks the same.
         assert_eq!(drawn(corners.to_vec(), vec![0, 1, 2, 1, 2, 3]), whole);
+    }
+
+    #[test]
+    fn a_part_of_a_picture_is_copied_as_it_is() {
+        let pixels: Vec<_> = (0..64).map(|i| Color32::from_rgb(i, 2 * i, 0)).collect();
+        let texture = Texture { width: 8, height: 8, pixels, is_opaque: true };
+        let corner =
+            |x: f32, y: f32| Vertex { pos: pos2(x + 1.0, y + 2.0), uv: pos2(x / 8.0, y / 8.0), color: Color32::WHITE };
+        let vertices = vec![corner(2.0, 1.0), corner(5.0, 1.0), corner(2.0, 4.0), corner(5.0, 4.0)];
+        assert_eq!(copies(&[vertices[0], vertices[1], vertices[2]], &texture, 4, 3, 6, 6), Some([3, 1]));
+        let mut drawn = vec![0; 64];
+        let mesh = Mesh { indices: vec![0, 1, 2, 2, 1, 3], vertices, texture_id: TextureId::default() };
+        let clip = Area { left: 4, top: 0, right: 8, bottom: 8 };
+        Canvas { pixels: &mut drawn, width: 8, height: 8 }.mesh(&mesh, 1.0, &texture, clip);
+        // The pixel at 4, 3 is the one at 3, 1 of the picture.
+        assert_eq!(drawn[3 * 8 + 4], 11 << 16 | 22 << 8);
+        assert_eq!(drawn.iter().filter(|&&on| on != 0).count(), 2 * 3);
     }
 
     #[test]
