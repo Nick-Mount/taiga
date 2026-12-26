@@ -123,9 +123,9 @@ try:
             told = subprocess.run(["xattr", "-r", path], check=True, capture_output=True, text=True).stdout
             assert "com.apple.quarantine" not in told, f"a Mac wouldn't trust {path}"
         subprocess.run(["codesign", "--verify", "--deep", "--strict", launched / "Taiga Launcher.app"], check=True)
-    # Without GitHub, too.
+    # Without GitHub, too, and on a big screen.
     server.shutdown()
-    run(old)
+    run(old, "--size", "3840,2160")
     assert not (launched / "broken").exists(), "the update doesn't work"
     print("It updates itself")
 

@@ -5,6 +5,9 @@ use egui::epaint::{ClippedPrimitive, ImageData, Mesh, Primitive, Vertex};
 use egui::{Color32, TextureId, TexturesDelta};
 use std::collections::HashMap;
 
+/// The longest side that a texture may have. There's no graphics card with a limit, so it's as long as any window is.
+pub const LONGEST: usize = 8192;
+
 /// What's drawn on: a number like 0xRRGGBB for each pixel.
 pub struct Canvas<'a> {
     pub pixels: &'a mut [u32],

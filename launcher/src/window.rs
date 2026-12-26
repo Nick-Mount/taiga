@@ -1,7 +1,7 @@
 //! The launcher's window, or a picture of it.
 
 use crate::app::App;
-use crate::draw::{Canvas, Textures};
+use crate::draw::{Canvas, LONGEST, Textures};
 use egui::{Context, FullOutput, RawInput, ViewportId};
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -59,7 +59,7 @@ impl Launcher {
         let screen = softbuffer::Context::new(events.owned_display_handle()).map_err(|error| error.to_string())?;
         let surface = Surface::new(&screen, window.clone()).map_err(|error| error.to_string())?;
         let scale = Some(window.scale_factor() as f32);
-        let input = egui_winit::State::new(self.context.clone(), ViewportId::ROOT, &window, scale, None, None);
+        let input = egui_winit::State::new(self.context.clone(), ViewportId::ROOT, &window, scale, None, Some(LONGEST));
         Ok(Shown { window, surface, input })
     }
 
@@ -163,6 +163,7 @@ pub fn picture(context: &Context, app: &mut App, size: [f32; 2], scale: f32, cli
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())),
             time: Some(started.elapsed().as_secs_f64()),
             events: std::mem::take(&mut events),
+            max_texture_side: Some(LONGEST),
             ..RawInput::default()
         };
         input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);

@@ -1,5 +1,6 @@
 //! What the launcher shows and does. All that takes a while happens in the background, and comes back as `News`.
 
+use crate::draw::LONGEST;
 use crate::look::{self, BUTTON, GRAY, POINTED_AT, RED, SIDE, SPACE, WHITE, YELLOW, dots, plain};
 use crate::notes::{Block, Span};
 use crate::releases::{self, Asset, Game, Listed, SYSTEM};
@@ -601,7 +602,7 @@ impl App {
     fn draw_picture(&mut self, ui: &Ui, area: Rect, at: &str) {
         self.fetch(at);
         let scale = ui.ctx().pixels_per_point();
-        let size = [area.width(), area.height()].map(|side| (side * scale).round().max(1.0) as u32);
+        let size = [area.width(), area.height()].map(|side| (side * scale).round().clamp(1.0, LONGEST as f32) as u32);
         let at = if self.pictures[at].image.is_some() { at } else { FIRST };
         let Some(Picture { image: Some(image), drawn }) = self.pictures.get_mut(at) else { return };
         // As big as it's shown, pixel by pixel, so that it's sharp.
