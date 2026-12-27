@@ -1,5 +1,5 @@
-//! Plays the game by itself without a window, as if on a screen that shows 60 frames per second, and tells how many of them
-//! come too late.
+//! Plays the game by itself without a window, as if on a screen that shows so many frames per second, and tells how many of
+//! them come too late.
 
 use crate::chat::Chat;
 use crate::hud::Screen;
@@ -14,7 +14,6 @@ use taiga_sim::server::Start;
 use taiga_sim::worlds::{self, Saver};
 use taiga_sim::{Action, ChunkPos, Client, DAY, FAR_VIEW, Input, LOAD_RADIUS, Sim, UNNAMED};
 
-const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60);
 /// How many frames can be on their way to the screen.
 const QUEUED: usize = 2;
 /// How fast the player turns while walking, in radians per second, so that new land keeps coming into view.
@@ -28,6 +27,8 @@ const STEP: i32 = 64;
 pub struct Options {
     settings: Settings,
     size: (u32, u32),
+    /// How many frames the screen shows per second.
+    frame_rate: f32,
     seconds: f32,
     /// How long it goes on before it's counted.
     warm_up: f32,
@@ -50,6 +51,7 @@ impl Options {
         let mut options = Self {
             settings: Settings::default(),
             size: (1920, 1080),
+            frame_rate: 60.0,
             seconds: 60.0,
             warm_up: 10.0,
             seed: SEED,
@@ -73,6 +75,7 @@ impl Options {
                     let (width, height) = value.split_once(',')?;
                     options.size = (width.parse().ok()?, height.parse().ok()?);
                 }
+                "--frame-rate" => options.frame_rate = value.parse().ok().filter(|&rate| rate > 0.0)?,
                 "--seconds" => options.seconds = value.parse().ok()?,
                 "--warm-up" => options.warm_up = value.parse().ok()?,
                 "--seed" => options.seed = value.parse().ok()?,
@@ -171,7 +174,8 @@ pub fn run(options: &Options) {
     // Loading a new world takes far longer than the warm-up.
     let first = Instant::now();
     let mut last = first;
-    let mut due = last + FRAME;
+    let frame = Duration::from_secs_f32(1.0 / options.frame_rate);
+    let mut due = last + frame;
     let (mut counted_from, mut busy) = (None, HashMap::new());
     loop {
         let begun = Instant::now();
@@ -208,7 +212,7 @@ pub fn run(options: &Options) {
         }
 
         let at = Instant::now();
-        renderer.follow(&mut client);
+        renderer.follow(&mut client, passed);
         if settled.is_none() && renderer.is_settled() {
             settled = Some(since_first);
         }
@@ -240,12 +244,12 @@ pub fn run(options: &Options) {
             took.late = now - due;
             // The next time that the screen shows something.
             while due < now {
-                due += FRAME;
+                due += frame;
             }
         }
         frames.push(took);
         std::thread::sleep(due - now);
-        due += FRAME;
+        due += frame;
     }
     let weather = client.weather().at(client.player.pos);
     println!(

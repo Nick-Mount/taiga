@@ -95,8 +95,8 @@ const MAX_MESHING: usize = 3 * MESH_THREADS;
 const MAX_ANEW: usize = 2 * MESH_THREADS;
 /// How long changes in a chunk that isn't near add up before it's drawn anew once more, in seconds.
 const ADD_UP: f32 = 0.5;
-/// How much farther chunks may be shown than the frame before, in blocks, so that the change is gradual.
-const NEAR_GROWTH: f32 = 2.0;
+/// How much farther chunks may be shown each second, in blocks, so that the change is gradual.
+const NEAR_GROWTH: f32 = 120.0;
 
 /// How many samples each pixel has, for edges to be smooth.
 fn samples(low: bool) -> u32 {
@@ -655,8 +655,8 @@ impl Renderer {
         }
     }
 
-    /// Catch up with the world: which chunks there are to draw. Doesn't block.
-    pub fn update(&mut self, sim: &Sim) {
+    /// Catch up with the world, so many seconds after the last time: which chunks there are to draw. Doesn't block.
+    pub fn update(&mut self, sim: &Sim, passed: f32) {
         let (world, player) = (&sim.world, &sim.player);
         self.here = going_on(self.here, player.pos);
         let here = ChunkPos::containing(self.here);
@@ -680,7 +680,7 @@ impl Renderer {
         }
         let Self { device, indices, index_faces, .. } = self;
         let distance = self.settings.view_distance();
-        self.far.update(here, distance, low, |mesh| {
+        self.far.update(here, distance, low, passed, |mesh| {
             let faces = upload(device, indices, index_faces, &mesh.vertices())?;
             Some(FarTile { faces, counts: mesh.counts() })
         });
@@ -692,7 +692,7 @@ impl Renderer {
         let most = ((radius - 3) * SIZE) as f32;
         let missing = nearby.iter().filter(|pos| !self.chunks.contains_key(pos));
         let reach = missing.map(|&pos| distance_to(pos, self.here)).fold(most, f32::min);
-        self.near_distance = reach.min(self.near_distance + NEAR_GROWTH);
+        self.near_distance = grown(self.near_distance, reach, passed);
         self.near_settled = self.near_distance == most;
 
         // Blocks also decide how those next to them look, which can be in the next chunk, and how far light gets.
@@ -744,10 +744,10 @@ impl Renderer {
         }
     }
 
-    /// Catch up with what a client knows by now: a new frame starts. Returns the answers there were to what it asked, for
-    /// whoever else asked any of it.
-    pub fn follow(&mut self, client: &mut Client) -> Vec<Answer> {
-        self.update(client);
+    /// Catch up with what a client knows by now: a new frame starts, so many seconds after the last. Returns
+    /// the answers there were to what it asked, for whoever else asked any of it.
+    pub fn follow(&mut self, client: &mut Client, passed: f32) -> Vec<Answer> {
+        self.update(client, passed);
         let answers = client.answers();
         answers.iter().for_each(|answer| self.learn(answer));
         answers
@@ -1239,6 +1239,11 @@ fn bounds(chunk: ChunkPos, from: Vec3) -> (Vec3, Vec3) {
     (min.as_vec3(), (min + IVec3::new(SIZE, HEIGHT, SIZE)).as_vec3())
 }
 
+/// How far chunks are shown, if that was `shown` so many seconds ago, and there are chunks to show as far as `reach`.
+fn grown(shown: f32, reach: f32, passed: f32) -> f32 {
+    reach.min(shown + NEAR_GROWTH * passed)
+}
+
 /// Whether a chunk that changed may be drawn anew yet, while so many are being drawn, and if it was drawn anew just before.
 /// Animals change more than there's time for, but where the player is never waits for that.
 fn may_draw_anew(is_near: bool, meshing: usize, just_was: bool) -> bool {
@@ -1727,6 +1732,15 @@ mod tests {
         assert!(!may_draw_anew(false, 0, true), "changes add up first");
         assert!(!may_draw_anew(false, MAX_ANEW, false));
         const { assert!(MAX_ANEW < MAX_MESHING, "there's room for new land") };
+    }
+
+    #[test]
+    fn land_appears_as_fast_at_any_frame_rate() {
+        for rate in [30, 60, 144] {
+            let shown = (0..rate).fold(0.0, |shown, _| grown(shown, 1000.0, 1.0 / rate as f32));
+            assert!((shown - NEAR_GROWTH).abs() < 0.1, "{shown} at {rate}");
+        }
+        assert_eq!(grown(100.0, 50.0, 0.01), 50.0, "a missing chunk is never shown");
     }
 
     #[test]
