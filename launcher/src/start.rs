@@ -135,6 +135,14 @@ mod tests {
     use super::*;
     use crate::store::tests::Temporary;
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    /// One at a time: while a program starts, it has all files open that others are just writing, and Linux doesn't start
+    /// a program that is being written.
+    fn alone() -> MutexGuard<'static, ()> {
+        static ALONE: Mutex<()> = Mutex::new(());
+        ALONE.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
     /// Have there be a launcher of this version, which is this script.
     fn put(store: &Store, version: &str, script: &str) {
@@ -156,6 +164,7 @@ mod tests {
 
     #[test]
     fn a_broken_update_goes_back_to_the_one_before() {
+        let _alone = alone();
         let temporary = Temporary::new();
         let store = &temporary.0;
         let own = "1.0.0".parse().unwrap();
@@ -175,6 +184,7 @@ mod tests {
 
     #[test]
     fn updates_are_only_broken_if_another_works() {
+        let _alone = alone();
         let temporary = Temporary::new();
         let store = &temporary.0;
         put(store, "1.1.0", "exit 101");
@@ -191,6 +201,7 @@ mod tests {
 
     #[test]
     fn closing_it_right_away_does_not_mean_that_it_is_broken() {
+        let _alone = alone();
         let temporary = Temporary::new();
         put(&temporary.0, "1.1.0", "exit 0");
         assert!(newer_than(&temporary.0, "1.0.0".parse().unwrap(), SOON).is_none());
@@ -198,6 +209,7 @@ mod tests {
 
     #[test]
     fn the_last_one_that_works_is_kept() {
+        let _alone = alone();
         let temporary = Temporary::new();
         let store = &temporary.0;
         ["1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0"].iter().for_each(|version| put(store, version, WORKS));
