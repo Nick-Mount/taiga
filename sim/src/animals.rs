@@ -2182,7 +2182,9 @@ impl Sim {
             Doing::Raids if is_hungry && animal.kind.eats(Food::Stores) => self.raid(animal),
             Doing::EatsFodder if animal.life.tame => self.eat_fodder(animal),
             // Rats find it as they do what's stored.
-            Doing::TakesBait if is_hungry && !animal.life.tame && !animal.kind.eats(Food::Stores) => {
+            Doing::TakesBait
+                if is_hungry && animal.kind.is_trappable() && !animal.life.tame && !animal.kind.eats(Food::Stores) =>
+            {
                 self.go_for_bait(animal)
             }
             Doing::Raids | Doing::EatsFodder | Doing::TakesBait => None,

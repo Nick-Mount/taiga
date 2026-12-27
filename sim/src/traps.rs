@@ -41,9 +41,20 @@ impl Food {
 impl Kind {
     /// Whether it goes into a trap for an item.
     pub(crate) fn takes_bait(self, item: Item) -> bool {
+        self.fits_in_traps() && self.species().eats.iter().any(|food| food.is_bait_of(item))
+    }
+
+    /// Whether there's anything that it goes into a trap for. Others don't look for bait: squirrels and beavers would forget
+    /// their way to a hoard or a lodge, which has the same `Aim`.
+    pub(crate) fn is_trappable(self) -> bool {
+        let is_bait =
+            |food: &Food| matches!(food, Food::Greens | Food::Berries | Food::Crops | Food::Bark { .. } | Food::Stores);
+        self.fits_in_traps() && self.species().eats.iter().any(is_bait)
+    }
+
+    fn fits_in_traps(self) -> bool {
         let (width, height) = self.size();
-        let fits = width <= FITS.0 && height <= FITS.1;
-        fits && self.species().eats.iter().any(|food| food.is_bait_of(item))
+        width <= FITS.0 && height <= FITS.1
     }
 }
 
@@ -161,6 +172,14 @@ mod tests {
         assert_eq!(takers(Item::BirchBark), [Hare]);
         assert_eq!(takers(Item::Meat(Meat::Game(Piece::Small), Cure::Raw)), [Rat]);
         assert!([Item::Rock, Item::Hide, Item::Honey, Item::Rotten].into_iter().all(|item| !item.baits_traps()));
+    }
+
+    #[test]
+    fn only_those_that_some_bait_is_for_look_for_it() {
+        for kind in Kind::ALL {
+            assert_eq!(kind.is_trappable(), Item::all().any(|item| kind.takes_bait(item)), "{kind:?}");
+        }
+        assert!(!Kind::Squirrel.is_trappable() && !Kind::Beaver.is_trappable());
     }
 
     #[test]
