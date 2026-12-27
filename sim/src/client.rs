@@ -39,7 +39,7 @@ const MAX_LEFT: usize = 8;
 /// How many steps the player can be ahead of the news. If it's any later, they stop until it comes. A server elsewhere may
 /// take long, and others play on meanwhile, so that's only for when it's gone.
 const MAX_AHEAD: usize = 12;
-const MAX_AHEAD_FAR: usize = 300;
+pub(crate) const MAX_AHEAD_FAR: usize = 300;
 
 /// What's known of a world: a `Sim` of which only what's drawn and heard is there, and that's only changed by news.
 ///
@@ -2098,6 +2098,13 @@ mod tests {
         (party, who, at)
     }
 
+    /// What they and the server tell each other from now on takes this long, and then comes all at once.
+    fn stall(party: &mut Party, who: usize, seconds: f64) {
+        let delay = std::mem::replace(&mut party.all[who].delay, seconds);
+        party.play(1.0 / 30.0);
+        party.all[who].delay = delay;
+    }
+
     /// Have them dig until it's gone for them. Returns how many seconds that took.
     fn dig_out(party: &mut Party, who: usize, at: IVec3) -> f64 {
         let from = party.now;
@@ -2153,6 +2160,28 @@ mod tests {
             let breaks = party.all[who].heard.iter().any(|s| matches!(s, Sound::Break(_)));
             assert!(breaks != full, "that's heard if it does");
         }
+    }
+
+    #[test]
+    fn who_throws_the_tool_that_they_just_dug_with_did_dig() {
+        let (mut party, who, at) = digger(Some(0.05));
+        let id = PlayerId(party.all[who].id.into());
+        let pick = Item::Tool(crate::Tool::Pick, crate::Metal::Steel);
+        party.server.sim.world.set(at, Block::Stone);
+        party.server.sim.as_player(id, |sim| {
+            sim.inventory = Inventory::default();
+            sim.inventory.add(pick, 1);
+        });
+        party.play(1.0);
+        // So that the server gets all of it at once.
+        stall(&mut party, who, 3.0);
+        dig_out(&mut party, who, at);
+        party.all[who].client.act(Action::Throw { all: true });
+        party.play(5.0);
+        for sim in [&party.server.sim, &*party.all[who].client] {
+            assert_eq!(sim.world.at(at), Some(Block::Air));
+        }
+        assert_eq!(party.all[who].client.inventory.count(pick), 0, "it's thrown");
     }
 
     #[test]
@@ -2224,7 +2253,9 @@ mod tests {
     /// Also as they fall, and when the server takes longer for each tick than there is.
     #[test]
     fn who_digs_on_and_on_digs_the_same_as_the_server() {
-        for (delay, takes) in [(None, 0.0), (Some(0.15), 0.0), (Some(0.4), 0.0), (Some(0.05), 0.03)] {
+        // The last one's connection stalls for 4 seconds.
+        let all = [(None, 0.0, false), (Some(0.15), 0.0, false), (Some(0.4), 0.0, false), (Some(0.05), 0.03, false)];
+        for (delay, takes, stalls) in all.into_iter().chain([(Some(0.05), 0.0, true)]) {
             let (mut party, who, _) = digger(delay);
             let id = PlayerId(party.all[who].id.into());
             let feet = party.pos(party.all[who].id).floor().as_ivec3();
@@ -2241,7 +2272,10 @@ mod tests {
             let left =
                 |sim: &Sim| (1..=12).filter(|down| sim.world.at(feet - IVec3::Y * *down) == Some(Block::Dirt)).count();
             let mut last = 12;
-            for _ in 0..150 {
+            for i in 0..if stalls { 270 } else { 150 } {
+                if stalls && i == 10 {
+                    stall(&mut party, who, 4.0);
+                }
                 party.play(1.0 / 60.0);
                 let now = left(&party.all[who].client);
                 assert!(now <= last, "{delay:?}: a block came back");

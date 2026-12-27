@@ -640,6 +640,11 @@ impl Sim {
         !self.steps.is_empty()
     }
 
+    /// Whether the next tick does something that they did with their hands. Those who aren't up do nothing.
+    pub(crate) fn has_uses_to_do(&self) -> bool {
+        self.is_up() && self.steps.iter().any(|step| step.blow.is_some() || !step.used.is_empty())
+    }
+
     /// Instead of a tick. Afterwards, the player holds nothing down until they say so.
     pub(crate) fn pause(&mut self) {
         self.held = Input::default();

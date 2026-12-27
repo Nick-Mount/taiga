@@ -129,6 +129,13 @@ impl Move {
     }
 }
 
+impl Action {
+    /// Whether it may change what's in hand, or needs what was just taken, so that it has to be done in order.
+    pub(crate) fn is_of_hands(&self) -> bool {
+        !matches!(self, Self::Step { .. } | Self::Look { .. })
+    }
+}
+
 impl Sim {
     /// Do what a client asks for.
     pub fn act(&mut self, action: &Action) {

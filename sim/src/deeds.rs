@@ -111,10 +111,16 @@ impl Sim {
     /// What the player's client says that they did, as far as that can be.
     pub(crate) fn do_told_uses(&mut self) {
         for told in std::mem::take(&mut self.uses) {
-            let ToldUse { used, from, ago, .. } = told;
+            let ToldUse { mut used, from, ago, .. } = told;
+            // On a fast cart, their client can have them far behind.
+            let from = if from.is_near(self.player.pos) { from } else { Motion::of(&self.player) };
             let is_far = |p: IVec3| self.player.pos.distance(p.as_vec3()) > TOLD_REACH;
-            let is_right = (used.yaw + used.pitch).is_finite() && from.is_near(self.player.pos);
-            if !is_right || used.cells().any(is_far) || !self.had_time_for(&told) {
+            if used.cells().any(is_far) {
+                // They may still eat or cast.
+                let Deed::Click { target, .. } = &mut used.deed else { continue };
+                *target = None;
+            }
+            if !(used.yaw + used.pitch).is_finite() || !self.had_time_for(&told) {
                 continue;
             }
             let heard = self.noises.len();
@@ -160,5 +166,42 @@ impl Sim {
         hands.let_go_unless(goes_on);
         hands.is_taken &= goes_on;
         pressed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Block, Inventory, Item, made};
+    use glam::Vec3;
+
+    /// What becomes of someone with a rod and a turnip, whose client has them this far behind, and says that they did this.
+    fn done(behind: f32, slot: usize, deed: impl Fn(IVec3) -> Deed) -> (Sim, IVec3) {
+        let mut sim = made::sim(1, 1);
+        sim.finds = Finds::Client;
+        sim.inventory = Inventory::default();
+        sim.inventory.add(Item::RoastTurnip, 5);
+        sim.inventory.add(Item::FishingRod, 1);
+        sim.vitals.food = 20.0;
+        let mut there = sim.player.clone();
+        there.pos += Vec3::X * behind;
+        let (from, at) = (Motion::of(&there), there.pos.floor().as_ivec3() - IVec3::Y);
+        sim.world.set(at, Block::Dirt);
+        let used = Use { slot, ..sim.as_use(deed(at)) };
+        sim.uses = vec![ToldUse { used, from, ago: 0, dug: 10.0, since: 10.0 }];
+        sim.do_told_uses();
+        (sim, at)
+    }
+
+    #[test]
+    fn who_is_ahead_of_their_client_still_eats_and_casts_but_digs_nothing_far_away() {
+        for (behind, digs) in [(1.0, true), (20.0, false)] {
+            let (sim, _) = done(behind, 0, |_| Deed::Swallow { off_hand: false });
+            assert!(sim.vitals.food > 20.0, "{behind} behind, they eat");
+            let on = |pos| Deed::Click { target: Some(Target { pos, front: pos + IVec3::Y }), pressed: true };
+            assert!(done(behind, 1, on).0.line.is_some(), "{behind} behind, they cast");
+            let (sim, at) = done(behind, 1, Deed::Dig);
+            assert_eq!(sim.world.at(at) == Some(Block::Air), digs, "{behind} behind");
+        }
     }
 }

@@ -561,11 +561,17 @@ impl Connection {
         self.spare += ticks;
     }
 
-    /// Do what the player did up to and with their next so many steps. They take those in the next tick.
+    /// Do what the player did up to and with their next so many steps. They take those in the next tick. It's fewer if they
+    /// did something else after using their hands in one, as that's only done once the tick takes that step.
     fn act(&mut self, sim: &mut Sim, mut steps: usize) {
         while steps > 0
-            && let Some((action, seen)) = self.todo.pop_front()
+            && let Some((action, _)) = self.todo.front()
         {
+            // All of them, as there's no other tick.
+            if steps < usize::MAX && action.is_of_hands() && sim.has_uses_to_do() {
+                break;
+            }
+            let Some((action, seen)) = self.todo.pop_front() else { break };
             self.heard += 1;
             steps -= usize::from(matches!(action, Action::Step { .. }));
             // There's news for each tick.

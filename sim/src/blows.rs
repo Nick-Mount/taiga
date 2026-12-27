@@ -20,8 +20,8 @@ pub(crate) const SWING: f32 = crate::hands::DIG_SOUND;
 pub(crate) const EARLY: f32 = 0.35;
 /// How many things a player does with their hands in a step at most: swallow, dig and place.
 const MOST_USES: usize = 3;
-/// How many seconds without steps count for those that come later, as after a stall.
-const SAVES: f32 = 2.0;
+/// How many seconds without steps count for those that come later, as after a stall: as long as a client goes on without news.
+const SAVES: f32 = crate::client::MAX_AHEAD_FAR as f32 * TICK;
 
 /// The arm that hits, throws and shoots. A client has its own player's right away, and only hears of those of others.
 #[derive(Default, Clone, PartialEq, Debug, Serialize, Deserialize)]
