@@ -18,7 +18,7 @@ use glam::IVec3;
 
 /// Seconds between sweeps over the blocks.
 pub(super) const SWEEP: f32 = 1.0;
-/// How far around fires in the open blocks are simulated, at least.
+/// How far around fires in the open blocks are simulated, at least. What their rays warm is only known once it's simulated.
 pub(super) const MARGIN: i32 = 5;
 /// How many degrees something has to be warmer or colder than if there were no rooms and fires for anyone to notice: less than
 /// this is the same in whole degrees.
@@ -232,10 +232,12 @@ impl Blocks {
         first.extend(sections_around(open_fires.iter()));
         let mut rest = sections_touching(rest.iter().flat_map(|r| &r.cells));
         rest.extend(sunny.iter().map(|&p| section_of(p)));
-        for (&s, section) in self.sections.iter().filter(|(s, _)| world.chunk(ChunkPos::new(s.x, s.z)).is_some()) {
+        let is_loaded = |s: &IVec3| world.chunk(ChunkPos::new(s.x, s.z)).is_some();
+        for (&s, section) in self.sections.iter().filter(|(s, _)| is_loaded(s)) {
             let reached =
                 SIDES.iter().zip(section.warmth.reaches).filter(|(_, reaches)| *reaches).map(|(side, _)| s + side);
-            rest.extend(reached.filter(|s| (0..HEIGHT / SIZE).contains(&s.y)).map(settled));
+            // What isn't loaded doesn't cool down, so it isn't kept for this.
+            rest.extend(reached.filter(|s| (0..HEIGHT / SIZE).contains(&s.y) && is_loaded(s)).map(settled));
         }
         let rest = rest.difference(&first).map(|s| (*s, false));
         let mut new = 0;
@@ -399,7 +401,9 @@ impl Blocks {
                     None => (self.at(p), self.extra_at(p)),
                 };
                 let temperature = stored.or_else(|| ground.as_mut()?.at(p.y)).unwrap_or(outdoors);
-                let temperature = if block.is_any_ice() { temperature.min(0.0) } else { temperature };
+                // What ice doesn't get warm, it takes from what's around it.
+                let too_warm = if block.is_any_ice() { temperature.max(0.0) } else { 0.0 };
+                let (temperature, extra) = (temperature - too_warm, extra - too_warm);
                 grid.set(IVec3::new(x, y, z), m.mass, m.resistance(), temperature, extra);
             }
         }

@@ -205,8 +205,8 @@ fn a_fire_warms_a_hole() {
     for ground in [Block::Dirt, Block::Stone] {
         let mut sim = at_hour(23.0);
         let top = sim.player.pos;
-        // The ground only gets as cold as at that hour now.
-        wait(&mut sim, 0.1);
+        // It takes the ground a while to get as cold as at that hour.
+        wait(&mut sim, 0.7);
         sim.player.pos.y -= 12.0;
         let feet = build(&mut sim, IVec3::new(5, 2, 5), ground, ground);
         assert!(top.y > feet.y as f32);

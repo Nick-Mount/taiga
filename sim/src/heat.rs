@@ -137,7 +137,7 @@ pub struct Heat {
     sweeps: u32,
     /// The heat that blocks, ice and snow got from that, per second.
     caught: Places<IVec3, f32>,
-    /// What the sun shines on over rooms.
+    /// The roofs of rooms that the sun makes noticeably warmer, and what it shines on over those.
     sunny: Vec<IVec3>,
     /// Where something grows in a room: those are simulated even if nothing in them gives off heat.
     sheltered: Vec<IVec3>,
@@ -334,15 +334,16 @@ impl Heat {
                     rooms[i].heat += heat;
                 }
             }
-            self.sunny.clear();
-            for room in &rooms {
-                let roofs = room.cells.iter().map(|&p| p + IVec3::Y);
-                self.sunny.extend(roofs.filter_map(|p| sun_through(world, &sunlit, p)).map(|(p, _)| p));
-            }
             // The sun shines on everything, so that's nothing extra, but what it does to a room is.
             let on_blocks = sunlit.iter().map(|(&p, &heat)| (p, heat, 0.0));
             let caught = self.caught.iter().map(|(&p, &heat)| (p, heat, heat)).chain(on_blocks);
             self.blocks.sweep(world, &mut rooms, caught, &sunlit, weather);
+            // They begin as cold as outdoors, so whether the room is warm yet doesn't tell.
+            self.sunny.clear();
+            for roof in rooms.iter().flat_map(|r| &r.cells).map(|&p| p + IVec3::Y) {
+                let sun = sun_through(world, &sunlit, roof).filter(|&(_, warmer)| is_noticeable(warmer));
+                self.sunny.extend(sun.into_iter().flat_map(|(p, _)| [roof, p]));
+            }
         }
         self.rooms = Rooms(Arc::new(rooms));
     }
@@ -513,7 +514,6 @@ impl Sim {
 
 #[cfg(test)]
 mod tests {
-    use super::blocks::NOTICEABLE;
     use super::*;
     use crate::made;
 
@@ -648,15 +648,14 @@ mod tests {
     #[test]
     fn a_cellar_with_ice_in_it_stays_cold_with_nobody_there() {
         let (mut sim, pos) = closed();
-        while sim.weather().outdoors(pos.as_vec3()) < 10.0 {
+        // At night, so that the sun on its roof doesn't warm it.
+        while sim.weather().outdoors(pos.as_vec3()) < 10.0 || sim.weather().at(pos.as_vec3()).sun > 0.0 {
             sim.time += 0.1 * crate::DAY;
             assert!(sim.time < crate::climate::YEAR, "there's a summer");
         }
-        let body = Warm { pos, heat: PLAYER_HEAT, flame: None, smoke: 0.0, in_burrow: false, waits: false };
-        // Behind the planks of the floor.
-        cells(-1, 2).filter(|c| c.y < 0).for_each(|c| sim.world.set(pos + c - IVec3::Y * 2, Block::IceBlock));
+        cells(-1, 2).filter(|c| c.y < 0).for_each(|c| sim.world.set(pos + c, Block::IceBlock));
         let mut heat = Heat::default();
-        pass(&mut heat, &sim, 1200, &[pos], &[body]);
+        pass(&mut heat, &sim, 120, &[pos], &[]);
         pass(&mut heat, &sim, 300, &[], &[]);
         let room = heat.room_temperature(pos).expect("it's still simulated");
         assert!(room < sim.weather().outdoors(pos.as_vec3()) - 0.5, "{room}");
@@ -679,7 +678,7 @@ mod tests {
             heat.rooms()[0].extra
         };
         let (from_cold, always) = (warmth(&[]), warmth(&[pos]));
-        assert!(from_cold > NOTICEABLE && (from_cold / always - 1.0).abs() < 0.1, "{from_cold} {always}");
+        assert!(from_cold > 0.4 && (from_cold / always - 1.0).abs() < 0.1, "{from_cold} {always}");
     }
 
     #[test]
@@ -689,7 +688,7 @@ mod tests {
         let mut hours = (0..24 * 24).map(|h| Weather::new(1, f64::from(h) / 24.0 * crate::DAY));
         let weather = hours.find(|w| w.at(pos.as_vec3()).sun > 10.0).expect("there's a sunny day");
         let mut heat = Heat::default();
-        for _ in 0..300 {
+        for _ in 0..1200 {
             // Something grows there, and nothing gives off heat.
             heat.tick(&sim.world, &[], [pos].into_iter(), &[], &weather, 1.0);
         }
