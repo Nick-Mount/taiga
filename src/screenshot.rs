@@ -1292,7 +1292,11 @@ pub fn take(options: &mut Options) {
             map.edit(i);
         }
         map.bed = sim.bed();
+        sim.finish_map();
         while !viewer.renderer.update_map(map, &viewer.seen) {
+            for question in viewer.renderer.ask(&viewer.seen) {
+                viewer.renderer.learn(&sim.answer(&question));
+            }
             viewer.renderer.finish_uploads();
             std::thread::sleep(Duration::from_millis(2));
         }

@@ -605,7 +605,8 @@ impl Sim {
         }
         let mut sim = Self::empty(World::on_land(land, load_radius), Player::at(state.pos));
         if let Some(shelf) = shelf {
-            sim.world.chunks.keep_on(shelf);
+            sim.world.chunks.keep_on(shelf.clone());
+            sim.world.chunks.atlas.read(shelf);
         }
         let mut unclear = Vec::new();
         sim.load_state(state, &mut unclear);

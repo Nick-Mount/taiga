@@ -955,6 +955,19 @@ pub enum Species {
 }
 
 impl Species {
+    pub const ALL: [Self; 10] = [
+        Self::Spruce,
+        Self::Birch,
+        Self::Pine,
+        Self::Larch,
+        Self::YoungSpruce,
+        Self::YoungBirch,
+        Self::YoungPine,
+        Self::YoungLarch,
+        Self::BogSpruce,
+        Self::Dead,
+    ];
+
     pub fn log(self) -> Block {
         match self {
             Species::Spruce => Block::SpruceLog,
