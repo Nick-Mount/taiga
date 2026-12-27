@@ -849,19 +849,26 @@ fn chick_up(animal: &Animal, floats: bool) -> f32 {
     if sits || floats { 0.0 } else { shape(animal.kind).1.0 * 0.7 }
 }
 
-/// The highest point of an animal that can be tame, with its ears or antlers, over the middle of it. Leaping doesn't tilt
-/// that, nor do wings that beat move it.
-pub fn top(sim: &Sim, animal: &Animal, t: f32) -> Point {
+/// The corners of the parts of an animal that can be tame, with its ears or antlers, and how high the highest is, over the
+/// middle of it. Leaping doesn't tilt that, nor do wings that beat move it.
+pub fn outline(sim: &Sim, animal: &Animal, t: f32) -> (Point, Vec<Point>) {
     let (pos, floats) = stands_at(sim, animal, t);
-    let highest = |tops: &mut dyn Iterator<Item = f32>| tops.fold(0.0, f32::max) / 16.0;
-    let up = if animal.is_chick() {
-        highest(&mut chick(animal.kind).iter().map(|part| part.max[1] + chick_up(animal, floats)))
+    let (places, up): (Vec<_>, _) = if animal.is_chick() {
+        (chick(animal.kind).iter().map(|part| (part.min, part.max)).collect(), chick_up(animal, floats) / 16.0)
     } else {
         let parts = shape(animal.kind).0;
         let shown = (0..parts.len()).filter(|i| is_shown(animal, *i));
-        highest(&mut shown.filter_map(|i| Some(placed(animal, i, parts)?.1[1]))) - lowered(animal, floats)
+        (shown.filter_map(|i| placed(animal, i, parts)).collect(), -lowered(animal, floats))
     };
-    (pos + Vec3::Y * up * animal.life.size(animal.kind)).into()
+    let (turn, size) = (Mat3::from_rotation_y(-animal.yaw), animal.life.size(animal.kind));
+    let corners = places.into_iter().flat_map(|(min, max)| {
+        (0..8).map(move |i| {
+            Vec3::from(std::array::from_fn(|axis| if i >> axis & 1 == 0 { min[axis] } else { max[axis] }))
+        })
+    });
+    let corners: Vec<_> = corners.map(|p| turn * (p / 16.0 + Vec3::Y * up) * size).collect();
+    let highest = corners.iter().map(|p| p.y).fold(0.0, f32::max);
+    ((pos + Vec3::Y * highest).into(), corners.into_iter().map(|p| (pos + p).into()).collect())
 }
 
 /// Where a sled is tied to a deer that pulls it, on its left and its right.
@@ -1514,7 +1521,7 @@ mod tests {
                 let mut out = Vec::new();
                 paint_one(&mut out, &sim, &Lights::default(), &animal, 1.0);
                 let drawn = out.iter().map(|v| v.pos[1]).fold(f32::MIN, f32::max);
-                let top = top(&sim, &animal, 1.0).raw().y;
+                let top = outline(&sim, &animal, 1.0).0.raw().y;
                 assert!((top - drawn).abs() < 0.02, "{kind:?}, {age} days old, asleep: {asleep}: {top}, not {drawn}");
             }
         }
