@@ -583,7 +583,7 @@ impl Renderer {
             flow_texture,
             flow: Flow::default(),
             map_texture,
-            cartographer: Cartographer::new(land.clone()),
+            cartographer: Cartographer::new(),
             bind_group,
             depth_bind_group,
             layout,
@@ -615,7 +615,7 @@ impl Renderer {
         self.lights.0.clear();
         self.far = Far::new(land.clone());
         self.cover = cover::Around::default();
-        self.cartographer = Cartographer::new(land.clone());
+        self.cartographer = Cartographer::new();
         self.near_distance = 0.0;
         self.near_settled = false;
         self.meshing.clear();
@@ -758,7 +758,7 @@ impl Renderer {
         answers
     }
 
-    /// What to ask about the world, for the views of what can't be seen. Only once the answers to the last questions are
+    /// What to ask about the world, for the map and the views of what can't be seen. Only once the answers to the last questions are
     /// there: see `learn`.
     pub fn ask(&mut self, sim: &Sim) -> Vec<Question> {
         let mut questions = self.flow.ask(sim, self.sight == Sight::Flow);
@@ -772,6 +772,7 @@ impl Renderer {
         } else {
             self.stress.forget(&self.queue);
         }
+        questions.extend(self.cartographer.ask());
         questions
     }
 
@@ -784,6 +785,9 @@ impl Renderer {
         }
         if let Some(columns) = self.flow.learn(answer) {
             write_map(&self.queue, &self.flow_texture, bytemuck::cast_slice(&columns));
+        }
+        if let Answer::Map(news) = answer {
+            self.cartographer.learn(news);
         }
     }
 
