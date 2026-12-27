@@ -36,15 +36,16 @@ pub struct Notes {
 pub fn read(text: &str) -> Notes {
     let mut notes = Notes::default();
     let mut blocks = blocks(text).into_iter().peekable();
-    while let Some(Block::Picture(at)) =
-        blocks.next_if(|block| matches!(block, Block::Picture(_)) && notes.pictures.len() < MOST_PICTURES)
-    {
-        notes.pictures.push(at);
+    while let Some(block) = blocks.next_if(|block| matches!(block, Block::Picture(_))) {
+        match block {
+            Block::Picture(at) if notes.pictures.len() < MOST_PICTURES => notes.pictures.push(at),
+            block => notes.rest.push(block),
+        }
     }
     if let Some(Block::Text(spans)) = blocks.next_if(|block| matches!(block, Block::Text(_))) {
         notes.blurb = spans;
     }
-    notes.rest = blocks.collect();
+    notes.rest.extend(blocks);
     notes
 }
 
@@ -172,8 +173,8 @@ mod tests {
 
     #[test]
     fn only_so_many_pictures_are_big() {
-        let notes = read(&"![](https://a/1.png)\n\n".repeat(6));
-        assert_eq!((notes.pictures.len(), notes.rest.len()), (4, 2));
+        let notes = read(&("![](https://a/1.png)\n\n".repeat(6) + "Ice"));
+        assert_eq!((notes.pictures.len(), notes.rest.len(), notes.blurb), (4, 2, plain("Ice")));
         // A list is no blurb.
         assert_eq!(read("- Bears\n\nIce").blurb, []);
     }

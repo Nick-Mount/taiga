@@ -77,7 +77,8 @@ pub struct App {
     store: Store,
     own: Option<Version>,
     up: Up,
-    started: Instant,
+    /// When there was a window, though maybe with nothing in it yet.
+    opened: Option<Instant>,
     settings: Settings,
     games: Vec<Game>,
     installed: Vec<Version>,
@@ -156,8 +157,8 @@ fn system() -> &'static str {
 
 /// The launcher works once it has shown what GitHub said. After a while also without that: GitHub may take long, and the
 /// window may be hidden.
-fn is_surely_up(has_shown: bool, after: Duration) -> bool {
-    has_shown || after > SURELY_UP
+fn is_surely_up(has_shown: bool, open_for: Option<Duration>) -> bool {
+    has_shown || open_for.is_some_and(|passed| passed > SURELY_UP)
 }
 
 fn megabytes(bytes: u64) -> String {
@@ -173,7 +174,7 @@ impl App {
             context: context.clone(),
             own,
             up,
-            started: Instant::now(),
+            opened: None,
             settings: store.settings(),
             games: releases::games(&store.releases(), SYSTEM),
             installed: store.installed(Kind::Game),
@@ -235,7 +236,7 @@ impl App {
         if self.asked_github.elapsed() > ASKS_GITHUB && !self.is_asking && !self.has_played {
             self.ask_github();
         }
-        if !self.is_up && is_surely_up(self.is_drawn && self.has_asked, self.started.elapsed()) {
+        if !self.is_up && is_surely_up(self.is_drawn && self.has_asked, self.opened.map(|at| at.elapsed())) {
             self.is_up = true;
             self.up.tell();
         }
@@ -255,6 +256,10 @@ impl App {
     /// Whether something is still going on.
     pub fn is_waiting(&self) -> bool {
         self.waiting > 0
+    }
+
+    pub fn was_opened(&mut self) {
+        self.opened = Some(Instant::now());
     }
 
     pub fn was_shown(&mut self) {
@@ -750,7 +755,8 @@ impl App {
     /// Fill this with a picture, as big as it's shown there, so that it's sharp.
     fn draw_picture(&mut self, ui: &Ui, area: Rect, at: &str, place: &'static str) {
         self.fetch(at);
-        let size = pixels(area.size(), ui.ctx().pixels_per_point());
+        let most = ui.input(|input| input.max_texture_side);
+        let size = at_most(pixels(area.size(), ui.ctx().pixels_per_point()), most as u32);
         let Some(Picture { image: Some(image), drawn, .. }) = self.pictures.get_mut(at) else { return };
         let is_right = |drawn: &egui::TextureHandle| drawn.resolution() == size.map(|side| side as usize);
         if !drawn.get(place).is_some_and(is_right) {
@@ -765,6 +771,12 @@ const WHOLE: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
 
 fn pixels(size: Vec2, scale: f32) -> [u32; 2] {
     [size.x, size.y].map(|side| (side * scale).round().max(1.0) as u32)
+}
+
+/// The same shape, but with no side longer than this.
+fn at_most([width, height]: [u32; 2], most: u32) -> [u32; 2] {
+    let shrink = (most as f32 / width.max(height) as f32).min(1.0);
+    [width, height].map(|side| ((side as f32 * shrink) as u32).clamp(1, most))
 }
 
 fn colors(image: &RgbaImage) -> egui::ColorImage {
@@ -887,10 +899,19 @@ mod tests {
 
     #[test]
     fn it_works_also_if_github_is_slow_or_nobody_looks() {
-        assert!(is_surely_up(true, Duration::ZERO));
-        assert!(!is_surely_up(false, Duration::from_secs(1)));
+        assert!(is_surely_up(true, Some(Duration::ZERO)));
+        assert!(!is_surely_up(false, Some(Duration::from_secs(1))));
+        // However long it takes to open the window: drawing in it may still fail.
+        assert!(!is_surely_up(false, None));
         // Long before whoever started it gives up.
-        assert!(is_surely_up(false, start::TOO_LONG / 4));
+        assert!(is_surely_up(false, Some(start::TOO_LONG / 4)));
+    }
+
+    #[test]
+    fn long_pictures_are_made_to_fit_the_graphics_card() {
+        assert_eq!(at_most([1500, 900], 8192), [1500, 900]);
+        assert_eq!(at_most([1000, 16384], 8192), [500, 8192]);
+        assert_eq!(at_most([1, 90000], 8192), [1, 8192]);
     }
 
     #[test]

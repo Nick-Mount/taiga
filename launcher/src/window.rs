@@ -251,6 +251,7 @@ impl ApplicationHandler<Changed> for Launcher {
             let shown = or_quit(self.open(events));
             shown.window.request_redraw();
             self.shown = Some(shown);
+            self.app.was_opened();
         }
     }
 
@@ -324,6 +325,7 @@ pub fn picture(
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let started = Instant::now();
+    app.was_opened();
     let mut clicks = clicks.iter();
     let (mut quiet_since, mut quiet) = (started, 0);
     let mut events = Vec::new();
