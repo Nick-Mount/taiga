@@ -1204,7 +1204,8 @@ fn chest_boxes(out: &mut Vec<Vertex>, sides: u16, (dark, shade): (u16, f32), lig
     add([0.08, 0.62, 0.08], [0.92, 0.66, 0.92], dark, 0.4 * shade);
     add([0.03, 0.66, 0.03], [0.97, 0.97, 0.97], sides, 1.0);
     for x in [0.18, 0.72] {
-        add([x, 0.0, 0.035], [x + 0.1, 0.62, 0.965], dark, shade);
+        // Not quite as high as the box, whose top is seen under the lid.
+        add([x, 0.0, 0.035], [x + 0.1, 0.61, 0.965], dark, shade);
         add([x, 0.655, 0.02], [x + 0.1, 0.985, 0.98], dark, shade);
     }
     add([0.43, 0.52, 0.01], [0.57, 0.76, 0.99], dark, 1.2 * shade);
