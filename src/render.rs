@@ -19,7 +19,7 @@ use crate::menu::Menu;
 use crate::mesh::{FACES, Mesh, Neighborhood, Vertex};
 use crate::needs;
 use crate::perspective::{Perspective, Viewpoint};
-use crate::precipitation::{self, Precipitation};
+use crate::precipitation::{self, Ground, Precipitation};
 use crate::rooms;
 use crate::roster;
 use crate::settings::Settings;
@@ -203,6 +203,7 @@ impl Camera {
     pub fn of_player(
         sim: &Sim,
         lights: &Lights,
+        ground: &mut Ground,
         flow: &Flow,
         from: Vec3,
         field_of_view: f32,
@@ -249,7 +250,7 @@ impl Camera {
             wind: here.way * here.wind,
             gusts: wind::waves(sim.time + f64::from(t * TICK), here.way),
             doors: sim.swung_doors(t),
-            precipitation: Precipitation::around(sim, lights, eye, t, medium != Medium::Air),
+            precipitation: Precipitation::around(sim, lights, ground, eye, t, medium != Medium::Air),
             flames: flames::paint(sim, &view, t),
             smoke: smoke::paint(sim, lights, &flow.warm, &view, t),
             in_smoke: sim.heat.smoke_at(p),
@@ -513,6 +514,8 @@ pub struct Renderer {
     index_faces: u32,
     chunks: HashMap<ChunkPos, ChunkBuffers>,
     lights: Lights,
+    /// What rain and snow land on around the eye.
+    lands_on: Ground,
     pub settings: Settings,
     pub glow: Glow,
     far: Far<Option<FarTile>>,
@@ -592,6 +595,7 @@ impl Renderer {
             index_faces,
             chunks: HashMap::new(),
             lights: Lights::default(),
+            lands_on: Ground::default(),
             settings: Settings::default(),
             glow: Glow::default(),
             far: Far::new(land.clone()),
@@ -614,6 +618,7 @@ impl Renderer {
     pub fn change_world(&mut self, land: &Arc<Land>) {
         self.chunks.clear();
         self.lights.0.clear();
+        self.lands_on.clear();
         self.far = Far::new(land.clone());
         self.cover = cover::Around::default();
         self.cartographer = Cartographer::new(land.clone());
@@ -679,6 +684,7 @@ impl Renderer {
                 let buffers = ChunkBuffers { solid: self.upload(&mesh.solid), water: self.upload(&mesh.water) };
                 self.chunks.insert(pos, buffers);
                 self.lights.0.insert(pos, mesh.light.clone());
+                self.lands_on.forget(pos);
             }
         }
         if let Some(spots) = self.cover.update(&sim.world.cover, self.here) {
@@ -707,7 +713,9 @@ impl Renderer {
             let due = if change.gradual && self.adds_up { now + GRADUAL } else { now };
             let reach = if change.relit { light::REACH } else { 1 };
             for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx * reach, dz * reach))) {
-                outdate(&mut self.stale, ChunkPos::of_block(change.at.x + dx, change.at.z + dz), due);
+                let pos = ChunkPos::of_block(change.at.x + dx, change.at.z + dz);
+                outdate(&mut self.stale, pos, due);
+                self.lands_on.forget(pos);
             }
         }
         self.stale.retain(|pos, _| self.chunks.contains_key(pos) || self.meshing.contains(pos));
@@ -856,10 +864,19 @@ impl Renderer {
     }
 
     /// What the player sees, `t` (0 to 1) of the way from the last tick to this one. `playing` as in `Camera::of_player`.
-    pub fn camera(&self, sim: &Sim, t: f32, playing: bool) -> Camera {
+    pub fn camera(&mut self, sim: &Sim, t: f32, playing: bool) -> Camera {
         let field_of_view = self.settings.field_of_view();
-        let mut camera =
-            Camera::of_player(sim, &self.lights, &self.flow, self.here, field_of_view, self.perspective, t, playing);
+        let mut camera = Camera::of_player(
+            sim,
+            &self.lights,
+            &mut self.lands_on,
+            &self.flow,
+            self.here,
+            field_of_view,
+            self.perspective,
+            t,
+            playing,
+        );
         camera.cold.glow = self.glow.shown;
         let View { from_eye, .. } = camera.view(field_of_view, self.aspect());
         let eye = camera.from.eye;

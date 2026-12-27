@@ -3,9 +3,10 @@
 
 use crate::light::Lights;
 use glam::{DVec2, DVec3, IVec2, IVec3, Vec2, Vec3, Vec4};
-use taiga_sim::chunk::{HEIGHT, in_chunk};
+use std::collections::HashMap;
+use taiga_sim::chunk::{HEIGHT, SIZE, all_columns, nth_column};
 use taiga_sim::climate::under_clouds;
-use taiga_sim::{ChunkPos, Point, Sim, TICK};
+use taiga_sim::{Chunk, ChunkPos, Point, Sim, TICK};
 
 /// What falls the same way.
 struct Kind {
@@ -46,6 +47,8 @@ const SPLASHES_REPEAT: f64 = 4096.0;
 
 /// How wide the part of the ground is that's known, in blocks. The boxes fit in, wherever in its cell the eye is.
 pub const GROUND: usize = 40;
+/// How many chunks away it's no longer kept.
+const FORGOTTEN: i32 = 6;
 /// In the second value of a column: the highest bit of its y, and whether drops splash there.
 const IS_HIGH: u8 = 1;
 const IS_WET: u8 = 2;
@@ -65,7 +68,7 @@ pub struct Precipitation {
 }
 
 impl Precipitation {
-    pub fn around(sim: &Sim, lights: &Lights, eye: Vec3, t: f32, is_covered: bool) -> Self {
+    pub fn around(sim: &Sim, lights: &Lights, ground: &mut Ground, eye: Vec3, t: f32, is_covered: bool) -> Self {
         let (time, drifted) = (sim.time + f64::from(t * TICK), sim.drifted(t).air);
         // Over the clouds, what falls under them is still seen.
         let here = sim.weather().at(under_clouds(sim.player.pos.raw()));
@@ -80,7 +83,7 @@ impl Precipitation {
             fallen: std::array::from_fn(|i| fallen(&KINDS[i], time, drifted, eye)),
             falls: KINDS.map(|kind| kind.falls(here.goes()).extend(kind.size)),
             corner,
-            ground: if is_dry { Vec::new() } else { ground(sim, lights, corner) },
+            ground: if is_dry { Vec::new() } else { ground.from(sim, lights, corner) },
         }
     }
 
@@ -109,35 +112,76 @@ fn fallen(kind: &Kind, time: f64, drifted: DVec2, eye: Vec3) -> [Vec4; PACES] {
     })
 }
 
-fn ground(sim: &Sim, lights: &Lights, corner: IVec2) -> Vec<[u8; 4]> {
-    let is_lit = !sim.fires.is_empty();
-    let columns = (0..GROUND as i32).flat_map(|z| (0..GROUND as i32).map(move |x| corner + IVec2::new(x, z)));
-    let column = |at: IVec2| {
-        let Some(chunk) = sim.world.chunk(ChunkPos::of_block(at.x, at.y)) else { return [0; 4] };
-        let (x, z) = in_chunk(at.x, at.y);
-        let mut y = chunk.rained_on(x, z);
-        while y + 1 < HEIGHT && chunk.get(x, y + 1, z).is_water() {
-            y += 1;
+/// What rain and snow land on in each column of a chunk, as in `Precipitation::ground`, in the order of `nth_column`.
+type Landing = [[u8; 4]; (SIZE * SIZE) as usize];
+
+/// That of the chunks around the eye. It's looked for once, and then again only after something changes there: `forget`.
+#[derive(Default)]
+pub struct Ground(HashMap<ChunkPos, Box<Landing>>);
+
+impl Ground {
+    /// Something changed in a chunk, or in what lights it.
+    pub fn forget(&mut self, pos: ChunkPos) {
+        self.0.remove(&pos);
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// All columns from a corner on.
+    fn from(&mut self, sim: &Sim, lights: &Lights, corner: IVec2) -> Vec<[u8; 4]> {
+        let wide = GROUND as i32;
+        // The eye may have gone on past the seam of the world, so these aren't yet `ChunkPos`.
+        let [first, last] = [corner, corner + wide - 1].map(|p| p.div_euclid(IVec2::splat(SIZE)));
+        let here = ChunkPos::of_block(corner.x, corner.y);
+        // Those it's gone from may change without anyone being told.
+        self.0.retain(|pos, _| pos.distance_squared(here) <= FORGOTTEN * FORGOTTEN);
+        let mut all = vec![[0; 4]; GROUND * GROUND];
+        for at in (first.x..=last.x).flat_map(|x| (first.y..=last.y).map(move |z| IVec2::new(x, z) * SIZE)) {
+            let pos = ChunkPos::of_block(at.x, at.y);
+            let Some(chunk) = sim.world.chunk(pos) else { continue };
+            let landing = self.0.entry(pos).or_insert_with(|| {
+                let mut landing = Box::new([[0; 4]; (SIZE * SIZE) as usize]);
+                all_columns().for_each(|(x, z)| landing[nth_column(x, z)] = land_on(sim, lights, pos, chunk, x, z));
+                landing
+            });
+            let start = at - corner;
+            for (x, z) in all_columns() {
+                let at = start + IVec2::new(x, z);
+                if at.min_element() >= 0 && at.max_element() < wide {
+                    all[(at.y * wide + at.x) as usize] = landing[nth_column(x, z)];
+                }
+            }
         }
-        let (p, block) = (IVec3::new(at.x, y, at.y), chunk.get(x, y, z));
-        let is_stepped = sim.world.is_lower_step(p, Point::from(p.as_vec3() + 0.25))
-            || sim.world.is_lower_step(p, Point::from(p.as_vec3() + 0.75));
-        let height = match block {
-            _ if block.is_water() => sim.world.fill(p),
-            _ if is_stepped => 0.5,
-            _ => sim.world.standing_height(p.x, p.y, p.z),
-        };
-        let high = if y > 255 { IS_HIGH } else { 0 };
-        let splashes = if block.is_leaves() { 0 } else { IS_WET };
-        let fire = if is_lit { lights.at(p.as_vec3() + Vec3::new(0.5, 1.5, 0.5)).fire } else { 0.0 };
-        [y as u8, high | splashes, (height * 255.0) as u8, (fire * 255.0) as u8]
+        all
+    }
+}
+
+fn land_on(sim: &Sim, lights: &Lights, pos: ChunkPos, chunk: &Chunk, x: i32, z: i32) -> [u8; 4] {
+    let mut y = chunk.rained_on(x, z);
+    while y + 1 < HEIGHT && chunk.get(x, y + 1, z).is_water() {
+        y += 1;
+    }
+    let (p, block) = (IVec3::new(pos.x * SIZE + x, y, pos.z * SIZE + z), chunk.get(x, y, z));
+    let is_stepped = sim.world.is_lower_step(p, Point::from(p.as_vec3() + 0.25))
+        || sim.world.is_lower_step(p, Point::from(p.as_vec3() + 0.75));
+    let height = match block {
+        _ if block.is_water() => sim.world.fill(p),
+        _ if is_stepped => 0.5,
+        _ => sim.world.standing_height(p.x, p.y, p.z),
     };
-    columns.map(column).collect()
+    let high = if y > 255 { IS_HIGH } else { 0 };
+    let splashes = if block.is_leaves() { 0 } else { IS_WET };
+    let fire = lights.at(p.as_vec3() + Vec3::new(0.5, 1.5, 0.5)).fire;
+    [y as u8, high | splashes, (height * 255.0) as u8, (fire * 255.0) as u8]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::Vec3Swizzles;
+    use taiga_sim::Block;
 
     #[test]
     fn flakes_stay_where_they_are_when_the_eye_moves() {
@@ -148,6 +192,31 @@ mod tests {
             |eye: Vec3| (fallen(kind, time, DVec2::new(1e5, -3e4), eye)[3].truncate() + eye / kind.size).fract_gl();
         let off = (place(eye) - place(eye + Vec3::new(7.0, 0.5, -3.0)) + 0.5).fract_gl() - 0.5;
         assert!(off.length() < 1e-3, "{off}");
+    }
+
+    #[test]
+    fn the_ground_is_only_looked_at_again_where_it_changed() {
+        let mut sim = Sim::new(1, 1);
+        let (lights, mut ground) = (Lights::default(), Ground::default());
+        // In the middle of what's known.
+        let corner = sim.player.pos.floor().as_ivec3().xz() - GROUND as i32 / 2;
+        let at = corner + GROUND as i32 / 2;
+        let pos = ChunkPos::of_block(at.x, at.y);
+        let before = ground.from(&sim, &lights, corner);
+        let there = GROUND * GROUND / 2 + GROUND / 2;
+        let high = IVec3::new(at.x, 200, at.y);
+        assert_ne!(before[there][0], 200);
+        sim.world.set(high, Block::Planks);
+        assert_eq!(ground.from(&sim, &lights, corner), before);
+        ground.forget(pos);
+        let after = ground.from(&sim, &lights, corner);
+        assert_eq!(after[there][0], 200);
+        assert_eq!(after.iter().zip(&before).filter(|(a, b)| a != b).count(), 1);
+        // One step aside, it's the same place.
+        assert_eq!(ground.from(&sim, &lights, corner + IVec2::X)[there - 1][0], 200);
+        // And after going around the world.
+        let around = IVec2::X * taiga_sim::torus::AROUND as i32;
+        assert_eq!(ground.from(&sim, &lights, corner + around), after);
     }
 
     #[test]
