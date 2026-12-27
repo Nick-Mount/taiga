@@ -3,7 +3,7 @@
 
 use crate::damage::Victim;
 use crate::deeds::{Deed, ToldUse};
-use crate::hands::HIT_INTERVAL;
+use crate::hands::{EAT_TIME, HIT_INTERVAL};
 use crate::item::Item;
 use crate::players::{Motion, Step};
 use crate::{Input, Sim, TICK, hindsight};
@@ -165,6 +165,9 @@ pub(crate) struct Owes {
     /// Seconds that they've dug since they were last through with something, and how much too early they were with that.
     dug: f32,
     early: f32,
+    /// Seconds since they last clicked, and until they could again then.
+    since: f32,
+    click: f32,
     /// Seconds that passed here, and that steps didn't take yet.
     passed: f32,
 }
@@ -175,12 +178,13 @@ impl Owes {
         self.passed = (self.passed + seconds).min(SAVES);
     }
 
-    /// They took a step, in which they may have dug.
-    fn pay(&mut self, digs: bool) {
+    /// They took a step, in which they may have dug, or used something.
+    fn pay(&mut self, digs: bool, uses: bool) {
         let owed = [&mut self.hit, &mut self.aim, &mut self.eat];
-        if digs || self.early > 0.0 || owed.iter().any(|left| **left > 0.0) {
+        if digs || uses || self.early.max(self.click) > 0.0 || owed.iter().any(|left| **left > 0.0) {
             let time = self.passed.min(TICK);
             self.passed -= time;
+            self.since += time;
             owed.into_iter().for_each(|left| *left = (*left - time).max(0.0));
             if digs {
                 self.dug += time;
@@ -201,6 +205,17 @@ impl Owes {
             self.early = early;
         }
         may
+    }
+
+    /// Whether they can click again, so many seconds after the last time.
+    pub fn can_click(&mut self, since: f32) -> bool {
+        self.click = (self.click - since).max(0.0);
+        self.click <= EARLY
+    }
+
+    /// They clicked, and can again after this long.
+    pub fn clicked(&mut self, takes: f32) {
+        self.click += takes;
     }
 
     /// Whether they can swallow something now that takes this long. If so, they have.
@@ -285,12 +300,18 @@ impl Sim {
         let owes = &mut self.hands.owes;
         owes.wait(TICK);
         for Step { input, went, used, blow, ago } in steps {
-            owes.pay(input.dig);
+            owes.pay(input.dig, input.use_held);
             self.blows.extend(blow.filter(|told| owes.allow(told.blow.what)));
             let Some((from, _)) = *went else { continue };
             for &used in used.iter().take(MOST_USES) {
-                let dug = if matches!(used.deed, Deed::Dig(_)) { std::mem::take(&mut owes.dug) } else { 0.0 };
-                self.uses.push(ToldUse { used, from, ago: *ago, dug });
+                let (mut dug, mut since) = (0.0, 0.0);
+                match used.deed {
+                    Deed::Dig(_) => dug = std::mem::take(&mut owes.dug),
+                    Deed::Click { .. } => since = std::mem::take(&mut owes.since),
+                    Deed::Swallow { .. } if !owes.eat(EAT_TIME) => continue,
+                    _ => {}
+                }
+                self.uses.push(ToldUse { used, from, ago: *ago, dug, since });
             }
         }
     }
@@ -375,7 +396,7 @@ mod tests {
                 if i % at_once == 0 {
                     owes.wait(at_once as f32 * TICK);
                     for step in i + 1 - at_once..=i {
-                        owes.pay(true);
+                        owes.pay(true, false);
                         let took = std::mem::take(&mut owes.dug);
                         if !step.is_multiple_of(every) {
                             owes.dug = took;
@@ -392,6 +413,44 @@ mod tests {
         }
         // Nobody can be through any faster, but for a little at first.
         assert!(dug(1, 1, 0.5) <= 1 && dug(1, 1, 0.08) <= 10 && dug(100, 1, 5.0) == 0);
+    }
+
+    #[test]
+    fn clicks_and_mouthfuls_come_no_more_often_than_they_can() {
+        // How many of them count in 10 seconds, with one in every so many steps, and so many steps in each tick.
+        let counts = |deed: Deed, every: usize, at_once: usize| {
+            let mut sim = made::sim(1, 1);
+            sim.inventory = crate::Inventory::default();
+            sim.inventory.add(Item::Salt, 1);
+            let (used, went) = (sim.as_use(deed), Some((Motion::of(&sim.player), 0)));
+            let input = Input { use_held: true, ..Input::default() };
+            let step = |i: usize| {
+                let used = if i % every == every - 1 { vec![used] } else { Vec::new() };
+                Step { input, went, used, blow: None, ago: 0 }
+            };
+            let steps: Vec<_> = (0..600).map(step).collect();
+            let mut count = 0;
+            for steps in steps.chunks(at_once) {
+                sim.hands.owes.wait((at_once - 1) as f32 * TICK);
+                sim.hear_deeds(steps);
+                if matches!(deed, Deed::Swallow { .. }) {
+                    count += sim.uses.len();
+                    continue;
+                }
+                for told in std::mem::take(&mut sim.uses) {
+                    if sim.hands.owes.can_click(told.since) {
+                        sim.hands.owes.clicked(0.25);
+                        count += 1;
+                    }
+                }
+            }
+            count
+        };
+        let (click, eats) = (Deed::Click { target: None, pressed: false }, Deed::Swallow { off_hand: false });
+        for at_once in [1, 2, 60, 120] {
+            assert_eq!([counts(click, 15, at_once), counts(eats, 60, at_once)], [40, 10], "{at_once} at once");
+        }
+        assert!(counts(click, 1, 1) <= 42 && counts(eats, 1, 1) <= 11);
     }
 
     #[test]

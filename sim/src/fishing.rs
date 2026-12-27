@@ -385,9 +385,13 @@ impl Sim {
         let Some(line) = self.line.take() else { return };
         self.inventory.take_off_line(&line);
         if line.caught {
+            let at = self.player.eye(1.0) + Vec3::NEG_Y * 0.5;
             // The fish falls at their feet.
             let catch = self.animals.all.iter_mut().filter(|a| a.bites == Some(self.id) && a.is_dead());
-            catch.for_each(|fish| fish.bites = None);
+            catch.for_each(|fish| {
+                fish.bites = None;
+                (fish.pos, fish.previous_pos, fish.velocity) = (at, at, Vec3::ZERO);
+            });
             self.wear_tool(Item::FishingRod, 1);
         }
     }
@@ -531,6 +535,25 @@ mod tests {
             assert_eq!((plops, line.floats), (usize::from(floats), floats));
             let up = line.pos.y - p.y as f32;
             assert!((up - if floats { 0.875 } else { 0.5 }).abs() < 0.02, "{up}");
+        }
+    }
+
+    #[test]
+    fn a_fish_lands_by_whoever_caught_it_however_late_the_server_hears_of_it() {
+        for ago in [0, 10, 60] {
+            let mut sim = crate::made::sim(1, 1);
+            sim.inventory = Inventory::default();
+            sim.inventory.add(Item::FishingRod, 1);
+            sim.cast(0);
+            let mut fish = Animal::at(Kind::Pike, sim.player.pos + Vec3::X * 12.0);
+            fish.bites = Some(sim.id);
+            sim.animals.all = vec![fish];
+            sim.line.as_mut().unwrap().bitten = Some(0.1);
+            sim.pull_line(ago);
+            (0..40).for_each(|_| sim.tick_fishing());
+            let fish = &sim.animals.all[0];
+            assert!(sim.line.is_none() && fish.is_dead() && fish.bites.is_none());
+            assert!(fish.pos.distance(sim.player.pos) < 3.0, "{ago} ticks ago: {}", fish.pos);
         }
     }
 

@@ -76,6 +76,9 @@ pub struct Hands {
     /// For a client: the same as the server has it, which lifts what's on sleds and in boats.
     #[serde(skip)]
     pub(crate) lifted_there: bool,
+    /// For a client: what the server has them dig, which is how it digs what's `only_dug_there`.
+    #[serde(skip)]
+    pub(crate) dug_there: Option<(IVec3, f32)>,
     /// For a client: whether the button was pressed for something other than placing. Then nothing is placed for as long as
     /// it's held.
     #[serde(skip)]
@@ -352,6 +355,8 @@ impl Click {
             Click::OpenChest(..) | Click::Sleep(_) | Click::Sit(_) | Click::Write(_) | Click::LayKeel(_) => false,
             // Only the server knows how many feathers are in a nest, and what bees think of it.
             Click::TakeEggs(..) | Click::TakeComb(..) => false,
+            // Nor are clients told how much fuel is in a fire.
+            Click::Tend(.., Tending::Fuel(_)) => false,
             _ => true,
         }
     }
@@ -873,6 +878,17 @@ impl Sim {
                 self.hands.stop_digging();
                 return self.has_room_to_pick_up(pos).then_some(Deed::PickUp(pos));
             }
+            Some(Target { pos, .. }) if digs && self.finds != Finds::Here && self.is_only_dug_there(pos) => {
+                if is_here {
+                    if self.dig(pos) {
+                        self.finish_digging(pos);
+                    }
+                } else {
+                    let there = self.hands.dug_there.filter(|there| same(there.0, pos));
+                    self.hands.digging = there.map(|there| there.0);
+                    self.hands.progress = there.map_or(0.0, |there| there.1);
+                }
+            }
             Some(Target { pos, .. }) if digs => {
                 let since = self.noises.len();
                 let is_done = self.dig(pos);
@@ -973,6 +989,12 @@ impl Sim {
             None if is_full || is_full_chest || is_molten => None,
             load => Some(load.unwrap_or(Load::Nothing)),
         }
+    }
+
+    /// Whether the server digs it for a client, which isn't told what's in chests that are closed. If there's something, they
+    /// stay, or go on a sled.
+    pub(crate) fn is_only_dug_there(&self, pos: IVec3) -> bool {
+        self.world.buried(pos) == 0 && self.world.at(pos).is_some_and(Block::is_chest)
     }
 
     /// Seconds to dig what's first in a cell with what's in hand, if there's anything to dig there, and it can be.

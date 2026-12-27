@@ -241,6 +241,7 @@ impl Seen {
         // Those are for this side to say.
         self.sim.hands = mine;
         self.sim.hands.lifted_there = self.told_hands.lifted();
+        self.sim.hands.dug_there = self.told_hands.digging();
         if self.told_hands.surprises != surprises {
             self.sim.hands.swing = Some(0.0);
         }
@@ -2127,6 +2128,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_chest_with_something_in_it_stays_and_an_empty_one_is_dug_out() {
+        for full in [true, false] {
+            let (mut party, who, at) = digger(Some(0.15));
+            party.server.sim.world.set(at, Block::Chest);
+            if full {
+                let mut chest = Chest::default();
+                chest.items.add(Item::Rock, 1);
+                party.server.sim.chests.insert(at, chest);
+            }
+            party.play(1.0);
+            party.all[who].heard.clear();
+            party.all[who].input = Input { dig: true, ..Input::default() };
+            for _ in 0..90 {
+                party.play(1.0 / 60.0);
+                let is_there = party.all[who].client.world.at(at) == Some(Block::Chest);
+                assert!(is_there || !full, "it doesn't seem to break");
+            }
+            assert_eq!(party.all[who].client.world.at(at) == Some(Block::Chest), full);
+            let breaks = party.all[who].heard.iter().any(|s| matches!(s, Sound::Break(_)));
+            assert!(breaks != full, "that's heard if it does");
+        }
+    }
+
     /// Also as they fall, and when the server takes longer for each tick than there is.
     #[test]
     fn who_digs_on_and_on_digs_the_same_as_the_server() {
@@ -2193,7 +2218,6 @@ mod tests {
             (Block::Rack, Some(MEAT)),
             (Block::Table, Some(Item::Rock)),
             (Block::Mill, Some(Item::Grain)),
-            (Block::Campfire, Some(Item::Stick)),
             (Block::LitTorch, Some(TORCH)),
             (Block::Grass, Some(hoe)),
         ];

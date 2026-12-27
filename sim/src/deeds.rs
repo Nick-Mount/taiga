@@ -4,7 +4,7 @@
 
 use crate::hands::Target;
 use crate::players::Motion;
-use crate::{ChunkPos, Input, Sim};
+use crate::{ChunkPos, Input, Sim, TICK};
 use glam::IVec3;
 use serde::{Deserialize, Serialize};
 
@@ -47,8 +47,9 @@ pub(crate) struct ToldUse {
     pub from: Motion,
     /// How many ticks ago what they saw was.
     pub ago: u32,
-    /// For how many seconds they can have dug until then.
+    /// For how many seconds they can have dug until then, and how many passed since they last clicked.
     pub dug: f32,
+    pub since: f32,
 }
 
 /// Who finds out what a player's hands do.
@@ -109,15 +110,20 @@ impl Sim {
 
     /// What the player's client says that they did, as far as that can be.
     pub(crate) fn do_told_uses(&mut self) {
-        for ToldUse { used, from, ago, dug } in std::mem::take(&mut self.uses) {
+        for told in std::mem::take(&mut self.uses) {
+            let ToldUse { used, from, ago, .. } = told;
             let is_far = |p: IVec3| self.player.pos.distance(p.as_vec3()) > TOLD_REACH;
             let is_right = (used.yaw + used.pitch).is_finite() && from.is_near(self.player.pos);
-            if !is_right || used.cells().any(is_far) || !self.had_time_for(&used, dug) {
+            if !is_right || used.cells().any(is_far) || !self.had_time_for(&told) {
                 continue;
             }
             let heard = self.noises.len();
             if self.do_use(&used, from, ago) {
                 self.are_foretold(heard);
+            }
+            if let Deed::Click { pressed, .. } = used.deed {
+                // Whoever presses it again and again doesn't have to wait, but has to let go of it in between.
+                self.hands.owes.clicked(if pressed { 2.0 * TICK } else { self.hands.until_next_use });
             }
         }
     }
@@ -127,9 +133,11 @@ impl Sim {
         self.noises[since..].iter_mut().for_each(|noise| noise.foretold = Some(self.id));
     }
 
-    /// Whether they took as long as it takes. `dug` is how long they can have dug.
-    fn had_time_for(&mut self, used: &Use, dug: f32) -> bool {
+    /// Whether they took as long as it takes. For mouthfuls, `hear_deeds` sees to that.
+    fn had_time_for(&mut self, told: &ToldUse) -> bool {
+        let ToldUse { used, dug, since, .. } = *told;
         match used.deed {
+            Deed::Dig(pos) if self.is_only_dug_there(pos) => false,
             Deed::Dig(pos) => {
                 let now = self.inventory.selected();
                 self.inventory.select(used.slot);
@@ -137,8 +145,8 @@ impl Sim {
                 self.inventory.select(now);
                 time.is_some_and(|time| self.hands.owes.dig(time, dug))
             }
-            Deed::Swallow { .. } => self.hands.owes.eat(crate::hands::EAT_TIME),
-            _ => true,
+            Deed::Click { .. } => self.hands.owes.can_click(since),
+            Deed::PickUp(_) | Deed::Swallow { .. } | Deed::PullLine => true,
         }
     }
 
