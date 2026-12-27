@@ -85,6 +85,8 @@ pub struct App {
     is_making_slide: bool,
     /// For how long this version's pictures have been shown, in seconds. It stands still while nobody looks.
     clock: f32,
+    /// Without a graphics card, moving would keep the processor busy.
+    stands_still: bool,
     /// The picture that was picked. Then they no longer change by themselves.
     picked: Option<usize>,
     /// The picture that was there before that, or before another version was picked, and since when it isn't.
@@ -165,6 +167,7 @@ impl App {
             slides: HashMap::new(),
             is_making_slide: false,
             clock: 0.0,
+            stands_still: false,
             picked: None,
             before: None,
             on_top: String::new(),
@@ -196,6 +199,11 @@ impl App {
     /// Show the pictures as they are after so many seconds.
     pub fn skip(&mut self, seconds: f32) {
         self.clock = seconds;
+    }
+
+    /// Let the pictures only change when one is picked.
+    pub fn stand_still(&mut self) {
+        self.stands_still = true;
     }
 
     /// Whether something is still going on.
@@ -586,7 +594,7 @@ impl App {
         ui.painter().rect_filled(window, 0.0, DARK);
         let one = [FIRST.to_string()];
         let pictures = if pictures.is_empty() { &one } else { pictures };
-        let is_moving = pictures.len() > 1 && self.picked.is_none() && !self.is_reading;
+        let is_moving = pictures.len() > 1 && self.picked.is_none() && !self.is_reading && !self.stands_still;
         if is_moving && ui.input(|input| input.focused) {
             // Not all the time that it was out of sight.
             self.clock += ui.input(|input| input.stable_dt).min(0.1);

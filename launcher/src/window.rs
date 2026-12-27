@@ -37,6 +37,9 @@ struct Launcher {
 /// How often to look whether it can be seen again.
 const HIDDEN: Duration = Duration::from_millis(200);
 
+/// How long a picture waits for what moves.
+const SETTLES: Duration = Duration::from_millis(700);
+
 /// Something has to be drawn again.
 struct Changed;
 
@@ -70,6 +73,9 @@ impl Launcher {
         let size = window.inner_size();
         let config = surface.get_default_config(&adapter, size.width.max(1), size.height.max(1));
         let mut config = config.ok_or("the graphics card can't draw to the window")?;
+        if is_software(&adapter) {
+            self.app.stand_still();
+        }
         // egui mixes colors as they are, not as light.
         let formats = surface.get_capabilities(&adapter).formats;
         config.format = formats.into_iter().find(|format| !format.is_srgb()).unwrap_or(config.format);
@@ -130,6 +136,11 @@ fn find_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::Surface>) -> R
         ..Default::default()
     };
     pollster::block_on(instance.request_adapter(&options)).map_err(|error| error.to_string())
+}
+
+/// Whether the processor does the work, as there's no graphics card.
+fn is_software(adapter: &wgpu::Adapter) -> bool {
+    adapter.get_info().device_type == wgpu::DeviceType::Cpu
 }
 
 impl Painter {
@@ -288,7 +299,7 @@ pub fn picture(
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let started = Instant::now();
     let mut clicks = clicks.iter();
-    let mut quiet = 0;
+    let (mut quiet_since, mut quiet) = (started, 0);
     let mut events = Vec::new();
     while !app.is_done() {
         let mut input = RawInput {
@@ -301,13 +312,19 @@ pub fn picture(
             ..RawInput::default()
         };
         input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
+        let asked = Instant::now();
         painter.frame(context, app, input, &view, [width, height]);
+        // Otherwise they pile up where they take long.
+        painter.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|error| error.to_string())?;
         app.was_shown();
-        quiet = if app.is_waiting() { 0 } else { quiet + 1 };
-        // What moves gets there.
-        if quiet > 40 {
+        quiet += 1;
+        if app.is_waiting() {
+            (quiet_since, quiet) = (Instant::now(), 0);
+        }
+        // What a click does is only drawn in the frames after it.
+        if quiet > 3 && asked > quiet_since + SETTLES {
             let Some(&pos) = clicks.next() else { break };
-            quiet = 0;
+            (quiet_since, quiet) = (Instant::now(), 0);
             let press = |pressed| egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
