@@ -397,10 +397,9 @@ impl Sim {
             dips = *time == 0.0;
             *time += TICK;
             if *time >= EATS {
-                let bait = line.on.take();
                 line.bitten = None;
-                if let Some((fish, (bait, _))) = biter.zip(bait) {
-                    fish.food = (fish.food + fish.kind.filled_by(bait.feeds())).min(1.0);
+                if let Some(fish) = biter {
+                    fish.eats(line.eat_bait());
                 }
             }
         }

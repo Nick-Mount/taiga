@@ -236,19 +236,30 @@ impl Regions {
         let mut firsts = vec![super::NONE; self.all.len()];
         let mut last = self.fits_at(0);
         let mut likes = all_likes(&last);
+        let mut here = Vec::new();
         for i in 0..(CHUNKS * CHUNKS) as usize {
+            here.clear();
             let land = self.region_of(Layer::Land, (i, 0)).map(|region| (region, 0));
             let waters = (0..MOST as u8).map_while(|water| Some((self.region_of(Layer::Water, (i, water))?, water)));
             for (region, water) in waters.chain(land) {
                 let first = &mut firsts[region];
                 *first = (*first).min(super::first_of(i, water));
+                // Several waters can be of one region.
+                if !here.contains(&region) {
+                    here.push(region);
+                }
             }
             // Often the same grows there as in the one before.
             let fits = self.fits_at(i);
             if fits != last {
                 (last, likes) = (fits, all_likes(&fits));
             }
-            self.count_chunk(i, false, &likes);
+            for &region in &here {
+                let region = &mut self.all[region];
+                for kind in (0..KINDS.len()).filter(|k| layer_of(*k) == region.layer) {
+                    region.room[kind] += likes[kind];
+                }
+            }
         }
         self.firsts = firsts;
         for cave in 0..self.all.len() {
@@ -534,25 +545,35 @@ impl Regions {
         heads
     }
 
-    /// Real animals ate so much food in a chunk that isn't really there, in kcal. What's gone of real plants is seen there.
-    pub fn eaten(&mut self, pos: ChunkPos, food: Food, kcal: f32) {
-        self.eaten_in(self.region_of(food.layer(), (index(pos.x, pos.z), 0)), pos, food, kcal);
+    /// Real animals eat up to so much food in a chunk that isn't really there, in kcal. Returns how much there was: all of it
+    /// where none is counted, see `left`. What's gone of real plants is seen there.
+    pub fn eaten(&mut self, pos: ChunkPos, food: Food, kcal: f32) -> f32 {
+        self.eaten_in(self.region_of(food.layer(), (index(pos.x, pos.z), 0)), pos, food, kcal)
     }
 
     /// The same at a place: there may be several caves in a chunk.
-    pub(crate) fn eaten_at(&mut self, at: Flat, food: Food, kcal: f32) {
-        self.eaten_in(self.food_here(at, food), chunk_at(at), food, kcal);
+    pub(crate) fn eaten_at(&mut self, at: Flat, food: Food, kcal: f32) -> f32 {
+        self.eaten_in(self.food_here(at, food), chunk_at(at), food, kcal)
     }
 
-    fn eaten_in(&mut self, region: Option<usize>, pos: ChunkPos, food: Food, kcal: f32) {
+    fn eaten_in(&mut self, region: Option<usize>, pos: ChunkPos, food: Food, kcal: f32) -> f32 {
         let i = index(pos.x, pos.z);
-        let Some(region) = region else { return };
+        let Some(region) = region else { return kcal };
         let here = self.loaded.get_mut(&region).filter(|_| self.real.contains(&i));
         if here.is_some() && food.is_seen() {
-            return;
+            return kcal;
         }
-        let has = here.map_or(&mut self.all[region].has[food as usize], |here| &mut here.has[food as usize]);
-        *has = (*has - kcal).max(0.0);
+        let its = food as usize;
+        let (full, has) = match here {
+            Some(here) => (here.full[its], &mut here.has[its]),
+            None => (self.all[region].full[its], &mut self.all[region].has[its]),
+        };
+        if full <= 0.0 {
+            return kcal;
+        }
+        let ate = kcal.min(*has).max(0.0);
+        *has -= ate;
+        ate
     }
 
     /// How much is left of a food where a chunk is, of all that there can be, 0 to 1. It isn't known where none of it is
@@ -842,6 +863,9 @@ mod tests {
         world.eaten(pos(3, 3), Food::Grass, full / 4.0);
         assert!((world.left(pos(9, 9), Food::Grass).unwrap() - 0.75).abs() < 0.001);
         assert_eq!(world.left(pos(3, 3), Food::WaterLife), None, "there's no water");
+        // Nobody gets more than is left.
+        let left = world.eaten(pos(3, 3), Food::Grass, 2.0 * full);
+        assert!((left / full - 0.75).abs() < 0.001 && world.eaten(pos(3, 3), Food::Grass, 1.0) == 0.0, "{left}");
     }
 
     #[test]

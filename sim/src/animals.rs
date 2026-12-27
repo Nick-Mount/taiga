@@ -10,11 +10,11 @@ use crate::cave_life;
 use crate::climate::{Season, season};
 use crate::damage::{Harm, Victim};
 use crate::dragons::{self, Attack, Rival, Strike};
+use crate::eating::{Larder, Mouthful, eat_alone, eat_prey, eat_unseen};
 use crate::ecology::{Around, Ecology, HUNGRY, Newborn, PECKISH, appetite, bear_is_desperate, feast, would_hunt};
-use crate::feeding::TREE;
 use crate::fires::Fire;
 use crate::food::Holder;
-use crate::forage::{Plant, eaten_at_once};
+use crate::forage::Plant;
 use crate::geese::{Flock, Plan, Raft};
 use crate::hands::march;
 use crate::hash::{HashMap, HashSet};
@@ -30,7 +30,7 @@ use crate::paths::{self, AIMS, Aim, FEARS_FIRE, LOOKS, LOOKS_QUICKLY, Route, Thr
 use crate::places::{PlaceSet, Places, same};
 use crate::player::GRAVITY;
 use crate::players::{Crowd, PlayerId, Someone};
-use crate::regions::real::{self, eats_most};
+use crate::regions::real;
 use crate::rest::Rest;
 use crate::senses::{Creature, Foe, Who};
 use crate::songs::{Singer, Sung, Warning};
@@ -49,7 +49,7 @@ use crate::{
 };
 use glam::{IVec3, Vec3, Vec3Swizzles};
 use serde::{Deserialize, Serialize};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 pub const KILLED_BY_WOLVES: &str = "Wolves killed you.";
@@ -1711,9 +1711,8 @@ impl Animals {
     }
 }
 
-/// Let a hunter eat what it caught somewhere, which is worth this many kcal, and those that it shares
-/// with.
-pub(crate) fn share_catch(all: &mut [Animal], (hunter, life): (Kind, &Life), kcal: f32, pos: Point) {
+/// Feed a hunter, and those that it shares with, with what was eaten of what it caught somewhere.
+pub(crate) fn share_catch(all: &mut [Animal], (hunter, life): (Kind, &Life), eaten: Mouthful, pos: Point) {
     let pack = |a: &&mut Animal| {
         let close = a.pos.distance(pos) < SHARES;
         // Others than packs take it to their young.
@@ -1723,20 +1722,21 @@ pub(crate) fn share_catch(all: &mut [Animal], (hunter, life): (Kind, &Life), kca
     let mut pack: Vec<_> = all.iter_mut().filter(pack).collect();
     // Those who need it most first.
     pack.sort_by(|a, b| a.food.total_cmp(&b.food));
-    feast(hunter, kcal, pack.into_iter().map(|a| &mut a.food));
+    feast(hunter, eaten, pack.into_iter().map(|a| &mut a.food));
 }
 
 /// Whether nothing solid is between two points.
 pub(crate) fn is_clear(world: &World, from: Point, to: Point) -> bool {
     let (direction, distance) = ((to - from).normalize_or_zero(), from.distance(to));
-    !march(from, direction, distance).any(|s| world.at(s.pos).is_none_or(Block::is_solid))
+    let mut cells = march(from, direction, distance);
+    !cells.any(|s| world.at(s.pos).is_none_or(Block::is_solid)) && world.ice_between(from, to).is_none()
 }
 
 /// The same for whoever bites, as animals and whom they're after are in the loose snow that they float in.
 fn bites_through(world: &World, from: Point, to: Point) -> bool {
     let (direction, distance) = ((to - from).normalize_or_zero(), from.distance(to));
-    let stops = |p: IVec3| world.at(p).is_none_or(Block::is_solid) && !world.is_loose_snow(p);
-    !march(from, direction, distance).any(|s| stops(s.pos))
+    let is_solid = |p: IVec3| world.at(p).is_none_or(Block::is_solid) && !world.is_loose_snow(p);
+    !march(from, direction, distance).any(|s| is_solid(s.pos)) && world.ice_between(from, to).is_none()
 }
 
 /// How much a hit hurts, and how far it reaches.
@@ -2043,15 +2043,16 @@ impl Sim {
         // It only eats what it hunts, and leaves who just fought it.
         let caught_it = prey.is_dead() && hunter.preys_on(prey.kind, &prey.life).is_some();
         // Dragons eat at home.
-        prey.eaten = caught_it && hunter != Kind::IceDragon;
-        let (pos, eaten, kcal) = (prey.middle(), prey.eaten, prey.kind.worth(&prey.life));
-        let kill = (caught_it && !eaten).then(|| Kill::of(prey));
+        let brings_it_home = hunter == Kind::IceDragon;
+        let pos = prey.middle();
+        let kill = (caught_it && brings_it_home).then(|| Kill::of(prey));
+        let eaten = (caught_it && !brings_it_home).then(|| eat_prey(prey));
         let dragon = all.iter_mut().find(|a| who == Who::Animal(a.tag) && !a.is_dead());
         if let Some(dragon) = dragon.filter(|d| kill.is_some() && d.kill.is_none()) {
             dragon.kill = kill;
         }
-        if eaten {
-            share_catch(all, (hunter, &life), kcal, pos);
+        if let Some(eaten) = eaten {
+            share_catch(all, (hunter, &life), eaten, pos);
         }
     }
 
@@ -2206,9 +2207,7 @@ impl Sim {
             return animal.walk(&self.world, 1.2);
         }
         if self.animals.random.next() < animal.since_it_did() / EATS_CROP {
-            let feeds = self.world.at(crop).unwrap_or_default().worth();
-            self.eat_crop(crop);
-            animal.food = (animal.food + animal.kind.filled_by(feeds)).min(1.0);
+            animal.eats(self.eat_crop(crop));
         }
         Vec3::ZERO
     }
@@ -2232,13 +2231,8 @@ impl Sim {
             animal.raids = Raid::next(was_up, Some(p));
         }
         if self.animals.random.next() < animal.since_it_did() / time {
-            let feeds = if meal == Meal::Nest {
-                self.make_noise(Sound::Eat, animal.middle());
-                self.take_comb(p) as f32 * Item::Honey.feeds()
-            } else {
-                self.eat_growth(animal, p, meal == Meal::Tree)
-            };
-            animal.food = (animal.food + animal.kind.filled_by(feeds)).min(1.0);
+            let eaten = self.eat_meal(animal, (p, meal));
+            animal.eats(eaten);
             // It takes the next comb right away, if there's one.
             if meal != Meal::Nest || self.world.at(p).and_then(Block::combs).is_none_or(|n| n == 0) {
                 animal.meal = None;
@@ -2248,22 +2242,22 @@ impl Sim {
         Vec3::ZERO
     }
 
-    /// An animal eats a plant, or the bark of a tree. Returns how much that feeds.
-    fn eat_growth(&mut self, animal: &mut Animal, p: IVec3, is_tree: bool) -> f32 {
-        // Others may have been there first.
-        let is_there = if is_tree { self.world.has_bark_left(p) } else { self.world.has_plant(p, f32::INFINITY) };
-        if !is_there {
-            return 0.0;
+    /// An animal eats its meal, if others weren't there first.
+    fn eat_meal(&mut self, animal: &mut Animal, (p, meal): (IVec3, Meal)) -> Mouthful {
+        if meal == Meal::Nest {
+            self.make_noise(Sound::Eat, animal.middle());
+            return self.eat_comb(p);
         }
-        let plant = self.world.plant_at(p);
-        let feeds = if is_tree { TREE } else { eaten_at_once(self.world.at(p).unwrap_or_default()) };
-        if self.animals.random.next() < animal.kind.uses_up() {
-            self.world.eat(p, is_tree);
+        let used_up = self.animals.random.next() < animal.kind.uses_up();
+        if meal == Meal::Tree {
+            return self.world.eat_bark(p, used_up);
         }
-        if !is_tree && !animal.kind.fattens_on(Food::of(plant)) {
-            animal.grazed += feeds;
+        let food = Food::of(self.world.plant_at(p));
+        let eaten = self.world.eat_plant(p, used_up);
+        if !animal.kind.fattens_on(food) {
+            animal.grazed += eaten.kcal();
         }
-        feeds
+        eaten
     }
 
     /// The crop that an animal goes to eat, if it gets to any.
@@ -2457,9 +2451,7 @@ impl Sim {
                 return Some(to.normalize_or_zero() * RAIDS);
             }
             rat.turn_to(to);
-            if self.finishes_piece(rat, self.drops[i].item) {
-                self.eat_drop(i);
-            }
+            self.nibble(rat, Larder::Lying(i));
             return Some(Vec3::ZERO);
         }
         let pos = rat.pos;
@@ -2469,34 +2461,32 @@ impl Sim {
         };
         let on_sled = |(i, s): (usize, &Sled)| {
             let n = s.food()?;
-            let item = s.crates[n].as_ref()?.food()?;
-            Some((Holder::Sled(i, n), item, s.pos)).filter(|_| in_reach(s.cell(), s.pos))
+            Some((Holder::Sled(i, n), s.pos)).filter(|_| in_reach(s.cell(), s.pos))
         };
         let in_boat = |(i, b): (usize, &Boat)| {
             let (s, n) = b.food()?;
             let at = b.place(b.room_at(s, n));
-            Some((Holder::Boat(i, s, n), b.loaded(s, n)?.food()?, at)).filter(|_| in_reach(b.room_cell((s, n)), at))
+            Some((Holder::Boat(i, s, n), at)).filter(|_| in_reach(b.room_cell((s, n)), at))
         };
         let on_sled = self.sleds.iter().enumerate().find_map(on_sled);
-        if let Some((holder, item, at)) = on_sled.or_else(|| self.boats.iter().enumerate().find_map(in_boat)) {
+        if let Some((holder, at)) = on_sled.or_else(|| self.boats.iter().enumerate().find_map(in_boat)) {
             rat.turn_to((at - rat.pos).with_y(0.0));
-            if self.finishes_piece(rat, item) {
-                self.lose_stored(holder);
+            if self.nibble(rat, Larder::Stored(holder)) {
                 self.block_noise(Sound::Dig, Block::Crate, here);
             }
             return Some(Vec3::ZERO);
         }
         let next = next?;
-        let stored = self.stored_feeds_rats(next).map(|item| (item, Block::Crate));
-        let stored = stored.or_else(|| Some((self.chest_feeds_rats(next)?, Block::Chest)));
-        if let Some((item, block)) = stored.or_else(|| Some((self.tables.get(&next)?.food()?, Block::Table))) {
+        let stored = if self.stored_feeds_rats(next).is_some() {
+            Some((Larder::Stored(Holder::Block(next)), Block::Crate))
+        } else if self.chest_feeds_rats(next).is_some() {
+            Some((Larder::Chest(next), Block::Chest))
+        } else {
+            self.piece_in(Larder::Table(next)).map(|_| (Larder::Table(next), Block::Table))
+        };
+        if let Some((larder, block)) = stored {
             rat.turn_to(toward(rat, next));
-            if self.finishes_piece(rat, item) {
-                match block {
-                    Block::Crate => self.lose_stored(Holder::Block(next)),
-                    Block::Chest => self.lose_from_chest(next),
-                    _ => self.lose_from_table(next),
-                }
+            if self.nibble(rat, larder) {
                 self.block_noise(Sound::Dig, block, next);
             }
             return Some(Vec3::ZERO);
@@ -2509,21 +2499,21 @@ impl Sim {
         Some(rat.walk(&self.world, RAIDS))
     }
 
-    /// Whether a piece of food is gone now that a rat eats it, which feeds the rat. Of one that's too big, it's as likely gone as
-    /// much of it was eaten.
-    fn finishes_piece(&mut self, rat: &mut Animal, item: Item) -> bool {
-        let eaten = rat.kind.eats_of(item.feeds(), rat.food);
-        self.finishes(rat, EATS_FOOD, rat.kind.filled_by(item.feeds())) && self.animals.random.next() < eaten
+    /// A rat eats from a piece of food, which takes a while. Returns whether the piece is gone now. One that's too big is as
+    /// likely gone as much of it was eaten.
+    fn nibble(&mut self, rat: &mut Animal, larder: Larder) -> bool {
+        if !self.finishes(rat, EATS_FOOD) {
+            return false;
+        }
+        let Some(item) = self.piece_in(larder) else { return false };
+        let gone = self.animals.random.next() < rat.kind.eats_of(item.feeds(), rat.food);
+        rat.eats(self.eat_piece(larder, gone));
+        gone
     }
 
-    /// Whether an animal is done with a piece of food that takes it about so many seconds to eat, which then makes it so much
-    /// fuller.
-    pub(crate) fn finishes(&mut self, animal: &mut Animal, seconds: f32, fills: f32) -> bool {
-        let done = self.animals.random.next() < animal.since_it_decided() / seconds;
-        if done {
-            animal.food = (animal.food + fills).min(1.0);
-        }
-        done
+    /// Whether an animal is done with a piece of food that takes it about so many seconds to eat.
+    pub(crate) fn finishes(&mut self, animal: &Animal, seconds: f32) -> bool {
+        self.animals.random.next() < animal.since_it_decided() / seconds
     }
 
     /// Returns which animal it bit, if it did.
@@ -2979,36 +2969,41 @@ impl Sim {
         if self.animals.ecology.is_due(self.time) && !self.animals.are_aside() {
             let is_hunted = |p: &Someone| self.hunted_at(p.player.pos);
             let hunted = Crowd(self.those_up().filter(is_hunted).map(|p| p.player.pos.xz()).collect());
-            let chunks = &self.world.chunks;
-            let is_loaded = |p: Flat| chunks.is_loaded(&ChunkPos::of_block(p.x.floor() as i32, p.z.floor() as i32));
-            let left = |p: Flat, kind: Kind| self.populations.left(p, kind);
-            let grows = |p: Flat, kind: Kind| self.populations.grows(p, kind);
             let up = self.positions_up();
-            let nest_place = |kind: Kind, at: Flat, others: &[IVec3], random: &mut Random| {
-                self.world.place_for_nest(kind, at, others, &up, false, random)
+            let Animals { all, ecology, random, alone, .. } = &mut self.animals;
+            let alone = *alone;
+            // Eating changes these while the others look at them.
+            let (world, populations) = (RefCell::new(&mut self.world), RefCell::new(&mut self.populations));
+            let random = RefCell::new(random);
+            let is_loaded =
+                |p: Flat| world.borrow().chunks.is_loaded(&ChunkPos::of_block(p.x.floor() as i32, p.z.floor() as i32));
+            let grows = |p: Flat, kind: Kind| populations.borrow().grows(p, kind);
+            let eat = |at: Flat, kind: Kind, wanted: f32| {
+                let populations = &mut populations.borrow_mut();
+                if alone {
+                    return eat_alone(
+                        &mut world.borrow_mut(),
+                        populations,
+                        (kind, at),
+                        wanted,
+                        &mut random.borrow_mut(),
+                    );
+                }
+                eat_unseen(populations, kind, at, wanted)
             };
-            let alone = self.animals.alone;
+            let nest_place = |kind: Kind, at: Flat, others: &[IVec3], random: &mut Random| {
+                world.borrow().place_for_nest(kind, at, others, &up, false, random)
+            };
             let around = Around {
                 hunted: &hunted,
                 is_loaded: &is_loaded,
-                left: &left,
+                eat: &eat,
                 grows: &grows,
                 nest_place: &nest_place,
-                stored: &|lodge| self.world.stored(lodge),
+                stored: &|lodge| world.borrow().stored(lodge),
                 alone,
             };
-            let Animals { all, ecology, .. } = &mut self.animals;
             let born = ecology.advance(all, &around, self.time);
-            for (kind, at, kcal) in std::mem::take(&mut ecology.ate) {
-                match eats_most(kind) {
-                    Some(food) if alone && food.is_seen() => {
-                        let random = &mut self.animals.random;
-                        let pos = ChunkPos::of_block(at.x.floor() as i32, at.z.floor() as i32);
-                        self.world.graze(pos, food, kind.uses_up() * kcal, || random.next());
-                    }
-                    food => self.populations.eaten(kind, at.with_y(0.0), food, kcal),
-                }
-            }
             born.iter().for_each(|new| self.bear(new));
             self.tend_piles();
             self.contend_for_lairs(crate::ecology::DAYS);

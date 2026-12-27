@@ -14,6 +14,7 @@ mod away;
 mod territory;
 
 use crate::damage::{Harm, Victim};
+use crate::places::same;
 pub(crate) use away::{Colony, Ground};
 use away::{Forecast, Wilds};
 pub(crate) use territory::is_lair;
@@ -750,7 +751,14 @@ impl Sim {
         let who = self.hit_between(from, to, |sim, who| who.as_animal().is_some_and(|i| mine(&sim.animals.all[i])));
         let stops = |p: IVec3| self.world.at(p).is_none_or(|b| b.is_solid() && !b.is_leaves() || b.is_water());
         let stops = |p: IVec3| stops(p) || self.world.snow_at(p).is_some_and(|s| s.0 >= 4);
-        let ground = march(from, direction, far).find(|s| stops(s.pos)).map(|s| (s.enters, s.pos, s.front));
+        let ground = march(from, direction, far).find(|s| stops(s.pos)).map(|s| (s.enters, s.front));
+        // On top of the ice around a block, what it makes goes over that.
+        let on_ice = |(far, p): (f32, IVec3)| {
+            let front = (from + direction * (far - 0.01)).floor().as_ivec3();
+            (far, if same(front, p) { p + IVec3::Y } else { front })
+        };
+        let ice = self.world.ice_between(from, to).map(on_ice);
+        let ground = ground.into_iter().chain(ice).min_by(|a, b| a.0.total_cmp(&b.0));
         let hit = who.filter(|w| ground.is_none_or(|g| w.1 <= g.0));
         let Some(at) = hit.map(|h| h.1).or(ground.map(|g| g.0)) else {
             bolt.pos = to;
@@ -768,7 +776,7 @@ impl Sim {
                 let high = (body.height - 0.1).floor() as i32;
                 (0..=high.min(2)).map(move |y| feet + IVec3::Y * y)
             });
-            let empty = ground.map(|g| g.2).filter(|_| hit.is_none());
+            let empty = ground.map(|g| g.1).filter(|_| hit.is_none());
             self.weave(held.into_iter().flatten().chain(empty));
             return false;
         }
@@ -778,7 +786,7 @@ impl Sim {
         // Around whoever it hit, so it's at their feet.
         let middle = match hit {
             Some(_) => self.world.cell_under(at),
-            None => ground.map_or(at.floor().as_ivec3(), |g| g.2),
+            None => ground.map_or(at.floor().as_ivec3(), |g| g.1),
         };
         self.freeze_around(middle, bolt.size);
         false

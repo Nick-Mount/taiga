@@ -5,6 +5,7 @@ A block game about surviving a taiga winter. Design: `docs/design.md`.
 - Rust, wgpu and winit. No Bevy.
 - `sim/` has no graphics in it. It has the server, which runs the world and saves it, and the client's side of talking to it.
 - `server/` runs a world without a game, for others to join.
+- `launcher/` gets the game, starts it, and updates itself. It has its own releases: `docs/launcher.md`.
 - `metrics/` counts things and serves them to Prometheus, and knows nothing of the game. What a server counts is in `sim/src/metrics.rs`.
 - `site/` is the page at https://taiga.losha.dev: a container that `projects/taiga.yml` in thetazero/box runs, pinned by digest.
 - The server at taigaserver.losha.dev is a release's or release candidate's, as a container (`server/Dockerfile`), in `projects/taigaserver.yml` there. Its password is in that file, and may never be in this repo, its issues, PRs or logs, which are public.
@@ -33,4 +34,5 @@ A block game about surviving a taiga winter. Design: `docs/design.md`.
 - Each tab has its own limits: 4 GB of memory, past which its biggest process is killed, and 6 cores. Keep what you run at once within that. No slots or locks shared between tabs.
 - Talk to the other tabs over the ether, so that two of you don't fix the same thing.
 - If the tests go over CI's time limit, make them faster, never raise the limit.
+- Failing or slow tests are your job, whoever caused them. Never call them out of scope, or hand them to an issue or another tab: fix them.
 - Only the user decides what merges.

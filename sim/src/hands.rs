@@ -647,7 +647,7 @@ impl Sim {
 
     /// Whether someone who looks into a cell sees water there, and not what's in it first.
     fn is_water_hit(&self, p: IVec3, block: Block, eye: crate::Point, dir: Vec3, reach: f32) -> bool {
-        if !self.world.is_soaked_with(p, block) {
+        if block.is_water() || !self.world.has_water_with(p, block) {
             return block.is_water();
         }
         let water = Part::between(Vec3::ZERO, Vec3::ONE.with_y(self.world.fill(p))).moved(p.as_vec3());
@@ -1020,6 +1020,8 @@ impl Sim {
             self.lose_eggs(pos);
         }
         self.world.set(pos, left);
+        // Ice that was around it stays.
+        let left = self.world.at(pos).unwrap_or(left);
         self.fires.remove(&pos);
         // Rocks and sticks have come down by themselves, and nests of bees hang on trunks.
         let breaks =
@@ -1596,7 +1598,8 @@ impl Sim {
     }
 
     fn carries_snow(&self, p: IVec3) -> bool {
-        self.world.buried(p) == 8 || self.world.at(p).is_some_and(|b| b.is_solid() && !b.stands_in_snow())
+        self.world.buried(p) == 8
+            || self.world.at(p).is_some_and(|b| (b.is_solid() && !b.stands_in_snow()) || self.world.is_iced_with(p, b))
     }
 
     /// Add a layer of snow to what's there.
@@ -1606,7 +1609,7 @@ impl Sim {
             let ground = p - IVec3::Y;
             let on_step = self.world.at(p).is_some_and(Block::has_step);
             room && !self.world.is_soaked(p)
-                && (on_step || self.world.at(ground).is_some_and(Block::is_solid) || self.world.buried(ground) == 8)
+                && (on_step || self.world.is_firm(ground) || self.world.buried(ground) == 8)
         });
         if let Some(p) = around {
             if !self.inventory.take(Item::Block(Block::Snow1), 1) {
@@ -1684,6 +1687,22 @@ mod tests {
         assert_eq!(sim.looked_at(9.0), Some(eye + ahead * 2));
         sim.world.set_soaked(eye, Block::OpenDoor, Some(14));
         assert_eq!(sim.looked_at(9.0), Some(eye + ahead * 3), "it's in the water itself");
+    }
+
+    #[test]
+    fn ice_around_a_block_stops_a_look_and_keeps_its_snow_without_the_block() {
+        let mut sim = crate::made::sim(1, 1);
+        let p = sim.player.eye(1.0).floor().as_ivec3() - IVec3::Y * 2;
+        (0..=2).for_each(|up| sim.world.set(p + IVec3::Y * up, Block::Air));
+        sim.world.set(p - IVec3::Y, Block::Stone);
+        sim.world.set_soaked(p, Block::Fence, Some(14));
+        // Past the post.
+        sim.player.look_at(p.as_vec3() + Vec3::new(0.1, 0.3, 0.1));
+        sim.world.freeze(p, Block::Ice);
+        assert_eq!(sim.look(9.0, false).map(|t| t.pos), Some(p));
+        sim.world.pile(p, 3);
+        sim.gather(p, Block::Fence);
+        assert_eq!((sim.world.at(p), sim.world.snow_on(p)), (Some(Block::Ice), 3));
     }
 
     /// A slab that's looked at from above, under as much water as that.

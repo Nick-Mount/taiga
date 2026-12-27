@@ -105,6 +105,7 @@ saved! {
         snowed: Option<f64>,
         waters: Vec<Water>,
         buried: Vec<(u32, u8)>,
+        /// See `water::kept`: how full it is, and what's around the block there.
         fills: Vec<(u32, u8)>,
         /// Whether water is around blocks in it. It wasn't in older versions of the game.
         soaks: bool,

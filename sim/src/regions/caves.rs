@@ -7,7 +7,7 @@
 
 use super::kinds::{Goes, KINDS, Layer, layer_of};
 use super::parts::Part;
-use super::{FOOD, Food, NONE, Region, Regions, SIDE, Spot, chunk, index, most, square_of};
+use super::{FOOD, Food, NONE, Region, Regions, SIDE, Shared, Spot, chunk, index, most, square_of};
 use crate::chunk::{ChunkPos, SIZE};
 use crate::dark::Hole;
 use crate::forage::Plant;
@@ -140,7 +140,7 @@ fn cell_of(at: Flat) -> (i32, i32) {
 }
 
 impl Doors {
-    pub fn of(all: &[Region]) -> Self {
+    pub fn of(all: &Shared) -> Self {
         let (lands, mut cells) = (label_lands(all), HashMap::<_, Vec<_>>::default());
         for (i, door) in all.iter().enumerate().flat_map(|(i, r)| r.doors.iter().map(move |door| (i, *door))) {
             cells.entry(cell_of(door.at)).or_default().push((i, door));
@@ -173,7 +173,7 @@ impl Doors {
 }
 
 /// Which land each region of it is part of.
-fn label_lands(all: &[Region]) -> Vec<u32> {
+fn label_lands(all: &Shared) -> Vec<u32> {
     let mut labels = vec![NONE; all.len()];
     for start in 0..labels.len() {
         if labels[start] != NONE || all[start].layer != Layer::Land {
@@ -208,7 +208,7 @@ pub(crate) struct Move {
 
 impl Move {
     /// It goes, if there's still one.
-    pub(super) fn go(&self, all: &mut [Region]) {
+    pub(super) fn go(&self, all: &mut Shared) {
         if all[self.from].count(self.kind) >= 1.0 {
             all[self.from].has[FOOD + self.kind] -= 1.0;
             all[self.to].has[FOOD + self.kind] += 1.0;
@@ -217,14 +217,14 @@ impl Move {
 }
 
 /// Who goes to where they're better fed in a step, which only happens at dusk. Only whole ones do: in most caves there are few.
-pub(super) fn flow(all: &[Region], weather: &Weather) -> Vec<Move> {
+pub(super) fn flow(all: &Shared, weather: &Weather) -> Vec<Move> {
     if !is_dusk(weather.time) {
         return Vec::new();
     }
     leave(all, super::is_winter(weather.time), (weather.time / DAY) as i32)
 }
 
-fn leave(all: &[Region], winter: bool, day: i32) -> Vec<Move> {
+fn leave(all: &Shared, winter: bool, day: i32) -> Vec<Move> {
     let doors = Doors::of(all);
     let kinds: Vec<_> = (0..KINDS.len()).filter(|k| layer_of(*k) == Layer::Caves).collect();
     let is_there = |region: &Region| !region.doors.is_empty() && region.out() > 0;

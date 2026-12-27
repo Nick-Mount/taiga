@@ -98,7 +98,7 @@ impl World {
     fn water_around(&self, middle: Point, tall: f32) -> Water {
         let cell = middle.floor().as_ivec3();
         let wet = |y: &i32| self.at(cell.with_y(*y)).is_some_and(Block::is_water);
-        let level = self.water_top(cell.x, cell.z);
+        let level = self.surface_in(cell.x, cell.z).y;
         let bottom = (0..cell.y).rev().take_while(wet).last().unwrap_or(cell.y) as f32;
         let top = (cell.y + 1..=level).take_while(wet).last().unwrap_or(cell.y);
         let fill = self.fill(cell.with_y(top));
@@ -132,7 +132,7 @@ impl World {
     /// How deep the water is at a cell and under it, also if it has to fall there.
     fn depth_from(&self, p: IVec3) -> f32 {
         let cells = (0..=p.y).rev().map(|y| p.with_y(y));
-        let open = cells.map_while(|p| self.at(p).filter(|b| !b.is_solid()).map(|b| (p, b)));
+        let open = cells.map_while(|p| self.at(p).filter(|_| !self.is_firm(p)).map(|b| (p, b)));
         open.filter(|(_, b)| b.is_water()).map(|(p, _)| self.fill(p)).sum()
     }
 
@@ -142,7 +142,7 @@ impl World {
         let ways = (-1..=1).flat_map(|x| (-1..=1).map(move |z| IVec3::new(x, 0, z))).filter(|way| *way != IVec3::ZERO);
         let found = ways.flat_map(|way| {
             let along = (1..=FINDS_DEEPER).map(move |far| (far, from + way * far));
-            let open = along.take_while(|(_, p)| self.at(*p).is_some_and(|b| !b.is_solid()));
+            let open = along.take_while(|(_, p)| self.at(*p).is_some() && !self.is_firm(*p));
             // The nearer the better.
             open.filter_map(move |(far, p)| {
                 let depth = self.depth_from(p);
@@ -173,9 +173,15 @@ impl Animal {
         cells.all(|p| world.at(p).is_some_and(Block::is_water))
     }
 
+    /// Whether it's all in water there, also if that's around what isn't solid, as ladders that go on down.
+    fn has_room_in_water(&self, world: &World, pos: Point) -> bool {
+        let (lo, hi) = crate::body::Body { pos, ..self.body() }.cells();
+        cells_between(lo, hi).all(|p| world.has_water(p) && !world.at(p).is_some_and(Block::is_solid))
+    }
+
     fn is_in_the_open(&self, world: &World, pos: Point) -> bool {
         let (lo, hi) = crate::body::Body { pos, ..self.body() }.cells();
-        cells_between(lo, hi).all(|p| world.at(p).is_some_and(|b| !b.is_solid()))
+        cells_between(lo, hi).all(|p| world.at(p).is_some() && !world.is_firm(p))
     }
 
     /// Whether it can be partly or all out of the water there, as where that drops: it falls into deep enough water.
@@ -289,7 +295,11 @@ impl Sim {
         if !block.is_water() || !world.is_in_water(middle) {
             // Under the ice that formed around it, if there's water.
             let under = fish.pos.with_y(middle.y.floor() - fish.size().1 - 0.05);
-            if block.is_solid() && fish.is_all_wet(world, under) {
+            // That may be more than a block thick.
+            let is_ice = |y: &i32| *y == 0 || world.ice_in(cell - IVec3::Y * *y).is_some();
+            let mut cells = (0..crate::heat::DEEPEST).take_while(is_ice).map(|y| under + Vec3::NEG_Y * y as f32);
+            let under = cells.find(|&pos| fish.has_room_in_water(world, pos));
+            if let Some(under) = under.filter(|_| world.is_firm(cell)) {
                 fish.pos = under;
                 fish.previous_pos = under;
             } else {
@@ -561,6 +571,50 @@ mod tests {
             sim.tick_animals();
         }
         assert!(sim.animals.all.iter().all(|fish| fish.health < health));
+    }
+
+    #[test]
+    fn fish_by_a_ladder_get_under_the_ice_around_it() {
+        // Water below, or more ladder in it, or ice there too.
+        for (below, thick) in [(Block::Water, 1), (Block::Ladder, 1), (Block::Ladder, 2)] {
+            let mut sim = made::sim(1, 1);
+            sim.animals.spawning = false;
+            sim.world.prepare(0, 0);
+            let p = IVec3::Y * (made::GROUND + 20);
+            for (x, y, z) in (-3..=3).flat_map(|x| (-3..=0).flat_map(move |y| (-3..=3).map(move |z| (x, y, z)))) {
+                sim.world.set(p + IVec3::new(x, y, z), Block::Water);
+            }
+            sim.world.set(p, Block::Ladder);
+            sim.world.set(p - IVec3::Y, below);
+            let mut fish = Animal::at(Kind::Perch, p.as_vec3() + Vec3::new(0.5, 0.3, 0.5));
+            for (x, z) in (-3..=3).flat_map(|x| (-3..=3).map(move |z| (x, z))) {
+                (0..thick).for_each(|y| sim.world.freeze(p + IVec3::new(x, -y, z), Block::ThickIce));
+            }
+            assert!(sim.world.ice_in(p).is_some());
+            sim.tick_fish(&mut fish, &[], &[], &[], &[]);
+            assert!(
+                fish.pos.y < (p.y + 1 - thick) as f32 && sim.world.has_water(fish.pos.floor().as_ivec3()),
+                "{below:?}, {thick}: {}",
+                fish.pos.y - p.y as f32
+            );
+        }
+    }
+
+    #[test]
+    fn fish_with_their_back_in_the_ice_around_a_ladder_get_out_of_it() {
+        let mut world = made::world(1, 1);
+        world.prepare(0, 0);
+        let p = IVec3::Y * (made::GROUND + 20);
+        for (x, y, z) in (-3..=3).flat_map(|x| (-3..=0).flat_map(move |y| (-3..=3).map(move |z| (x, y, z)))) {
+            world.set(p + IVec3::new(x, y, z), Block::Water);
+        }
+        world.set(p, Block::Ladder);
+        let mut fish = Animal::at(Kind::Perch, p.as_vec3() + Vec3::new(0.5, 0.0, 0.5));
+        fish.pos.y -= fish.size().1 / 2.0 + 0.02;
+        world.freeze(p, Block::Ice);
+        let was = fish.pos.y;
+        (0..60).for_each(|_| drop(fish.swim(&world, Vec3::NEG_Y * 0.5)));
+        assert!(fish.pos.y < was - 0.2, "{} {was}", fish.pos.y);
     }
 
     #[test]

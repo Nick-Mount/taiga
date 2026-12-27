@@ -115,20 +115,28 @@ impl Load {
     /// None if it's on nothing.
     fn of(world: &World, thing: &dyn Heavy, footing: Footing) -> Option<Self> {
         let weight = thing.heaviness();
-        let on: Vec<(IVec3, f32)> = match footing {
-            Footing::Under(bodies) => bodies.iter().flat_map(|body| body.rests_on(world)).collect(),
-            Footing::In(cells) => cells.into_iter().map(|p| (p, 1.0)).collect(),
+        // On a block that sticks out of the ice around it, that doesn't bear anything.
+        let is_over_ice = |p: IVec3, body: &Body| world.is_over_ice(p, body.pos.y);
+        let on: Vec<(IVec3, f32, bool)> = match footing {
+            Footing::Under(bodies) => {
+                let mut on = Vec::new();
+                for body in &bodies {
+                    on.extend(body.rests_on(world).into_iter().map(|(p, part)| (p, part, is_over_ice(p, body))));
+                }
+                on
+            }
+            Footing::In(cells) => cells.into_iter().map(|p| (p, 1.0, false)).collect(),
             Footing::Nothing => return None,
         };
         let all: f32 = on.iter().map(|on| on.1).sum();
         let [from, to] = thing.went();
         let mut load = Self { blocks: Vec::new(), rails: Vec::new(), steps: from.floor() != to.floor() };
-        for (p, part) in on {
+        for (p, part, is_over_ice) in on {
             let weight = weight * part / all;
             if world.at(p).is_some_and(|b| b.rails().is_some()) {
                 press(&mut load.rails, p, weight);
             }
-            if let Some(p) = world.bears(p) {
+            if let Some(p) = world.bears(p).filter(|&under| !is_over_ice && !world.is_on_post(p, under)) {
                 press(&mut load.blocks, p, weight);
             }
         }
@@ -197,11 +205,18 @@ fn only_lies(block: Block) -> bool {
 }
 
 impl World {
+    /// Whether what's on a cell weighs on a post under it, by rails or a rug on that, and not on the ice around it.
+    fn is_on_post(&self, p: IVec3, under: IVec3) -> bool {
+        let mut between = (under.y + 1..=p.y).filter_map(|y| self.at(p.with_y(y)));
+        let is_post = |block: Block| block.is_level() && self.is_iced_with(under, block);
+        between.any(|block| !block.is_snow()) && self.at(under).is_some_and(is_post)
+    }
+
     /// The block that has to bear what's on a cell.
     fn bears(&self, mut p: IVec3) -> Option<IVec3> {
         loop {
             match self.at(p)? {
-                block if block.holds() => return Some(p),
+                block if block.holds() || self.is_iced_with(p, block) => return Some(p),
                 block if only_lies(block) => p.y -= 1,
                 _ => return None,
             }
@@ -215,6 +230,7 @@ impl World {
         let gives_way = |mut p: IVec3| loop {
             match self.at(p) {
                 Some(block) if block == Block::Ice || block.rails().is_some() => return true,
+                Some(block) if self.around(p, block) == Some(Block::Ice) => return true,
                 Some(block) if block.is_snow() || only_lies(block) => p.y -= 1,
                 _ => return false,
             }

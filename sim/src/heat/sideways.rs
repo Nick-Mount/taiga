@@ -191,8 +191,9 @@ impl World {
     /// The water over the ground in a column, if there is any. Where it isn't known, it's as warm as `usual`.
     fn wet_in(&self, x: i32, z: i32, ground: i32, usual: Water) -> Option<Wet> {
         let pos = ChunkPos::of_block(x, z);
-        let y = self.chunks.get(&pos)?.water_top(x, z);
-        let p = IVec3::new(x, y, z);
+        self.chunks.get(&pos)?;
+        let p = self.surface_in(x, z);
+        let y = p.y;
         if y <= ground || !self.is_wet_at(p) {
             return None;
         }

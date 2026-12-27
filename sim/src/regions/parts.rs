@@ -4,7 +4,7 @@
 use super::kinds::{FOOD, Food, Goes, KINDS, Layer, layer_of};
 use super::reading::Sight;
 use super::real::swims;
-use super::{ALL, Region, Regions, SIDE, beside, herds, regrown, spots, spots_beside};
+use super::{ALL, Region, Regions, SIDE, Shared, beside, herds, regrown, spots, spots_beside};
 use crate::Flat;
 use crate::chunk::ChunkPos;
 use std::collections::BTreeMap;
@@ -200,7 +200,7 @@ impl Regions {
     }
 
     /// What isn't loaded of each region, with the borders between that.
-    pub(super) fn all_out(&self) -> Vec<Region> {
+    pub(super) fn all_out(&self) -> Shared {
         let mut all = self.all.clone();
         for ((from, to), gone) in self.borders().not_out {
             let beside = all[from].beside.iter_mut().filter(|b| b.0 as usize == to);
@@ -409,7 +409,7 @@ mod tests {
         assert_eq!(borders.edge[&(0, 0)].len(), SIDE as usize);
         let sides: Vec<_> = borders.edge.iter().filter(|(to, _)| to.1 != 0).map(|(_, chunks)| chunks.len()).collect();
         assert_eq!((sides.iter().sum::<usize>(), sides.len()), (2 * SIDE as usize, 3));
-        let long = |all: &[Region]| all[0].beside.iter().map(|b| b.1).sum::<u32>();
+        let long = |all: &Shared| all[0].beside.iter().map(|b| b.1).sum::<u32>();
         assert_eq!((long(&world.all), long(&world.all_out())), (4 * SIDE as u32, 2 * SIDE as u32));
     }
 
