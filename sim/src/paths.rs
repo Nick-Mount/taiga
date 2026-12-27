@@ -7,7 +7,7 @@
 //! somewhere look at the blocks around them, for where to dig.
 
 use crate::animals::{Animal, DECIDES, Kind, RAIDS, SWIMS};
-use crate::body::{Body, GAP, STEP, cells_between, columns_between};
+use crate::body::{Body, GAP, InSnow, STEP, cells_between, columns_between};
 use crate::digging::Claws;
 use crate::footing::{self, Spot, Treads, fits};
 use crate::hash::{HashMap, HashSet};
@@ -373,6 +373,19 @@ impl<'a> Ground<'a> {
         })
     }
 
+    /// How high a body on the ground floats in the loose snow there, or where it stands if that isn't deep.
+    fn floats_over(&self, mut body: Body) -> f32 {
+        let InSnow::Swims(under) = body.in_snow else { return body.pos.y };
+        // Each time, it only looks for the top a bit higher than it is.
+        loop {
+            let up = body.deep_in_snow(self.world) - under;
+            if up < 0.01 {
+                return body.pos.y;
+            }
+            body.pos.y += up;
+        }
+    }
+
     /// Whether something this wide gets straight on this way for so many blocks, and if so, whether it goes
     /// into water there, or doesn't get out if it's in some. It doesn't run into a fire, only out of one,
     /// unless it may burn.
@@ -396,10 +409,13 @@ impl<'a> Ground<'a> {
             // Its sides may be over a drop, however deep, as its middle holds it up.
             let sides = [next(aside, f32::INFINITY)?, next(-aside, f32::INFINITY)?];
             here = next(Vec3::ZERO, DOWN as f32)?;
+            let at = |back: f32, y: f32| {
+                let pos = pos + way * ((i as f32 - back) * CHECKS);
+                Body { pos: Point { y, ..pos }, ..*body }
+            };
+            let height = if may_burn { here.height() } else { self.floats_over(at(0.0, here.height())) };
             let burns = |j: i32| {
-                let mut there = pos + way * ((i as f32 - j as f32 / FIRE_CHECKS as f32) * CHECKS);
-                there.y = here.height();
-                let fire = self.world.fire_at(&Body { pos: there, ..*body });
+                let fire = self.world.fire_at(&at(j as f32 / FIRE_CHECKS as f32, height));
                 fire.is_some_and(|fire| starts_in.is_none_or(|p| !same(p, fire)))
             };
             if !may_burn && (0..FIRE_CHECKS).any(burns) {
@@ -1011,7 +1027,10 @@ impl Animal {
         // Only into water if there's nowhere else to go.
         let way = find(false, false).or_else(|| find(true, false));
         // And through more fires only if it burns already: it's worse to stay.
-        let way = way.or_else(|| world.fire_at(&body).and_then(|_| find(false, true)));
+        let way = way.or_else(|| {
+            world.fire_at(&body)?;
+            find(false, true).or_else(|| find(true, true))
+        });
         let Some(way) = way else { return Vec3::ZERO };
         // As in `walk`: what's in its way over the snow may not be on the ground.
         if self.blocked
@@ -1513,6 +1532,36 @@ mod tests {
         assert_eq!(deer.run_from(&sim.world, from, 6.0), Vec3::ZERO, "it doesn't run into one");
         sim.world.put(middle, Block::LitCampfire);
         assert!(deer.run_from(&sim.world, from, 6.0).length() > 5.9, "it doesn't stay in one");
+    }
+
+    #[test]
+    fn a_deer_that_burns_runs_past_another_fire_into_water() {
+        let (mut sim, middle) = bare();
+        for side in [-1, 1] {
+            (-3..=8).for_each(|x| (0..3).for_each(|y| sim.world.put(middle + IVec3::new(x, y, side), Block::Stone)));
+        }
+        (2..=8).for_each(|x| sim.world.put(middle + IVec3::X * x, Block::Water));
+        (0..2).for_each(|x| sim.world.put(middle + IVec3::X * x, Block::LitCampfire));
+        let mut deer = Animal::at(Kind::Deer, center(middle) + Vec3::X * 0.6);
+        assert!(sim.world.fire_at(&deer.body()).is_some());
+        assert!(deer.run_from(&sim.world, center(middle - IVec3::X * 5), 6.0).x > 5.0);
+    }
+
+    #[test]
+    fn a_deer_runs_around_a_fire_on_the_snow_it_floats_in() {
+        for deep in [2, 5] {
+            let (mut sim, middle) = bare();
+            (-3..=12).for_each(|x| wall(&mut sim, middle + IVec3::X * x, -6..=6, deep, Block::Snow));
+            let mut deer = Animal::at(Kind::Deer, center(middle));
+            (0..60 * 3).for_each(|_| deer.step(&sim.world, Vec3::ZERO, false));
+            let straight = |deer: &mut Animal, sim: &Sim| {
+                let way = deer.run_from(&sim.world, deer.pos + Vec3::X * -5.0, 6.0);
+                way.z.abs() < 0.1 && way.x > 5.9
+            };
+            assert!(straight(&mut deer, &sim), "{deep}: nothing is in its way");
+            sim.world.put(middle + IVec3::new(2, deep, 0), Block::LitCampfire);
+            assert!(!straight(&mut deer, &sim), "{deep}: a fire is");
+        }
     }
 
     #[test]
