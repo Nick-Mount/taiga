@@ -46,12 +46,11 @@ pub const ROCK_SIDE: u8 = 215;
 /// Added to water's `color[3]` where it steps down.
 pub const WATER_SIDE: u8 = 4;
 const THREADS: usize = 4;
-/// Few enough that the nearest tiles still come first when the player moves.
+/// Few enough that the nearest tiles still come first when the player moves, and that uploading all of them in a frame, after
+/// a long one, isn't felt.
 const MAX_PENDING: usize = 16;
-/// How many tiles are uploaded each second at most.
-const UPLOADS: f32 = 240.0;
-/// But no more than this in a frame: uploading a lot at once would be felt.
-const MAX_UPLOADS: f32 = 8.0;
+/// How many tiles are uploaded each second at most: as many as there can be at 30 frames per second, with `MAX_PENDING`.
+const UPLOADS: f32 = 480.0;
 /// A tile is drawn anew at most this often: while land is generated, more of it is known in every frame.
 const REDRAW: Duration = Duration::from_millis(700);
 
@@ -309,7 +308,7 @@ impl<T> Far<T> {
 /// How many tiles may be uploaded in a frame, so many seconds after the last, and what part of one is left over for the
 /// next.
 fn uploads(passed: f32, left_over: f32) -> (usize, f32) {
-    let due = (left_over + UPLOADS * passed).min(MAX_UPLOADS);
+    let due = left_over + UPLOADS * passed;
     (due as usize, due.fract())
 }
 
@@ -732,7 +731,7 @@ mod tests {
             }
             assert!((sum as f32 - UPLOADS).abs() <= 1.0, "{sum} at {rate}");
         }
-        assert_eq!(uploads(1.0, 0.0).0, MAX_UPLOADS as usize, "a long frame doesn't make the next one long");
+        const { assert!(UPLOADS <= 30.0 * MAX_PENDING as f32, "slow frames can keep up") };
     }
 
     #[test]
