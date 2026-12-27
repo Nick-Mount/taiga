@@ -507,6 +507,24 @@ mod tests {
     }
 
     #[test]
+    fn nothing_hits_through_ice_around_a_ladder_but_over_it() {
+        let (mut sim, p, becomes) = around(Block::Ladder);
+        let at = |x: f32, y: f32| crate::Point::from(p.as_vec3() + Vec3::new(x, y, 0.5));
+        sim.world.set(p - IVec3::Y, Block::Water);
+        // From over it to below it, and to the feet of someone who stands on it.
+        let clear =
+            |world: &World| [at(0.5, -0.5), at(0.5, 0.9)].map(|to| crate::animals::is_clear(world, at(1.5, 1.8), to));
+        becomes(&mut sim.world, 5.0, 0.0);
+        assert_eq!(clear(&sim.world), [true, true]);
+        becomes(&mut sim.world, 0.0, 1.5);
+        assert_eq!(clear(&sim.world), [false, true]);
+        // From right over it, in the same cell, it's as far as to the ice itself.
+        let (far, cell) = sim.world.ice_between(at(0.5, 0.95), at(0.5, 0.5)).unwrap();
+        assert!(cell == p && (far - (0.95 - crate::water::FULL)).abs() < 1e-3, "{far}");
+        assert_eq!(sim.world.ice_between(at(0.2, 0.95), at(0.8, 0.9)), None);
+    }
+
+    #[test]
     fn ice_around_a_ladder_holds_what_is_built_on_it_and_stops_what_falls() {
         let (mut sim, p, becomes) = around(Block::Ladder);
         let mut on_it = |top: f32, ice: f32| {

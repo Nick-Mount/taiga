@@ -4,12 +4,13 @@ use crate::FLAT_SIDES;
 use crate::block::{AXLE, Bed, Stairs, Torch, Turner};
 use crate::chairs::SEAT;
 use crate::driving::driven_from;
+use crate::hands::march;
 use crate::noise::place_hash01;
 use crate::rails::{RAIL, Route, Track};
 use crate::signs::Sign;
 use crate::torches::TorchKind;
 use crate::water::FULL;
-use crate::{Berry, Block, Bush, World};
+use crate::{Berry, Block, Bush, Point, World};
 use glam::{IVec3, Mat3, Vec2, Vec3};
 use std::f32::consts::TAU;
 
@@ -97,6 +98,15 @@ impl World {
         // The block in the ice has to come out first.
         aimed_at.extend(self.ice_shape(p));
         aimed_at
+    }
+
+    /// The first ice around a block that's in the way from one point to another: how far that is, and its cell. Whoever stands
+    /// on it has their feet in that cell, but over the ice.
+    pub(crate) fn ice_between(&self, from: Point, to: Point) -> Option<(f32, IVec3)> {
+        let (way, far) = ((to - from).normalize_or_zero(), from.distance(to));
+        let hit = |p: IVec3| Some((self.ice_shape(p)?.hit(from, way)?.0.max(0.0), p)).filter(|hit| hit.0 <= far);
+        // The first may be right over the ice.
+        std::iter::once(from.floor().as_ivec3()).chain(march(from, way, far).map(|step| step.pos)).find_map(hit)
     }
 
     /// The ice around the block in a cell, if there's some that carries.
