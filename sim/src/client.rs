@@ -1765,6 +1765,38 @@ mod tests {
     }
 
     #[test]
+    fn every_hit_counts_even_if_the_server_is_always_slow() {
+        for who in [HERE, 1] {
+            let mut party = Party::of_two(calm(), 0.02, 0.0);
+            let feet = party.pos(who).floor().as_ivec3();
+            fill(&mut party.server.sim, feet, (-4, -1, -4), (4, 4, 4), on_dirt);
+            party.put(1 - who, party.pos(who) + Vec3::Z * 12.0);
+            let mut deer = crate::Animal::at(crate::animals::Kind::Deer, party.pos(who) + Vec3::NEG_Z * 1.8);
+            let (whole, at) = (deer.health, deer.pos);
+            (deer.asleep, deer.life.tame) = (true, true);
+            party.server.sim.animals.all = vec![deer];
+            party.play(0.5);
+            // 30 ticks a second.
+            party.takes = 1.0 / 30.0;
+            let friend = &mut party.all[who as usize];
+            let mut aimed = friend.client.player.clone();
+            aimed.look_at(at + Vec3::Y);
+            let (right, up) = (aimed.yaw - friend.client.player.yaw, aimed.pitch - friend.client.player.pitch);
+            friend.client.act(Action::Look { right, up });
+            let mut hits = 0;
+            for i in 0..900 {
+                party.does(who as usize, Input { dig: i < 870, ..Input::default() }, 1.01 / 60.0);
+                let deer = &mut party.server.sim.animals.all[0];
+                hits += usize::from(deer.health < whole);
+                // It gets well at once, and stays there.
+                (deer.health, deer.pos, deer.velocity, deer.asleep, deer.fear) = (whole, at, Vec3::ZERO, true, 0.0);
+            }
+            let shown = party.all[who as usize].heard.iter().filter(|s| **s == crate::Sound::Strike).count();
+            assert!(shown > 20 && hits + 1 >= shown, "{hits} of {shown} hits of {who} count");
+        }
+    }
+
+    #[test]
     fn a_spear_is_raised_right_after_it_was_lowered() {
         let mut sim = calm();
         sim.inventory = Inventory::default();

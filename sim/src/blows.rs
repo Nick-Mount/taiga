@@ -162,9 +162,9 @@ pub(crate) struct Owes {
 }
 
 impl Owes {
-    /// So many ticks passed here.
-    pub fn wait(&mut self, ticks: usize) {
-        self.passed = (self.passed + ticks as f32 * TICK).min(SAVES);
+    /// So many seconds passed here.
+    pub fn wait(&mut self, seconds: f32) {
+        self.passed = (self.passed + seconds).min(SAVES);
     }
 
     /// They took a step.
@@ -235,7 +235,8 @@ impl Sim {
             self.hands.arm = Arm { dig_held: input.dig, ..Arm::default() };
             return None;
         }
-        if self.line.is_some() {
+        // The server takes it in once the rod isn't in hand, but that's yet to be told.
+        if self.line.is_some() && self.inventory.held() == Some(Item::FishingRod) {
             // That only pulls it out.
             self.hands.arm.dig_held = input.dig;
             self.hands.arm.keep_swinging(false);
@@ -260,7 +261,7 @@ impl Sim {
     /// What the player's client says that they did in these steps, which are all for this tick, but for what comes too often.
     pub(crate) fn told_blows(&mut self, steps: &[Step]) -> Vec<Told> {
         let owes = &mut self.hands.owes;
-        owes.wait(1);
+        owes.wait(TICK);
         let may = |step: &Step| {
             owes.pay();
             step.blow.filter(|told| owes.allow(told.blow.what))
@@ -308,7 +309,7 @@ mod tests {
         let steps: Vec<_> = (0..600).map(step).collect();
         let mut sim = made::sim(1, 1);
         let mut count = |steps: &[Step]| {
-            sim.hands.owes.wait(passes - 1);
+            sim.hands.owes.wait((passes - 1) as f32 * TICK);
             sim.told_blows(steps).len()
         };
         steps.chunks(at_once).map(&mut count).sum()
@@ -333,6 +334,21 @@ mod tests {
         // With 30 steps in each of 20 ticks, which are a third of a second.
         let counts = [What::Strike, SPEAR, What::Shoot(1.0)].map(|what| believed(what, 30, 30, 1));
         assert!(counts.iter().all(|count| *count <= 3), "{counts:?}");
+    }
+
+    #[test]
+    fn a_spear_is_raised_while_the_line_is_yet_to_be_taken_in() {
+        let raises = |slot: usize| {
+            let mut sim = made::sim(1, 1);
+            sim.inventory = crate::Inventory::default();
+            sim.inventory.add(Item::FishingRod, 1);
+            sim.inventory.add(Item::Spear, 1);
+            sim.cast();
+            sim.inventory.select(slot);
+            sim.blow_now(&Input { dig: true, ..Input::default() });
+            sim.hands.takes_aim()
+        };
+        assert_eq!([0, 1].map(raises), [false, true]);
     }
 
     #[test]

@@ -487,6 +487,8 @@ struct Connection {
     least: usize,
     ticks: u32,
     spare: usize,
+    /// Seconds that were skipped here, of less than a tick.
+    skipped: f32,
     paused: bool,
     questions: Vec<Question>,
     /// How much news there was, and how much of that the client has taken in.
@@ -518,6 +520,7 @@ impl Connection {
             least: usize::MAX,
             ticks: 0,
             spare: 0,
+            skipped: 0.0,
             paused: false,
             questions: Vec::new(),
             told: 0,
@@ -539,6 +542,14 @@ impl Connection {
 
     fn steps_left(&self) -> usize {
         self.todo.iter().filter(|(action, _)| matches!(action, Action::Step { .. })).count()
+    }
+
+    /// So many seconds were skipped here. They went on meanwhile, and would be that much ahead from then on.
+    fn lose(&mut self, seconds: f32) {
+        self.skipped += seconds;
+        let ticks = (self.skipped / TICK) as usize;
+        self.skipped -= ticks as f32 * TICK;
+        self.spare += ticks;
     }
 
     /// Do what the player did up to and with their next so many steps. They take those in the next tick.
@@ -763,11 +774,12 @@ impl Server {
             // Only as far as the client here has already gone.
             let next = now.saturating_sub(tick * self.steps_left() as u32);
             let late = std::mem::replace(&mut self.next, next);
-            // Others went on meanwhile, and would be that much ahead from then on.
-            let lost = (self.next.saturating_sub(late).as_secs_f32() / TICK) as usize;
-            for connection in self.connections.iter_mut().filter(|c| c.client != HERE) {
-                connection.spare += lost;
+            let lost = self.next.saturating_sub(late).as_secs_f32();
+            for connection in &mut self.connections {
                 self.sim.as_player(connection.player, |sim| sim.hands.owes.wait(lost));
+                if connection.client != HERE {
+                    connection.lose(lost);
+                }
             }
         }
         true
