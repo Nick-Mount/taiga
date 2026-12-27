@@ -299,8 +299,12 @@ mod tests {
     fn believed(what: What, every: usize, at_once: usize, passes: usize) -> usize {
         let blow = Blow { what, slot: 0, yaw: 0.0, pitch: 0.0 };
         let told = Told { blow, from: Motion::of(&crate::Player::at(glam::Vec3::ZERO)), ago: 0 };
-        let step =
-            |i: usize| Step { input: Input::default(), went: None, used: None, blow: (i % every == 0).then_some(told) };
+        let step = |i: usize| Step {
+            input: Input::default(),
+            went: None,
+            used: None,
+            blow: i.is_multiple_of(every).then_some(told),
+        };
         let steps: Vec<_> = (0..600).map(step).collect();
         let mut sim = made::sim(1, 1);
         let mut count = |steps: &[Step]| {
