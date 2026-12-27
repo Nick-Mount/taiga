@@ -943,6 +943,33 @@ mod tests {
     }
 
     #[test]
+    fn what_the_dead_had_is_there_for_others_at_once() {
+        let mut sim = two(6.0);
+        let at = friend(&mut sim, |sim| {
+            sim.inventory.add(Item::Stick, 3);
+            sim.damage_player(Damage::Pure, 1000.0, vitals::FELL);
+            sim.live(false);
+            assert!(sim.death.is_some() && sim.inventory.count(Item::Stick) == 0);
+            sim.player.pos
+        });
+        let sticks = |sim: &Sim| -> u32 {
+            sim.drops.iter().filter(|d| d.item == Item::Stick && d.pos.distance(at) < 2.0).map(|d| d.batch.count).sum()
+        };
+        assert_eq!(sticks(&sim), 3);
+        sim.player.pos = at;
+        ticks(&mut sim, 60);
+        assert_eq!((sim.inventory.count(Item::Stick), sticks(&sim)), (3, 0));
+        // In older saves, the dead still have their things.
+        friend(&mut sim, |sim| {
+            assert!(sim.death.is_some());
+            sim.inventory.add(Item::Stick, 2);
+            sim.respawn();
+            assert_eq!(sim.inventory.count(Item::Stick), 0);
+        });
+        assert_eq!(sticks(&sim), 2);
+    }
+
+    #[test]
     fn time_only_goes_by_faster_once_everyone_sleeps() {
         let mut sim = two(6.0);
         while !sim.is_night() {
