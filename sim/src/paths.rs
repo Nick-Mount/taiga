@@ -905,6 +905,16 @@ impl World {
     }
 }
 
+#[cfg(test)]
+impl Animal {
+    /// How many spots it gets to on foot from where it is, up to so many, without digging. For reports.
+    pub(crate) fn room(&self, world: &World, most: usize) -> Option<usize> {
+        let gait = Gait { stems: None, ..self.gait() };
+        let to = self.pos.floor().as_ivec3() + IVec3::X * 40;
+        Some(Reach::toward(world, &gait, (self.pos, self.size().0), (to, false), most)?.seen.len())
+    }
+}
+
 /// How far it is from the middle of something this wide to its right side, as it goes this way.
 fn aside(way: Vec3, width: f32) -> Vec3 {
     Vec3::new(-way.z, 0.0, way.x) * (width / 2.0 - GAP)
