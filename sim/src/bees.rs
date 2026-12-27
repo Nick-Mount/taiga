@@ -379,8 +379,11 @@ impl Sim {
     /// like a slab.
     fn bees_get_to(&self, hive: Point, at: Point) -> bool {
         let ends = [hive, at].map(|end| end.floor().as_ivec3());
-        let stops = |p: IVec3| !ends.iter().any(|end| same(*end, p)) && self.world.at(p).is_none_or(Block::is_solid);
-        !march(hive, (at - hive).normalize_or_zero(), hive.distance(at)).any(|step| stops(step.pos))
+        let is_solid = |p: IVec3| self.world.at(p).is_none_or(Block::is_solid);
+        let is_end = |p: IVec3| ends.iter().any(|end| same(*end, p));
+        let stops = |p: IVec3| !is_end(p) && is_solid(p);
+        let mut cells = march(hive, (at - hive).normalize_or_zero(), hive.distance(at));
+        !cells.any(|step| stops(step.pos)) && self.world.ice_between(hive, at).is_none()
     }
 
     /// Find the nests in some of the chunks that weren't searched yet. Returns whether there were any.
@@ -534,12 +537,14 @@ impl Sim {
             return 0;
         }
         let hive = self.hives.iter_mut().find(|h| same(h.place, p) && !h.gone);
-        let looks = hive.map_or(looks - 1, |hive| {
-            hive.honey = (hive.honey - 1.0).max(0.0);
-            hive.looks()
+        let (taken, looks) = hive.map_or((1, looks - 1), |hive| {
+            // It may look fuller than it is.
+            let taken = hive.combs().min(1);
+            hive.honey -= taken as f32;
+            (taken, hive.looks())
         });
         self.world.show_hive(p, block.with_combs(looks));
-        1
+        taken
     }
 
     /// A nest is destroyed. Returns how many combs were in it, if that's known.

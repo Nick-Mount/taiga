@@ -3,9 +3,10 @@
 //! are, and ice dragons.
 
 use crate::animals::{Animal, Kind, Random};
-use crate::bank::banked_per_eaten;
+use crate::bank::BANKED;
 use crate::climate::{Season, WINTER, YEAR, day_of_year, season};
 use crate::dragons::is_lair;
+use crate::eating::Mouthful;
 use crate::hash::HashSet;
 use crate::lodges::Lodges;
 use crate::nests::{Egg, Nest};
@@ -99,10 +100,10 @@ pub(crate) fn bear_is_desperate(food: f32, hibernating: bool, time: f64) -> bool
     season(time) == Season::Winter && !hibernating && food < HUNGRY
 }
 
-/// Share what predators of some kind caught, which is worth this many kcal. The first get theirs first, and what they
+/// Share what predators of some kind ate of what they caught. The first get theirs first, and what they
 /// can't eat is lost: see `Kind::holds`.
-pub(crate) fn feast<'a>(hunter: Kind, kcal: f32, eaters: impl Iterator<Item = &'a mut f32>) {
-    let mut left = hunter.filled_by_catch(kcal);
+pub(crate) fn feast<'a>(hunter: Kind, eaten: Mouthful, eaters: impl Iterator<Item = &'a mut f32>) {
+    let mut left = hunter.filled_by_catch(eaten.kcal());
     for food in eaters {
         let eats = left.min(hunter.holds() - *food).max(0.0);
         *food += eats;
@@ -139,7 +140,7 @@ pub(crate) fn unhatched(kind: Kind, grows: f32) -> f32 {
 }
 
 /// How easily an animal finds a food of which this much is left, of all there can be: 0 to 1.
-fn finds(left: f32) -> f32 {
+pub(crate) fn finds(left: f32) -> f32 {
     left / (left + SCARCE)
 }
 
@@ -178,8 +179,8 @@ pub(crate) struct Around<'a> {
     /// The players that those that are hungry roam to.
     pub hunted: &'a Crowd,
     pub is_loaded: &'a dyn Fn(Flat) -> bool,
-    /// How much is left somewhere of what a kind eats that isn't really there, 0 to 1.
-    pub left: &'a dyn Fn(Flat, Kind) -> f32,
+    /// Has one that wants so many kcal eat what it finds somewhere of what its kind eats that isn't really there.
+    pub eat: &'a dyn Fn(Flat, Kind, f32) -> Mouthful,
     /// How many more of a kind there'd be in a day somewhere for each there is, if that's known.
     pub grows: &'a dyn Fn(Flat, Kind) -> Option<f32>,
     pub nest_place: &'a NestPlace<'a>,
@@ -205,8 +206,6 @@ pub struct Ecology {
     pub(crate) old_nests: Vec<IVec3>,
     /// The next to look for a bed for comes first.
     pub(crate) expected: VecDeque<Expected>,
-    /// Which kinds ate how many kcal where that aren't really there, since this was last taken.
-    pub(crate) ate: Vec<(Kind, Flat, f32)>,
     pub tally: Tally,
     /// The last `Life::id` that was given out.
     pub(crate) last_id: u32,
@@ -236,7 +235,6 @@ impl Ecology {
             nests: Vec::new(),
             old_nests: Vec::new(),
             expected: VecDeque::new(),
-            ate: Vec::new(),
             tally: Tally::default(),
             last_id: 0,
             random,
@@ -311,7 +309,7 @@ impl Ecology {
         let around = Around {
             hunted: &nobody,
             is_loaded: &|_| false,
-            left: &|_, _| 0.0,
+            eat: &|_, _, _| Mouthful::NOTHING,
             grows: &|_, _| None,
             nest_place: &|_, _, _, _| None,
             alone: false,
@@ -348,28 +346,24 @@ impl Ecology {
             _ => 1.0,
         } * burns;
         let needs = kind.must_eat() * DAYS;
-        // How much it eats, of what it needs.
-        let mut gains = 0.0;
+        let mut eaten = Mouthful::NOTHING;
         if animal.holes_up {
             // What isn't on a pile. It goes and eats the rest by itself.
-            let wanted = kind.counted(uses * needs);
-            let eaten = animal.banked.min(wanted);
-            animal.banked -= eaten;
-            gains = if wanted > 0.0 { uses * eaten / wanted } else { 0.0 };
+            eaten = animal.eat_banked(uses * needs);
         } else if !animal.hibernating && !animal.life.tame {
             // Up to what it uses up meanwhile, and what it lacks.
             let room = (appetite(kind, time) - animal.food) / DAYS * species.endures;
             let wanted = (room + uses).clamp(0.0, FEAST);
             if around.alone || species.eats.iter().any(|f| f.is_fake()) {
-                gains = wanted * finds((around.left)(at, kind));
                 // A share of all that it cuts isn't eaten.
                 let banks = kind.has_lodge() && self.lodges.has_room_for_more(at, animal.banked);
-                let banked = if banks { gains * needs * banked_per_eaten() } else { 0.0 };
-                animal.banked += kind.counted(banked);
-                self.ate.push((kind, at, gains * needs + banked));
+                let cuts = if banks { wanted / (1.0 - BANKED) } else { wanted };
+                let cut = (around.eat)(at, kind, cuts * needs);
+                eaten = if banks { animal.bank_share(cut) } else { cut };
             }
         }
-        animal.food = (animal.food + (gains - uses) * DAYS / species.endures).clamp(0.0, kind.holds());
+        animal.food =
+            (animal.food + kind.filled_by(eaten.kcal()) - uses * DAYS / species.endures).clamp(0.0, kind.holds());
         animal.grazed = (animal.grazed - needs * burns).max(0.0);
         heal(animal);
     }
@@ -624,7 +618,7 @@ mod tests {
         Around {
             hunted: nobody,
             is_loaded: &|_| true,
-            left: &|_, _| 1.0,
+            eat: &|_, _, wanted| Mouthful::of(wanted * finds(1.0)),
             grows: &|_, _| None,
             nest_place: &has_place,
             alone: false,
@@ -638,7 +632,7 @@ mod tests {
     /// Let steps pass on loaded land, where this much is left of all food. Returns who was born.
     fn pass(e: &mut Ecology, all: &mut [Animal], time: f64, left: f32) -> Vec<Newborn> {
         let nobody = Crowd::default();
-        e.step(all, &Around { left: &|_, _| left, ..around(&nobody) }, time)
+        e.step(all, &Around { eat: &|_, _, wanted| Mouthful::of(wanted * finds(left)), ..around(&nobody) }, time)
     }
 
     #[test]

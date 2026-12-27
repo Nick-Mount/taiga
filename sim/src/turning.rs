@@ -227,7 +227,7 @@ impl World {
     /// Whether nothing solid is in the way of a block that turns, if it's put there.
     pub(crate) fn lets_turn(&self, p: IVec3, block: Block) -> bool {
         let Some(turner) = block.turner() else { return true };
-        !turner.sweeps(block.axis()).any(|d| self.at(p + d).is_some_and(Block::is_solid))
+        !turner.sweeps(block.axis()).any(|d| self.is_firm(p + d))
     }
 
     /// Put shafts together from what's there. They go on like those that they were part of, on average.
@@ -278,7 +278,7 @@ impl World {
         for (p, turner) in shaft.cells().filter_map(|p| Some((p, self.turner_along(p, axis, engines)?))) {
             power.rubs += turner.rubs();
             power.inertia += turner.inertia();
-            power.is_stuck |= turner.sweeps(axis).any(|d| self.at(p + d).is_some_and(Block::is_solid));
+            power.is_stuck |= turner.sweeps(axis).any(|d| self.is_firm(p + d));
             match turner {
                 Turner::Axle => {}
                 Turner::WaterWheel => {

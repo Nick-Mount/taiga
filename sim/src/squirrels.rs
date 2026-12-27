@@ -15,7 +15,7 @@ use crate::heading;
 use crate::paths::{self, Aim, Through, beside};
 use crate::places::{PlaceSet, same};
 use crate::senses::Creature;
-use crate::{Block, FLAT_SIDES, Item, Point, Sim, Sound, TICK, World};
+use crate::{Block, FLAT_SIDES, Point, Sim, Sound, TICK, World};
 use glam::{IVec3, Vec3};
 use serde::{Deserialize, Serialize};
 
@@ -452,8 +452,8 @@ impl Sim {
     /// to put it.
     fn take_cone(&mut self, squirrel: &mut Animal, climb: &Climb) {
         let (eats, brings) = (is_hungry(squirrel.food), hoards(self.season(), squirrel.food));
-        if eats && squirrel.carries.take().is_some() {
-            return self.eat_cone(squirrel);
+        if eats && squirrel.carries.is_some() {
+            return self.eat_carried_cone(squirrel);
         }
         if squirrel.carries.is_some() || !(eats || brings) {
             return;
@@ -475,10 +475,10 @@ impl Sim {
 
     /// Eat a cone out of what's here, which it leaves some of, like any small animal: see `Kind::uses_up`.
     fn eat_cone_at(&mut self, squirrel: &mut Animal, p: IVec3) {
-        if self.animals.random.next() < squirrel.kind.uses_up() {
-            self.world.take_cones(p, 1);
-        }
-        self.eat_cone(squirrel);
+        let used_up = self.animals.random.next() < squirrel.kind.uses_up();
+        let eaten = self.world.eat_cone(p, used_up);
+        self.make_noise(Sound::Eat, squirrel.middle());
+        squirrel.eats(eaten);
     }
 
     /// The hoards near a place on the ground that a cone can go in, or else where one can be started.
@@ -515,16 +515,16 @@ impl Sim {
             Some(Hoard::OnTheWay(wanted)) => Some(wanted),
             // It has it now.
             None => {
-                squirrel.carries = None;
-                self.eat_cone(squirrel);
+                self.eat_carried_cone(squirrel);
                 None
             }
         }
     }
 
-    fn eat_cone(&mut self, squirrel: &mut Animal) {
+    fn eat_carried_cone(&mut self, squirrel: &mut Animal) {
         self.make_noise(Sound::Eat, squirrel.middle());
-        squirrel.food = (squirrel.food + squirrel.kind.filled_by(Item::Cone.feeds())).min(1.0);
+        let eaten = squirrel.eat_carried();
+        squirrel.eats(eaten);
     }
 
     /// Go to a hoard and eat a cone out of it, if it's hungry, and gets to one: how it moves.

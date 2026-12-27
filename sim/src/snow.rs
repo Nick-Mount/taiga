@@ -377,7 +377,7 @@ impl World {
     /// Set how many layers high the snow is around something.
     pub(crate) fn bury(&mut self, p: IVec3, layers: u8) {
         let layers = match layers {
-            _ if self.at(p).is_some_and(|block| self.melts_snow(p, block)) => 0,
+            _ if self.at(p).is_some_and(|block| self.keeps_snow_out(p, block)) => 0,
             // The first is on the step, and so is the last.
             1..LOWER_STEP if self.has_step(p) => LOWER_STEP + 1,
             LOWER_STEP if self.has_step(p) => 0,
@@ -395,16 +395,22 @@ impl World {
         self.unsettle(p);
     }
 
-    /// Whether what stands in a cell is in water, so that snow that gets there melts.
-    fn melts_snow(&self, p: IVec3, block: Block) -> bool {
+    /// Whether what stands in a cell is in water or ice, so that no snow can lie around it.
+    fn keeps_snow_out(&self, p: IVec3, block: Block) -> bool {
         block.stands_in_snow() && self.is_soaked_with(p, block)
+    }
+
+    /// Whether snow that gets there melts, as it's water. On ice, it lies on top.
+    fn melts_snow(&self, p: IVec3, block: Block) -> bool {
+        self.keeps_snow_out(p, block) && !self.is_iced_with(p, block)
     }
 
     /// Whether snow can lie on top of a cell.
     fn carries_snow(&self, p: IVec3) -> bool {
         match (self.snow_at(p), self.at(p)) {
             (Some((layers, _)), _) => layers == 8,
-            (None, Some(block)) => block.is_ice() || (block.is_solid() && !block.stands_in_snow() && !block.is_twigs()),
+            (None, Some(block)) if self.is_iced_with(p, block) => true,
+            (None, Some(block)) => block.is_ice() || block.bears_snow(),
             (None, None) => true,
         }
     }
@@ -501,8 +507,9 @@ impl World {
         self.floats_at(p, 0).is_some_and(|height| height >= 1.0)
     }
 
-    fn has_step(&self, p: IVec3) -> bool {
-        self.at(p).is_some_and(Block::has_step)
+    /// Whether snow lies on a step in a cell, and not on top of the ice around that.
+    pub(crate) fn has_step(&self, p: IVec3) -> bool {
+        self.at(p).is_some_and(|block| block.has_step() && !self.is_iced_with(p, block))
     }
 
     /// The same as `snow_at`, without counting the step of what has one.
@@ -576,7 +583,7 @@ impl World {
             // Most of it is air.
             block != Block::Air
                 && (!falls_past(block, column.get(y + 1).copied())
-                    || (block.stands_in_snow() && (self.buried(p) > 0 || self.melts_snow(p, block))))
+                    || (block.stands_in_snow() && (self.buried(p) > 0 || self.keeps_snow_out(p, block))))
         };
         let mut down = column.iter().enumerate().rev();
         down.find(|&at| stops(at)).map_or(0, |(y, _)| y as i32)
@@ -915,7 +922,7 @@ impl World {
                 let on_top = layers(0.35, ON_SALT);
                 self.pile(top, on_top);
                 lie.tops[column] = self.highest(x, z);
-            } else if block.is_solid() {
+            } else if block.is_solid() || self.is_iced_with(under, block) {
                 let open = lie.openings.windswept.contains(&under);
                 let known = lie.drifts[column].filter(|&(at, _)| at == under).map(|(_, drift)| drift);
                 let (factor, most) =
@@ -1008,7 +1015,7 @@ impl World {
             from: IVec3,
             shut: bool,
         }
-        let starts = grounds.iter().filter(|&&ground| self.at(ground).is_some_and(Block::is_solid));
+        let starts = grounds.iter().filter(|&&ground| self.is_firm(ground));
         let mut edge: Vec<_> = starts.map(|&floor| Step { floor, from: floor, shut: false }).collect();
         // In order, so that it's the same every time.
         edge.sort_unstable_by_key(|s| (s.floor.x, s.floor.z));
@@ -1053,7 +1060,7 @@ impl World {
 
     /// The floor that wind gets to from over the one beside it, at most a block higher or lower, and whether
     /// there's a closed door on it.
-    fn floor_beside(&self, floor: IVec3, side: IVec3) -> Option<(IVec3, bool)> {
+    pub(crate) fn floor_beside(&self, floor: IVec3, side: IVec3) -> Option<(IVec3, bool)> {
         let mut p = floor + side + IVec3::Y * 2;
         let mut door = false;
         // Snow that's up to here closes it, but not what lies below.
@@ -1062,6 +1069,9 @@ impl World {
         }
         while p.y >= floor.y - 1 {
             let block = self.at(p)?;
+            if self.is_iced_with(p, block) {
+                break;
+            }
             door |= block.is_door() && !block.is_open_door();
             let built = block == Block::PackedSnow;
             if !(lets_snow_by(block) || block.is_door() || (self.covering(p).is_some() && !built)) {
@@ -1069,7 +1079,10 @@ impl World {
             }
             p.y -= 1;
         }
-        let found = (floor.y - 1..=floor.y + 1).contains(&p.y) && self.at(p)?.is_solid();
+        let found = (floor.y - 1..=floor.y + 1).contains(&p.y) && {
+            let block = self.at(p)?;
+            block.is_solid() || self.is_iced_with(p, block)
+        };
         found.then_some((p, door))
     }
 
@@ -1193,10 +1206,10 @@ impl World {
                         }
                     }
                 }
-                None if block.has_step() => self.bury(top, 1),
+                None if block.has_step() && !self.is_iced_with(top, block) => self.bury(top, 1),
                 snow => {
                     top.y += 1;
-                    let carries = block.is_solid() || snow.is_some();
+                    let carries = block.is_solid() || snow.is_some() || self.is_iced_with(top - IVec3::Y, block);
                     let Some(was) = self.at(top).filter(|&b| carries && lets_snow_by(b) && !b.is_leaves()) else {
                         return;
                     };
@@ -1217,7 +1230,7 @@ impl World {
 
     /// Whether snow that gets to a cell from above falls on.
     pub(crate) fn lets_fall_past(&self, p: IVec3) -> bool {
-        self.at(p).is_some_and(|block| falls_past(block, self.at(p + IVec3::Y)) && !self.melts_snow(p, block))
+        self.at(p).is_some_and(|block| falls_past(block, self.at(p + IVec3::Y)) && !self.keeps_snow_out(p, block))
     }
 
     /// What's below a cell, past what snow falls past.

@@ -46,10 +46,11 @@ pub const ROCK_SIDE: u8 = 215;
 /// Added to water's `color[3]` where it steps down.
 pub const WATER_SIDE: u8 = 4;
 const THREADS: usize = 4;
-/// Few enough that the nearest tiles still come first when the player moves.
+/// Few enough that the nearest tiles still come first when the player moves, and that uploading all of them in a frame, after
+/// a long one, isn't felt.
 const MAX_PENDING: usize = 16;
-/// Uploading a lot at once would be felt.
-const UPLOADS_PER_FRAME: usize = 4;
+/// How many tiles are uploaded each second at most: as many as there can be at 30 frames per second, with `MAX_PENDING`.
+const UPLOADS: f32 = 480.0;
 /// A tile is drawn anew at most this often: while land is generated, more of it is known in every frame.
 const REDRAW: Duration = Duration::from_millis(700);
 
@@ -176,6 +177,8 @@ pub struct Far<T> {
     distance: f32,
     /// `SPLIT` or `LOW_SPLIT`.
     split: f32,
+    /// The part of an upload that there was time for, but that's still to come.
+    left_over: f32,
     /// What there should be, nearest first.
     wanted: Vec<TilePos>,
     /// What there is to draw for now: covers everything once, as finely as it can.
@@ -197,13 +200,21 @@ impl<T> Far<T> {
             center: None,
             distance: MAX_DISTANCE,
             split: SPLIT,
+            left_over: 0.0,
             wanted: Vec::new(),
             shown: Vec::new(),
         }
     }
 
-    /// Catch up with where the player is, and how far they see. Doesn't block.
-    pub fn update(&mut self, center: ChunkPos, distance: f32, low: bool, mut upload: impl FnMut(&Mesh) -> T) {
+    /// Catch up with where the player is, and how far they see, so many seconds after the last time. Doesn't block.
+    pub fn update(
+        &mut self,
+        center: ChunkPos,
+        distance: f32,
+        low: bool,
+        passed: f32,
+        mut upload: impl FnMut(&Mesh) -> T,
+    ) {
         let from = Vec2::new(center.x as f32 + 0.5, center.z as f32 + 0.5) * taiga_sim::chunk::SIZE as f32;
         let split = if low { LOW_SPLIT } else { SPLIT };
         let mut changed = self.center != Some(center) || self.distance != distance || self.split != split;
@@ -217,7 +228,9 @@ impl<T> Far<T> {
             }
             self.wanted.sort_by(|a, b| a.distance(from).total_cmp(&b.distance(from)));
         }
-        for _ in 0..UPLOADS_PER_FRAME {
+        let (uploads, left_over) = uploads(passed, self.left_over);
+        self.left_over = left_over;
+        for _ in 0..uploads {
             let Some((pos, mesh)) = self.meshes.made() else { break };
             self.pending.remove(&pos);
             self.tiles.insert(pos, upload(&mesh));
@@ -290,6 +303,13 @@ impl<T> Far<T> {
         let current = self.stale.is_empty() && self.pending.is_empty();
         self.center.is_some() && current && self.wanted.iter().all(|pos| self.tiles.contains_key(pos))
     }
+}
+
+/// How many tiles may be uploaded in a frame, so many seconds after the last, and what part of one is left over for the
+/// next.
+fn uploads(passed: f32, left_over: f32) -> (usize, f32) {
+    let due = left_over + UPLOADS * passed;
+    (due as usize, due.fract())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -697,6 +717,21 @@ mod tests {
                 assert_eq!(unique.len(), shown.len());
             }
         }
+    }
+
+    #[test]
+    fn as_much_is_uploaded_at_any_frame_rate() {
+        for rate in [30, 60, 144, 500] {
+            let mut left_over = 0.0;
+            let mut sum = 0;
+            for _ in 0..rate {
+                let (count, left) = uploads(1.0 / rate as f32, left_over);
+                left_over = left;
+                sum += count;
+            }
+            assert!((sum as f32 - UPLOADS).abs() <= 1.0, "{sum} at {rate}");
+        }
+        const { assert!(UPLOADS <= 30.0 * MAX_PENDING as f32, "slow frames can keep up") };
     }
 
     #[test]

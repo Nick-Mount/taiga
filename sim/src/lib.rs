@@ -22,6 +22,7 @@ mod boulders;
 mod bow;
 pub mod burrows;
 mod by_chunk;
+mod by_seed;
 mod carcasses;
 mod cave_life;
 pub mod caves;
@@ -52,6 +53,7 @@ mod doze;
 pub mod dragons;
 pub mod driving;
 mod drops;
+mod eating;
 pub mod ecology;
 pub mod engines;
 mod feeding;
@@ -641,11 +643,17 @@ impl Sim {
         self.tick_torches();
         lap.end(&metrics::THINGS);
         if self.ticks.is_multiple_of(HEAT_TICKS) {
-            self.tick_heat(HEAT_TICKS as f32 * TICK);
+            let dt = HEAT_TICKS as f32 * TICK;
+            self.pass_heat(dt);
+            lap.end(&metrics::HEAT);
+            self.tick_crops(dt);
+            lap.end(&metrics::CROPS);
+            self.spoil_food(dt);
+            lap.end(&metrics::SPOILING);
         } else {
             self.go_on_with_heat();
+            lap.end(&metrics::HEAT);
         }
-        lap.end(&metrics::HEAT);
         // After all that changes blocks.
         self.drop_broken();
         self.lose_beds();
@@ -664,12 +672,6 @@ impl Sim {
         });
         self.each(Self::notice_move);
         self.bring_back();
-    }
-
-    fn tick_heat(&mut self, dt: f32) {
-        self.pass_heat(dt);
-        self.tick_crops(dt);
-        self.spoil_food(dt);
     }
 
     /// What the world does to the player. `wears` is whether clothes wear now, if they're of use.
@@ -711,6 +713,7 @@ impl Sim {
             self.let_go();
             self.give_up_seat();
             self.player.aboard = false;
+            self.drop_inventory();
         }
     }
 
@@ -858,10 +861,10 @@ impl Sim {
         self.fires.get(&fire).map_or(0.0, |fuel| (fuel / FADES).clamp(0.0, 1.0))
     }
 
-    /// After dying: drop everything there, and start again in the same world, at the same time, by the bed if
-    /// there is one.
+    /// After dying: start again in the same world, at the same time, by the bed if there is one.
     pub fn respawn(&mut self) {
         self.take_in_line();
+        // In older saves, the dead still have their things.
         self.drop_inventory();
         if let Some(pos) = self.by_bed() {
             self.player = Player::at(pos);

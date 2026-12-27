@@ -131,9 +131,7 @@ impl Sim {
         let head = foot + way;
         let fits = [foot, head].into_iter().all(|p| {
             let someone = self.someone_overlaps(p) || self.animals.overlap(p);
-            self.world.at(p).is_some_and(Block::has_room)
-                && self.world.at(p - IVec3::Y).is_some_and(Block::is_solid)
-                && !someone
+            self.world.at(p).is_some_and(Block::has_room) && self.world.is_firm(p - IVec3::Y) && !someone
         });
         if fits { vec![(foot, Block::of_bed(false, way)), (head, Block::of_bed(true, way))] } else { Vec::new() }
     }

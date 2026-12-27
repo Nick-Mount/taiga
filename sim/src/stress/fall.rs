@@ -38,6 +38,11 @@ impl Block {
 }
 
 impl World {
+    /// Whether what falls stops at what's in a cell, which may be ice around a block that wouldn't stop it.
+    pub(crate) fn stops_falling(&self, p: IVec3) -> bool {
+        self.at(p).is_some_and(|block| block.stops_falling() || self.is_iced_with(p, block))
+    }
+
     /// The nearest chunk to check.
     fn next_to_check(&mut self, centers: &[ChunkPos]) -> Option<ChunkPos> {
         let next = self.disturbed.iter().min_by_key(|p| (chunks_from(centers, **p), p.x, p.z)).copied()?;
@@ -168,7 +173,10 @@ impl Sim {
         snow.y = self.world.door_at(p).map_or(p.y, |other| p.y.max(other.y));
         let mut gives = self.gather(p, block);
         gives.extend(cones);
-        self.world.drop_snow(snow);
+        // The ice that was around it stays, with the snow on that.
+        if !self.world.at(snow).is_some_and(Block::is_ice) {
+            self.world.drop_snow(snow);
+        }
         let pos = p.as_vec3();
         self.falling_blocks.push(FallingBlock { block, pos: pos.into(), previous_pos: pos.into(), speed: 0.0, gives });
     }
@@ -202,7 +210,7 @@ impl Sim {
         }
         let holds = |f: &mut FallingBlock| {
             let cell = f.pos.floor().as_ivec3();
-            cell.y < 0 || world.at(cell).is_none_or(Block::stops_falling)
+            cell.y < 0 || world.at(cell).is_none() || world.stops_falling(cell)
         };
         let landed: Vec<_> = self.falling_blocks.extract_if(.., holds).collect();
         for (who, hurts, at) in hit {
@@ -216,7 +224,7 @@ impl Sim {
     /// Whatever it is, it breaks.
     fn land_block(&mut self, falling: FallingBlock) {
         let mut p = falling.pos.floor().as_ivec3();
-        while p.y < HEIGHT - 1 && (p.y < 0 || self.world.at(p).is_some_and(Block::stops_falling)) {
+        while p.y < HEIGHT - 1 && (p.y < 0 || self.world.stops_falling(p)) {
             p.y += 1;
         }
         self.crash(falling.block, p);
@@ -229,6 +237,21 @@ impl Sim {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snow_stays_on_the_ice_around_what_falls() {
+        let mut sim = crate::made::sim(1, 1);
+        sim.world.prepare(0, 0);
+        let p = IVec3::Y * (crate::made::GROUND + 20);
+        sim.world.set(p - IVec3::Y, Block::Water);
+        sim.world.set(p, Block::Water);
+        sim.world.set(p, Block::Slab);
+        sim.world.freeze(p, Block::Ice);
+        sim.world.pile(p, 3);
+        assert_eq!(sim.world.snow_on(p), 3);
+        sim.let_fall(p);
+        assert_eq!((sim.world.at(p), sim.world.snow_on(p)), (Some(Block::Ice), 3));
+    }
 
     #[test]
     fn leaves_with_cones_come_down_whole() {

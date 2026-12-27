@@ -2,7 +2,8 @@
 //! `metrics` of `sim`.
 //!
 //! All of it is meant to be in a `static`. To count something is to add to a number, so it can be done anywhere, by any
-//! thread. Nothing has labels, so there are never more numbers than there are in the code.
+//! thread. Labels are only for what the code has a list of, as with `Page::add_each`, and for `Page::info`, so there are never
+//! more numbers than the code knows of.
 
 use std::fmt::Write as _;
 use std::io::{self, Read, Write as _};
@@ -182,6 +183,30 @@ impl Page {
         metric.write(name, &mut self.0);
     }
 
+    /// How much there is now of several kinds of something, each with its name in this label. Together they're all there is of it.
+    pub fn add_each<'a>(
+        &mut self,
+        name: &str,
+        about: &str,
+        label: &str,
+        kinds: impl IntoIterator<Item = (&'a str, &'a Gauge)>,
+    ) {
+        line(&mut self.0, &format!("# HELP {name}"), about);
+        line(&mut self.0, &format!("# TYPE {name}"), Gauge::KIND);
+        for (kind, gauge) in kinds {
+            gauge.write(&format!("{name}{{{label}={kind:?}}}"), &mut self.0);
+        }
+    }
+
+    /// What doesn't change while the program runs, and isn't a number: by custom, that's in the labels of a 1.
+    pub fn info(&mut self, name: &str, about: &str, labels: &[(&str, &str)]) {
+        // Quotes and backslashes are escaped as in Rust.
+        let labels: Vec<_> = labels.iter().map(|(label, value)| format!("{label}={value:?}")).collect();
+        line(&mut self.0, &format!("# HELP {name}"), about);
+        line(&mut self.0, &format!("# TYPE {name}"), Gauge::KIND);
+        line(&mut self.0, &format!("{name}{{{}}}", labels.join(",")), 1);
+    }
+
     pub fn text(self) -> String {
         self.0
     }
@@ -265,6 +290,26 @@ mod tests {
         let told = "# HELP bears_total How many bears came.\n# TYPE bears_total counter\nbears_total 3\n\
             # HELP naps_seconds_total How long they slept.\n# TYPE naps_seconds_total counter\nnaps_seconds_total 0.75\n\
             # HELP bears How many are here.\n# TYPE bears gauge\nbears 5\n";
+        assert_eq!(page.text(), told);
+    }
+
+    #[test]
+    fn several_kinds_are_told_as_one_thing() {
+        let (brown, black) = (Gauge::new(), Gauge::new());
+        brown.set(5);
+        let mut page = Page::default();
+        page.add_each("bears", "How many are here.", "kind", [("brown", &brown), ("black", &black)]);
+        let told =
+            "# HELP bears How many are here.\n# TYPE bears gauge\nbears{kind=\"brown\"} 5\nbears{kind=\"black\"} 0\n";
+        assert_eq!(page.text(), told);
+    }
+
+    #[test]
+    fn info_is_in_the_labels_of_a_1() {
+        let mut page = Page::default();
+        page.info("den_info", "Whose den it is.", &[("bear", "Old \"Tom\""), ("den", "7")]);
+        let told =
+            "# HELP den_info Whose den it is.\n# TYPE den_info gauge\nden_info{bear=\"Old \\\"Tom\\\"\",den=\"7\"} 1\n";
         assert_eq!(page.text(), told);
     }
 

@@ -240,9 +240,10 @@ impl Screen {
         }
     }
 
-    fn draw(&mut self, client: &mut Client, mode: &mut hud::Screen, audio: &mut Audio, chat: &Chat) {
+    /// Draw a frame, so many seconds after the last.
+    fn draw(&mut self, client: &mut Client, mode: &mut hud::Screen, audio: &mut Audio, chat: &Chat, passed: f32) {
         use wgpu::CurrentSurfaceTexture as Frame;
-        for answer in self.renderer.follow(client) {
+        for answer in self.renderer.follow(client, passed) {
             if let (Answer::Bed(bed), hud::Screen::Map(map)) = (&answer, &mut *mode) {
                 map.bed = *bed;
             }
@@ -1333,7 +1334,7 @@ impl App {
             } else if self.is_playing {
                 screen.renderer.prepare_map(&self.client);
             }
-            screen.draw(&mut self.client, &mut self.mode, &mut self.audio, &self.chat);
+            screen.draw(&mut self.client, &mut self.mode, &mut self.audio, &self.chat, passed);
             screen.window.request_redraw();
         }
     }

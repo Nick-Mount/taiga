@@ -190,7 +190,8 @@ impl<'a> Layers<'a> {
                 // Plants deep in snow have more of it on top.
                 let is_buried = || block.is_plant() && world.snow_at(at(i)).is_some_and(|s| s.0 == 8);
                 creaks[i] = steps[i] == FAR;
-                bears[i] = is_unknown[i] || block.reach().map_or_else(is_buried, holds);
+                bears[i] =
+                    is_unknown[i] || block.reach().map_or_else(is_buried, holds) || world.is_iced_with(at(i), block);
             }
         }
     }

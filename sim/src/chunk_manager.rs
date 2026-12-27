@@ -42,9 +42,11 @@ use std::time::Instant;
 mod filed;
 // Private, and it has to stay that way.
 mod generator;
+mod loaded;
 
 pub(crate) use filed::Filed;
 pub(crate) use generator::Trees;
+use loaded::Loaded;
 
 const GENERATOR_THREADS: usize = 3;
 /// Few enough that the nearest chunks still come first when the player moves.
@@ -541,7 +543,7 @@ impl Drop for Generators {
 pub struct ChunkManager {
     land: Arc<Land>,
     load_radius: i32,
-    loaded: HashMap<ChunkPos, Arc<Chunk>>,
+    loaded: Loaded,
     /// The others in memory. Of those that are only seen from afar, `Land` has what they look like, and that's all.
     stored: HashMap<ChunkPos, Stored>,
     /// Those of them whose blocks may be let go of, if they still can be by then.
@@ -619,7 +621,7 @@ impl ChunkManager {
         let manager = Self {
             land,
             load_radius,
-            loaded: HashMap::default(),
+            loaded: Loaded::default(),
             stored: HashMap::default(),
             idle: Queue::default(),
             unpacked: Vec::new(),
@@ -669,12 +671,13 @@ impl ChunkManager {
         self.load_radius
     }
 
+    #[inline]
     pub fn get(&self, pos: &ChunkPos) -> Option<&Arc<Chunk>> {
         self.loaded.get(pos)
     }
 
     pub fn is_loaded(&self, pos: &ChunkPos) -> bool {
-        self.loaded.contains_key(pos)
+        self.loaded.has(pos)
     }
 
     /// Where those are that are loaded.
@@ -693,7 +696,7 @@ impl ChunkManager {
 
     /// Whether it's in memory, loaded or not. There may still be one: see `World::exists`.
     pub fn has(&self, pos: &ChunkPos) -> bool {
-        self.loaded.contains_key(pos) || self.stored.contains_key(pos)
+        self.loaded.has(pos) || self.stored.contains_key(pos)
     }
 
     /// Where those in memory are.
