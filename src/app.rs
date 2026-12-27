@@ -125,6 +125,8 @@ struct Screen {
     renderer: Renderer,
     /// If it isn't the screen that says when a frame begins.
     pace: Option<Pace>,
+    /// Whether the player has gone to another window. It's not `Window::has_focus`: that's never so without a keyboard.
+    is_left: bool,
 }
 
 /// On the way to a world.
@@ -237,7 +239,7 @@ impl Screen {
         surface.configure(&device, &config);
         let mut renderer = Renderer::new(device, queue, land, config.format, config.width, config.height);
         renderer.graphics = Graphics::of(&instance, &adapter);
-        Self { window, surface, config, renderer, pace }
+        Self { window, surface, config, renderer, pace, is_left: false }
     }
 
     fn resize(&mut self, width: u32, height: u32) {
@@ -291,7 +293,7 @@ impl Screen {
     /// Before a picture goes to the screen. On Wayland, the next frame then only begins once that's shown.
     fn notify(&self) {
         // While another window is used, this one may be hidden, and then there's no need for any.
-        if self.pace.is_none() || !self.window.has_focus() {
+        if self.pace.is_none() || self.is_left {
             self.window.pre_present_notify();
         }
     }
@@ -1536,6 +1538,9 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if let (WindowEvent::Focused(is_here), Some(screen)) = (&event, &mut self.screen) {
+            screen.is_left = !is_here;
+        }
         match event {
             WindowEvent::CloseRequested => {
                 self.write_down();
