@@ -44,7 +44,7 @@ pub(crate) struct Arm {
 
 impl Arm {
     /// How long something took until it's drawn, `t` (0 to 1) of the way from the last tick to this one.
-    fn drawn(&self, time: f32, t: f32) -> f32 {
+    pub fn drawn(&self, time: f32, t: f32) -> f32 {
         time - TICK * (1.0 - t) + self.later
     }
 
@@ -297,6 +297,9 @@ impl Sim {
     /// left out.
     pub(crate) fn hear_deeds(&mut self, steps: &[Step]) {
         (self.blows, self.uses) = Default::default();
+        if steps.iter().any(|step| !step.input.dig) {
+            self.hands.let_go();
+        }
         let owes = &mut self.hands.owes;
         owes.wait(TICK);
         for Step { input, went, used, blow, ago } in steps {

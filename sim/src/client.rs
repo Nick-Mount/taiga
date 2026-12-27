@@ -240,7 +240,10 @@ impl Seen {
         self.sim.noises.truncate(heard);
         // Those are for this side to say.
         self.sim.hands = mine;
-        self.sim.hands.lifted_there = self.told_hands.lifted();
+        // The server may not have heard yet that they let go of the button since.
+        let let_go = |action: &Action| matches!(action, Action::Step { input, .. } if !input.dig);
+        self.sim.hands.lifted_there =
+            self.told_hands.lifted() && !self.unheard.iter().any(|(_, action)| let_go(action));
         self.sim.hands.dug_there = self.told_hands.digging();
         if self.told_hands.surprises != surprises {
             self.sim.hands.swing = Some(0.0);
@@ -2149,6 +2152,72 @@ mod tests {
             assert_eq!(party.all[who].client.world.at(at) == Some(Block::Chest), full);
             let breaks = party.all[who].heard.iter().any(|s| matches!(s, Sound::Break(_)));
             assert!(breaks != full, "that's heard if it does");
+        }
+    }
+
+    #[test]
+    fn who_loads_a_crate_on_a_sled_can_dig_on_once_they_let_go() {
+        let (mut party, who, at) = digger(Some(0.4));
+        party.server.sim.world.set(at, Block::Crate);
+        let mut stored = crate::food::Stored::new(Item::Rock);
+        stored.pile.add(crate::food::Batch { rot: 0.0, count: 3 });
+        party.server.sim.crates.insert(at, stored);
+        party.server.sim.sleds.push(crate::Sled::at(at.as_vec3() + Vec3::new(2.0, 1.0, 0.5), 0.0));
+        party.play(2.0);
+        party.all[who].input = Input { dig: true, ..Input::default() };
+        let from = party.now;
+        while !party.all[who].client.hands.lifted_there {
+            assert!(party.now < from + 5.0, "it's never loaded");
+            party.play(1.0 / 60.0);
+        }
+        assert!(party.server.sim.sleds[0].crates[0].is_some());
+        party.play(0.5);
+        assert!(
+            party.all[who].client.hands.digging().is_none(),
+            "what's behind it stays as long as they hold the button"
+        );
+        party.all[who].input = Input::default();
+        party.play(0.05);
+        party.all[who].input = Input { dig: true, ..Input::default() };
+        party.play(0.05);
+        for _ in 0..30 {
+            party.play(1.0 / 60.0);
+            let client = &party.all[who].client;
+            assert!(
+                client.hands.digging().is_some_and(|(_, progress)| progress > 0.0),
+                "it doesn't wait for the server"
+            );
+        }
+    }
+
+    #[test]
+    fn the_hand_moves_evenly_to_the_mouth_and_as_it_uses_something() {
+        for item in [Item::RoastTurnip, Item::FishingRod] {
+            let (mut party, who, _) = digger(Some(0.05));
+            let id = PlayerId(party.all[who].id.into());
+            party.server.sim.as_player(id, |sim| {
+                sim.inventory = Inventory::default();
+                sim.inventory.add(item, 1);
+                sim.vitals.food = 20.0;
+            });
+            // Up, where there's nothing to use.
+            party.all[who].client.act(Action::Look { right: 0.0, up: 2.3 });
+            party.play(1.0);
+            party.rate = 240.0;
+            party.all[who].input = Input { use_held: true, ..Input::default() };
+            let mut all = Vec::new();
+            for _ in 0..60 {
+                party.play(1.0 / 240.0);
+                let client = &party.all[who].client;
+                let t = client.between();
+                all.push(client.hands.at_mouth(t).max(client.hands.swing(t)));
+            }
+            let steps: Vec<_> = all.windows(2).map(|w| w[1] - w[0]).filter(|step| step.abs() > 1e-4).collect();
+            let even = steps.iter().sum::<f32>() / steps.len() as f32;
+            assert!(steps.len() > 15 && even > 0.0, "{item:?}: it moves: {all:?}");
+            // The first and the last are parts of one.
+            let is_even = |step: &f32| (0.5..1.5).contains(&(step / even));
+            assert!(steps[1..steps.len() - 1].iter().all(is_even), "{item:?}: {steps:?}");
         }
     }
 

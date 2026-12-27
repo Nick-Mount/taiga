@@ -125,7 +125,7 @@ impl Hands {
 
     /// How far along the swing of the arm is, 0 to 1, `t` (0 to 1) of the way from the last tick to this one.
     pub fn swing(&self, t: f32) -> f32 {
-        let uses = || self.swing.map_or(0.0, |time| (time - TICK * (1.0 - t)).max(0.0) / SWING);
+        let uses = || self.swing.map_or(0.0, |time| self.arm.drawn(time, t).max(0.0) / SWING);
         self.arm.swing(t).unwrap_or_else(uses)
     }
 
@@ -147,13 +147,13 @@ impl Hands {
     /// How far a hand is raised to the mouth, 0 to 1, `t` (0 to 1) of the way from the last tick to this one.
     pub fn at_mouth(&self, t: f32) -> f32 {
         let [from, to] = self.at_mouth;
-        from + (to - from) * t
+        from + (to - from) * (t + self.arm.later / TICK).clamp(0.0, 1.0)
     }
 
     /// How far what's being eaten is bitten into, 0 to 1 and back each time, `t` (0 to 1) of the way from the last tick to
     /// this one.
     pub fn chew(&self, t: f32) -> f32 {
-        let chews = self.eating.map_or(0.0, |(_, time)| (time - TICK * (1.0 - t) - CHEW_FROM) / CHEW_TIME);
+        let chews = self.eating.map_or(0.0, |(_, time)| (self.arm.drawn(time, t) - CHEW_FROM) / CHEW_TIME);
         if (0.0..CHEWS).contains(&chews) { (chews * PI).sin().abs() } else { 0.0 }
     }
 
@@ -219,6 +219,11 @@ impl Hands {
         self.picking &= held;
         self.feeding &= held;
         self.peeled &= held;
+    }
+
+    /// They let go of the button in between.
+    pub(crate) fn let_go(&mut self) {
+        self.lifted = false;
     }
 
     /// Whether nothing is dug until the button is let go, as something big was just taken up with it.
@@ -792,6 +797,7 @@ impl Sim {
         self.hands.until_dig_sound -= TICK;
         let moved = self.move_arm(input);
         self.hands.lifted &= input.dig;
+        self.hands.lifted_there &= input.dig;
         match self.finds {
             Finds::Here => moved.blow.iter().for_each(|blow| self.deal(blow, 0)),
             // What the player's client says goes, as that's what they saw.
