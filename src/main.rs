@@ -47,6 +47,7 @@ mod mesh;
 mod mixer;
 mod models;
 mod needs;
+mod pace;
 mod perspective;
 mod precipitation;
 mod render;
