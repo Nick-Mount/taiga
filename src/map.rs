@@ -4,6 +4,7 @@
 use crate::far;
 use crate::friends;
 use crate::hud::{self, Color, GRAY, LETTER, Layout, ORANGE, Painter, RED, SHADE, SLOT, WHITE, YELLOW};
+use crate::settings::{Setting, Settings};
 use crate::workers::Workers;
 use glam::{IVec2, IVec3, Vec2, Vec3};
 use std::collections::{HashMap, HashSet};
@@ -20,7 +21,7 @@ use taiga_sim::overview::Progress;
 use taiga_sim::torus::{AROUND, closest, wrap_cell};
 use taiga_sim::ways::{CHUNKS, Ways};
 use taiga_sim::{
-    Action, Block, Chunk, ChunkPos, Item, Land, MAX_NAME, Player, Sign, Sim, Someone, Waypoint, chunk, climate,
+    Action, Block, Chunk, ChunkPos, Item, Land, MAX_NAME, Player, Sign, Sim, Someone, Theirs, Waypoint, chunk, climate,
 };
 
 /// Of the picture of the land, in pixels.
@@ -186,10 +187,12 @@ pub struct Map {
     pub drawn: Option<Drawn>,
     /// Where the player's bed is.
     pub bed: Option<IVec3>,
+    /// Which waypoints are shown.
+    pub settings: Settings,
 }
 
 impl Map {
-    pub fn new(player: Vec3, cursor: Vec2) -> Self {
+    pub fn new(player: Vec3, cursor: Vec2, settings: Settings) -> Self {
         Self {
             center: Vec2::new(player.x, player.z),
             zoom: 1,
@@ -198,6 +201,7 @@ impl Map {
             editing: None,
             drawn: None,
             bed: None,
+            settings,
         }
     }
 
@@ -271,16 +275,35 @@ impl Map {
         away.abs().max_element() <= MARK
     }
 
+    /// The switch at the cursor, if there is one.
+    pub fn press_switch(&mut self, layout: &Layout) -> Option<Setting> {
+        let p = self.cursor / layout.scale;
+        let pressed = (0..).zip(Setting::ON_MAP).find(|(i, _)| hud::is_in(p, switch_at(*i), SWITCH))?.1;
+        if pressed == Setting::YourWaypoints {
+            self.editing = None;
+        }
+        Some(pressed)
+    }
+
+    /// The player's waypoints that are shown.
+    fn yours<'a>(&self, sim: &'a Sim) -> &'a [Waypoint] {
+        if self.settings.is_on(Setting::YourWaypoints) { &sim.waypoints } else { &[] }
+    }
+
     /// Edit the waypoint that's pointed at, or remove such a death, or stop editing, or else place a waypoint there.
+    /// None is placed while they aren't shown. Those of others can't be changed.
     pub fn mark(&mut self, layout: &Layout, sim: &Sim) -> Option<Action> {
         // The one on top first.
-        let pointed_at = sim.waypoints.iter().rposition(|w| self.is_pointed_at(layout, icon(w.sign), w.at));
+        let pointed_at = self.yours(sim).iter().rposition(|w| self.is_pointed_at(layout, icon(w.sign), w.at));
         if pointed_at.is_some() || self.editing.is_some() {
             self.editing = pointed_at;
             return None;
         }
         if let Some(&death) = sim.deaths.iter().rfind(|&&p| self.is_pointed_at(layout, &SKULL, p)) {
             return Some(Action::RemoveDeath(death));
+        }
+        if !self.settings.is_on(Setting::YourWaypoints) {
+            return None;
         }
         self.editing = Some(sim.waypoints.len());
         Some(Action::AddWaypoint(Waypoint::new(self.at(layout, self.cursor).floor().as_ivec2())))
@@ -309,6 +332,7 @@ impl Map {
         let p = self.cursor / layout.scale;
         let action = editor.at(p).map(|spot| match spot {
             Spot::Sign(sign) => Action::SetSign(i, sign),
+            Spot::Public => Action::SetPublic(i, !sim.waypoints[i].public),
             Spot::Remove => {
                 self.editing = None;
                 Action::RemoveWaypoint(i)
@@ -343,7 +367,7 @@ const BOX: f32 = SLOT - 2.0;
 const EDGE: f32 = 6.0;
 const INSIDE: f32 = Sign::ALL.len() as f32 * SLOT - 2.0;
 const ROW: f32 = 18.0;
-const EDITOR: Vec2 = Vec2::new(INSIDE + 2.0 * EDGE, 2.0 * EDGE + 2.0 * (ROW + 4.0) + BOX);
+const EDITOR: Vec2 = Vec2::new(INSIDE + 2.0 * EDGE, 2.0 * EDGE + 3.0 * (ROW + 4.0) + BOX);
 
 /// Where the name and the sign of a waypoint are edited.
 struct Editor {
@@ -354,7 +378,17 @@ struct Editor {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Spot {
     Sign(Sign),
+    Public,
     Remove,
+}
+
+/// What it says about whether everyone sees a waypoint, and whether that can be changed.
+fn publicity(is_public: bool, count: usize, most: u32) -> (String, bool) {
+    match (is_public, count < most as usize) {
+        (true, _) => (format!("Public ({count} of {most})"), true),
+        (false, true) => ("Private".into(), true),
+        (false, false) => (format!("Private ({count} of {most} public)"), false),
+    }
 }
 
 impl Editor {
@@ -375,18 +409,25 @@ impl Editor {
         self.name() + Vec2::new(sign as usize as f32 * SLOT, ROW + 4.0)
     }
 
-    fn remove(&self) -> Vec2 {
+    fn public(&self) -> Vec2 {
         self.name() + Vec2::new(0.0, ROW + BOX + 8.0)
+    }
+
+    fn remove(&self) -> Vec2 {
+        self.public() + Vec2::new(0.0, ROW + 4.0)
     }
 
     fn at(&self, p: Vec2) -> Option<Spot> {
         if hud::is_in(p, self.remove(), Vec2::new(INSIDE, ROW)) {
             return Some(Spot::Remove);
         }
+        if hud::is_in(p, self.public(), Vec2::new(INSIDE, ROW)) {
+            return Some(Spot::Public);
+        }
         Sign::ALL.into_iter().find(|&s| hud::is_in(p, self.sign(s), Vec2::splat(BOX))).map(Spot::Sign)
     }
 
-    fn paint(&self, ui: &mut Painter, waypoint: &Waypoint, cursor: Vec2) {
+    fn paint(&self, ui: &mut Painter, sim: &Sim, waypoint: &Waypoint, cursor: Vec2) {
         let [r, g, b, _] = hud::PANEL;
         ui.boxed(self.corner - 1.0, EDITOR + 2.0, None, GRAY);
         ui.boxed(self.corner, EDITOR, None, [r, g, b, 255]);
@@ -405,10 +446,32 @@ impl Editor {
             paint_icon(ui, at + BOX / 2.0, icon(sign), icon(sign).color);
         }
 
-        let at = self.remove();
-        ui.boxed(at, Vec2::new(INSIDE, ROW), None, color(Spot::Remove));
-        let label = "Remove";
-        ui.text(at.x + ((INSIDE - label.len() as f32 * LETTER) / 2.0).round(), at.y + 5.0, label, WHITE);
+        let (label, can_change) = publicity(waypoint.public, sim.public_waypoints(), sim.most_public);
+        let public = if can_change { (color(Spot::Public), WHITE) } else { (hud::CELL, GRAY) };
+        let remove = (color(Spot::Remove), WHITE);
+        for (at, label, (back, front)) in [(self.public(), &label[..], public), (self.remove(), "Remove", remove)] {
+            ui.boxed(at, Vec2::new(INSIDE, ROW), None, back);
+            ui.text(at.x + ((INSIDE - label.len() as f32 * LETTER) / 2.0).round(), at.y + 5.0, label, front);
+        }
+    }
+}
+
+/// How big the switches for what's on the map are, below each other in the corner.
+const SWITCH: Vec2 = Vec2::new(162.0, 16.0);
+
+fn switch_at(i: u8) -> Vec2 {
+    Vec2::new(4.0, 4.0 + f32::from(i) * (SWITCH.y + 2.0))
+}
+
+fn paint_switches(ui: &mut Painter, layout: &Layout, map: &Map) {
+    for (i, switch) in (0..).zip(Setting::ON_MAP) {
+        let at = switch_at(i);
+        let pointed_at = hud::is_in(map.cursor / layout.scale, at, SWITCH);
+        ui.boxed(at, SWITCH, None, if pointed_at { hud::POINTED_AT } else { hud::PANEL });
+        ui.boxed(at + 4.0, Vec2::splat(8.0), None, GRAY);
+        let is_on = map.settings.is_on(switch);
+        ui.boxed(at + 5.0, Vec2::splat(6.0), None, if is_on { YELLOW } else { DARK });
+        ui.text(at.x + 18.0, at.y + 4.0, switch.name(), if is_on { WHITE } else { GRAY });
     }
 }
 
@@ -617,7 +680,8 @@ fn at_edge(size: Vec2, p: Vec2) -> Option<Vec2> {
         let y = if at.x > size.x - CLOCK {
             at.y.max(top)
         } else if at.x < hud::VITALS_AND_BEDS.x + MARGIN {
-            at.y.min(bottom)
+            // And of the switches.
+            at.y.min(bottom).max(top)
         } else {
             at.y
         };
@@ -662,21 +726,34 @@ pub fn paint(ui: &mut Painter, sim: &Sim, layout: &Layout, map: &Map) {
         let color = if map.is_pointed_at(layout, icon, p) { WHITE } else { icon.color };
         paint_icon(ui, map.middle(layout, icon, p), icon, color);
     };
+    if map.settings.is_on(Setting::OthersWaypoints) {
+        for Theirs { by, waypoint } in &sim.theirs {
+            // Unlike the player's own, they don't light up, as they can't be changed.
+            let icon = icon(waypoint.sign);
+            let middle = map.middle(layout, icon, waypoint.at);
+            paint_icon(ui, middle, icon, icon.color);
+            let under = middle + Vec2::Y * UNDER;
+            paint_name(ui, under, &waypoint.name, WHITE);
+            let lines = if waypoint.name.trim().is_empty() { 0.0 } else { LETTER + 4.0 };
+            paint_name(ui, under + Vec2::Y * lines, by, OTHERS);
+        }
+    }
     for &p in &sim.deaths {
         mark(ui, &SKULL, p);
     }
-    for waypoint in &sim.waypoints {
+    for waypoint in map.yours(sim) {
         let icon = icon(waypoint.sign);
         mark(ui, icon, waypoint.at);
         let under = map.middle(layout, icon, waypoint.at) + Vec2::Y * UNDER;
-        paint_name(ui, under, &waypoint.name);
+        paint_name(ui, under, &waypoint.name, WHITE);
     }
     for other in friends::seen(sim) {
         paint_other(ui, layout, map, &other);
     }
     arrow(ui, map.mark_on_screen(layout, sim.player.pos.xz().raw()), ahead(&sim.player), ME);
+    paint_switches(ui, layout, map);
     if let (Some(editor), Some(i)) = (map.editor(layout, sim), map.editing) {
-        editor.paint(ui, &sim.waypoints[i], map.cursor / layout.scale);
+        editor.paint(ui, sim, &sim.waypoints[i], map.cursor / layout.scale);
     }
 }
 
@@ -684,13 +761,13 @@ pub fn paint(ui: &mut Painter, sim: &Sim, layout: &Layout, map: &Map) {
 const UNDER: f32 = 11.0;
 
 /// A name, with the middle of its top here, if there is one.
-fn paint_name(ui: &mut Painter, top: Vec2, name: &str) {
+fn paint_name(ui: &mut Painter, top: Vec2, name: &str, color: Color) {
     let name = name.trim();
     if !name.is_empty() {
         let width = name.chars().count() as f32 * LETTER;
         let at = (top - Vec2::X * width / 2.0).round();
         ui.boxed(at - 2.0, Vec2::new(width + 4.0, LETTER + 4.0), None, SHADE);
-        ui.text(at.x, at.y, name, WHITE);
+        ui.text(at.x, at.y, name, color);
     }
 }
 
@@ -707,10 +784,10 @@ fn paint_other(ui: &mut Painter, layout: &Layout, map: &Map, who: &Someone) {
     let (player, name) = (who.player, &who.character.name);
     let at = map.mark_on_screen(layout, player.pos.xz().raw());
     let Some(edge) = at_edge(layout.size, at) else {
-        paint_name(ui, at + Vec2::Y * UNDER, name);
+        paint_name(ui, at + Vec2::Y * UNDER, name, WHITE);
         return arrow(ui, at, ahead(player), OTHERS);
     };
-    paint_name(ui, name_at_edge(layout.size, edge, name), name);
+    paint_name(ui, name_at_edge(layout.size, edge, name), name, WHITE);
     let way = (at - edge).normalize_or(Vec2::Y);
     for (size, color) in [(1.0, DARK), (0.6, OTHERS)] {
         let point = |forward: f32, right: f32| edge + (way * forward + way.perp() * right) * size;
@@ -1310,7 +1387,7 @@ mod tests {
     fn clicking_places_a_waypoint_to_name_and_again_edits_it() {
         let mut sim = taiga_sim::made::sim(1, 1);
         let layout = Layout::new(WINDOW);
-        let mut map = Map::new(Vec3::new(1000.5, 60.0, -200.5), Vec2::new(800.0, 450.0));
+        let mut map = Map::new(Vec3::new(1000.5, 60.0, -200.5), Vec2::new(800.0, 450.0), Settings::default());
         map.press();
         assert!(map.release());
         act(&mut sim, |sim| map.mark(&layout, sim));
@@ -1341,7 +1418,7 @@ mod tests {
             let mut sim = taiga_sim::made::sim(1, 1);
             let layout = Layout::new(window);
             for part in [Vec2::ZERO, Vec2::splat(0.5), Vec2::ONE] {
-                let mut map = Map::new(Vec3::ZERO, layout.size * layout.scale * part);
+                let mut map = Map::new(Vec3::ZERO, layout.size * layout.scale * part, Settings::default());
                 act(&mut sim, |sim| map.mark(&layout, sim));
                 for sign in Sign::ALL {
                     let editor = map.editor(&layout, &sim).unwrap();
@@ -1357,6 +1434,47 @@ mod tests {
                 assert!(sim.waypoints.is_empty() && !map.is_editing());
             }
         }
+    }
+
+    #[test]
+    fn waypoints_are_made_public_in_the_editor() {
+        let (mut sim, layout) = (taiga_sim::made::sim(1, 1), Layout::new(WINDOW));
+        sim.most_public = 1;
+        let mut map = Map::new(Vec3::ZERO, layout.size * layout.scale / 2.0, Settings::default());
+        for (x, is_public) in [(0.0, [true, false, true]), (300.0, [false; 3])] {
+            map.stop_editing();
+            map.move_cursor(&layout, layout.size * layout.scale / 2.0 + Vec2::X * x);
+            act(&mut sim, |sim| map.mark(&layout, sim));
+            let public = map.editor(&layout, &sim).unwrap().public();
+            map.move_cursor(&layout, (public + 5.0) * layout.scale);
+            for is_public in is_public {
+                act(&mut sim, |sim| map.press_editor(&layout, sim).unwrap());
+                assert_eq!(sim.waypoints.last().unwrap().public, is_public);
+            }
+        }
+        assert_eq!(publicity(true, 3, 10), ("Public (3 of 10)".into(), true));
+        assert_eq!(publicity(false, 3, 10), ("Private".into(), true));
+        assert_eq!(publicity(false, 10, 10), ("Private (10 of 10 public)".into(), false));
+    }
+
+    #[test]
+    fn hidden_waypoints_are_left_alone_and_none_are_placed() {
+        let (mut sim, layout) = (taiga_sim::made::sim(1, 1), Layout::new(WINDOW));
+        let middle = layout.size * layout.scale / 2.0;
+        let mut map = Map::new(Vec3::ZERO, middle, Settings::default());
+        act(&mut sim, |sim| map.mark(&layout, sim));
+        assert!(map.is_editing() && map.press_switch(&layout).is_none());
+        for (i, switch) in (0..).zip(Setting::ON_MAP) {
+            map.move_cursor(&layout, (switch_at(i) + 5.0) * layout.scale);
+            assert_eq!(map.press_switch(&layout), Some(switch));
+            map.settings.switch(switch);
+        }
+        assert!(!map.is_editing());
+        for at in [middle, middle * 1.5] {
+            map.move_cursor(&layout, at);
+            assert!(!act(&mut sim, |sim| map.mark(&layout, sim)) && !map.is_editing());
+        }
+        assert_eq!(sim.waypoints.len(), 1);
     }
 
     #[test]
@@ -1623,7 +1741,7 @@ mod tests {
     #[test]
     fn dragging_moves_the_land_with_the_cursor() {
         let layout = Layout::new(WINDOW);
-        let mut map = Map::new(Vec3::ZERO, Vec2::new(100.0, 100.0));
+        let mut map = Map::new(Vec3::ZERO, Vec2::new(100.0, 100.0), Settings::default());
         let under = map.at(&layout, map.cursor);
         map.press();
         for step in 1..=50 {
@@ -1671,7 +1789,7 @@ mod tests {
     fn what_is_drawn_covers_what_is_seen() {
         for window in [(1280, 720), (1600, 900), (560, 400), (1119, 799), (3840, 2160), (800, 1200)] {
             let layout = Layout::new(window);
-            let mut map = Map::new(Vec3::new(-3000.3, 60.0, 77.7), Vec2::ZERO);
+            let mut map = Map::new(Vec3::new(-3000.3, 60.0, 77.7), Vec2::ZERO, Settings::default());
             for zoom in 0..=ZOOMS.len() {
                 map.zoom = zoom;
                 let seen = map.seen(&layout);

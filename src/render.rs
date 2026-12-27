@@ -801,7 +801,7 @@ impl Renderer {
 
     /// Draw the land that the map will show when it's opened here, unless that's done already. Doesn't block.
     pub fn prepare_map(&mut self, sim: &Sim) {
-        let map = map::Map::new(sim.player.pos.raw(), glam::Vec2::ZERO);
+        let map = map::Map::new(sim.player.pos.raw(), glam::Vec2::ZERO, self.settings);
         self.draw_land(map.seen(&hud::Layout::new(self.size)), sim, false);
     }
 

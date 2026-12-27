@@ -55,6 +55,8 @@ pub enum Action {
     AddWaypoint(Waypoint),
     /// Which one, and what's on it now.
     SetSign(usize, Sign),
+    /// Whether everyone sees it.
+    SetPublic(usize, bool),
     Rename(usize, String),
     RemoveWaypoint(usize),
     /// Where the player died.
@@ -197,11 +199,8 @@ impl Sim {
             }
             Action::Write(p, ref text) => self.write_sign(p, text),
             Action::Become(ref character) => self.character = character.checked(),
-            Action::AddWaypoint(ref waypoint) => {
-                let mut added = Waypoint { name: String::new(), ..*waypoint };
-                added.rename(&waypoint.name);
-                self.waypoints.push(added);
-            }
+            Action::AddWaypoint(ref waypoint) => self.add_waypoint(waypoint),
+            Action::SetPublic(i, public) => self.set_public(i, public),
             Action::SetSign(i, sign) => self.waypoints.get_mut(i).into_iter().for_each(|w| w.sign = sign),
             Action::Rename(i, ref name) => self.waypoints.get_mut(i).into_iter().for_each(|w| w.rename(name)),
             Action::RemoveWaypoint(i) if i < self.waypoints.len() => {

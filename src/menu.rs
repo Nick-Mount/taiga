@@ -441,7 +441,7 @@ impl Menu {
                 let back = button("Back", Action::Show(Self::before_settings(paused)));
                 // They're in the pause menu itself, too.
                 let controls = (!paused).then(|| button("Controls", Action::Show(Page::Controls { paused })));
-                Setting::ALL.into_iter().map(row).chain(controls).chain([back]).collect()
+                Setting::in_menu().map(row).chain(controls).chain([back]).collect()
             }
             Page::Character { paused } => {
                 let name = Button { label: "Name".into(), note: self.character.name.clone(), action: Action::Called };
@@ -1165,7 +1165,7 @@ mod tests {
         let mut menu = Menu::new(Page::Settings { paused: true }, Settings::default());
         let window = (1280, 800);
         let pixel = |x: f32, p: Vec2| (p + Vec2::new(x, 5.0)) * hud::scale(window);
-        for (setting, (_, p)) in Setting::ALL.into_iter().zip(menu.places(Painter::new(window).size)) {
+        for (setting, (_, p)) in Setting::in_menu().zip(menu.places(Painter::new(window).size)) {
             if setting.is_switch() {
                 menu.step(1);
                 assert_eq!(menu.selected(), Action::Switch(setting));

@@ -369,12 +369,14 @@ pub struct Host {
 
 impl Host {
     /// Whoever comes before the world is ready, which can take long, is told that it's starting up: see `ready`.
-    /// `ticks` is what to do with how long ticks took, every few seconds.
+    /// `most_public` is how many public waypoints each player can have, and `ticks` is what to do with how long ticks took,
+    /// every few seconds.
     pub fn start(
         start: Start,
         load_radius: i32,
         port: u16,
         guard: Guard,
+        most_public: u32,
         ticks: Option<fn(&Took)>,
     ) -> Result<Self, String> {
         let (to, heard) = channel();
@@ -387,6 +389,7 @@ impl Host {
         let run = move || {
             let begin = || -> Result<Server, String> {
                 let (mut sim, mut saver) = open(start, load_radius, &seen)?;
+                sim.most_public = most_public;
                 // Better to know now if it can't be.
                 saver.as_mut().map_or(Ok(()), |saver| saver.finish(&mut sim))?;
                 let mut server = Server::apart(sim, saver);

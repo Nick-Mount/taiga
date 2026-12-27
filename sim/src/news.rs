@@ -35,7 +35,7 @@ use crate::wire::{In, Out};
 use crate::world::Change;
 use crate::{
     Animal, Block, Boat, Character, Chest, ChunkPos, Drop, FADES, Hands, Inventory, Land, Line, Noise, OpenChest,
-    Player, Point, Rules, Sim, Sled, Sleep, Vitals, Waypoint, World, food, tables, torches, water,
+    Player, Point, Rules, Sim, Sled, Sleep, Theirs, Vitals, Waypoint, World, food, tables, torches, water,
 };
 use glam::{IVec2, IVec3, Vec3};
 use serde::{Deserialize, Serialize};
@@ -154,6 +154,7 @@ same! {
     rules: Rules,
     sleep: Option<Sleep>,
     waypoints: Vec<Waypoint>,
+    most_public: u32,
     deaths: Vec<IVec2>,
     times_died: u32,
     killer: Option<String>,
@@ -169,6 +170,7 @@ const _: fn(Sim) = |sim| {
         noises: _,
         chests: _,
         others: _,
+        theirs: _,
         moved: _,
         death: _,
         // As they are.
@@ -205,6 +207,7 @@ const _: fn(Sim) = |sim| {
         rules: _,
         sleep: _,
         waypoints: _,
+        most_public: _,
         deaths: _,
         times_died: _,
         killer: _,
@@ -403,6 +406,8 @@ pub struct News {
     noises: Vec<Noise>,
     /// Other players.
     others: Vec<Look>,
+    /// Their public waypoints, also of those who aren't here.
+    theirs: New<Vec<Theirs>>,
     /// Doors that the wind has swung.
     swung: Vec<(IVec3, Door)>,
     /// Where the middle of what's loaded is.
@@ -425,6 +430,7 @@ pub struct Teller {
     chest: Told<Option<(IVec3, Chest)>>,
     rooms: Told<Rooms>,
     here: Told<Here>,
+    theirs: Option<Vec<Theirs>>,
     /// The chunks that the client has, and whether those had their snow.
     chunks: HashMap<ChunkPos, bool>,
     /// The `World::turnover` when it was last looked whether there are others to tell of, and where the client was. None if
@@ -509,6 +515,7 @@ impl Teller {
             flocks: sim.animals.flocks.clone(),
             noises,
             others: sim.looks(),
+            theirs: self.tell_theirs(sim),
             centers,
             swung: sim.moved.swung(),
             chunks,
@@ -518,6 +525,18 @@ impl Teller {
             skies: self.skies.news(&sim.world.skies, sim.time, sim.player.pos),
             cover: self.cover.news(&sim.world.cover, sim.player.pos, most),
         }
+    }
+
+    fn tell_theirs(&mut self, sim: &Sim) -> New<Vec<Theirs>> {
+        let now = sim.waypoints_of_others();
+        // They hardly ever change, so they aren't copied to find out.
+        let told = self.theirs.as_ref().map(|told| told.iter().map(|w| (w.by.as_str(), &w.waypoint)));
+        if told.is_some_and(|told| told.eq(now.iter().copied())) {
+            return None;
+        }
+        let now: Vec<_> = now.into_iter().map(|(by, w)| Theirs { by: by.into(), waypoint: w.clone() }).collect();
+        self.theirs = Some(now.clone());
+        Some((now,))
     }
 
     /// The chunks that are new or changed, those that are gone, and where the former did.
@@ -636,6 +655,9 @@ impl News {
         seen.world.chunks.tell_centers(self.centers);
         seen.tell_of_chunks();
         seen.others = self.others.into_iter().map(Look::person).collect();
+        if let Some((theirs,)) = self.theirs {
+            seen.theirs = theirs;
+        }
         let before = seen.time;
         self.same.learn(seen);
         seen.death = self.death.map_or(seen.death, |new| new.0);
