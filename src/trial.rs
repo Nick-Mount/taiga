@@ -1,79 +1,30 @@
 //! Plays by itself in the game's own window, on a server, and tells how long everything in a frame took. It's what `bench`
 //! can't tell without one: how it is with a screen, and with a world that's elsewhere. `tools/window-bench.py` sets that up.
 
-use crate::bench::{report_gpu, spread};
+use crate::bench::report_gpu;
 use crate::gpu_times::PARTS;
-use glam::Vec2;
+use crate::laps::{self, Frame, Laps, ms};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
-use taiga_sim::Input;
-
-/// How fast the player turns, in radians per second.
-const TURN: f32 = 0.1;
+use std::time::Instant;
 
 pub struct Options {
     /// The server.
     pub address: String,
+    pub password: Option<String>,
     /// The key of who plays there, if it isn't someone new.
     pub key: Option<PathBuf>,
     pub size: (u32, u32),
-    pub fullscreen: bool,
     pub walks: bool,
     pub warm_up: f32,
     pub seconds: f32,
-}
-
-/// What a frame goes to, one after the other.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Part {
-    /// Taking in what the server says, and taking steps.
-    Client,
-    /// Sound, and all that's small.
-    Rest,
-    /// Catching up with the world.
-    Update,
-    /// Until there's a picture to draw into. With vsync, this is where a frame waits for the screen.
-    Acquire,
-    /// Finding out what there is to see.
-    Camera,
-    /// Telling the graphics card what to draw.
-    Draw,
-    /// Handing the picture to the screen.
-    Present,
-}
-
-const NAMES: [&str; 7] = ["client", "rest", "update", "acquire", "camera", "draw", "present"];
-
-/// How long the parts of the frame that's being made took so far.
-pub struct Laps {
-    last: Instant,
-    took: [Duration; NAMES.len()],
-}
-
-impl Laps {
-    pub fn start() -> Self {
-        Self { last: Instant::now(), took: Default::default() }
-    }
-
-    /// Say that what was done since the last time was this.
-    pub fn done(&mut self, part: Part) {
-        let now = Instant::now();
-        self.took[part as usize] += now - self.last;
-        self.last = now;
-    }
-}
-
-struct Frame {
-    took: [Duration; NAMES.len()],
-    /// How long it was from the start of the frame before to that of this one.
-    whole: Duration,
 }
 
 pub struct Trial {
     pub options: Options,
     /// When the player got there.
     since: Option<Instant>,
-    last: Option<Instant>,
+    /// When the last frame began, and what it took.
+    last: Option<(Instant, Frame)>,
     frames: Vec<Frame>,
     gpu: Vec<[f32; PARTS.len()]>,
 }
@@ -83,26 +34,17 @@ impl Trial {
         Self { options, since: None, last: None, frames: Vec::new(), gpu: Vec::new() }
     }
 
-    pub fn input(&self) -> Input {
-        let walk = if self.options.walks { Vec2::Y } else { Vec2::ZERO };
-        Input { walk, jump: self.options.walks, run: self.options.walks, ..Default::default() }
-    }
-
-    /// How far to turn in so many seconds.
-    pub fn turn(&self, passed: f32) -> f32 {
-        if self.options.walks { passed * TURN } else { 0.0 }
-    }
-
     /// Count a frame in the world, that began then.
     pub fn count(&mut self, began: Instant, laps: &Laps, gpu: Vec<[f32; PARTS.len()]>) {
         let since = *self.since.get_or_insert(began);
-        let before = self.last.replace(began);
+        let before = self.last.replace((began, Frame { took: laps.took, whole: Default::default() }));
         if (began - since).as_secs_f32() < self.options.warm_up {
             return;
         }
         self.gpu.extend(gpu);
-        if let Some(before) = before {
-            self.frames.push(Frame { took: laps.took, whole: began - before });
+        if let Some((before, frame)) = before {
+            // From its start to that of the next.
+            self.frames.push(Frame { whole: began - before, ..frame });
         }
     }
 
@@ -111,7 +53,6 @@ impl Trial {
     }
 
     pub fn report(&self) {
-        let ms = |time: Duration| time.as_secs_f32() * 1000.0;
         let wholes: Vec<f32> = self.frames.iter().map(|f| ms(f.whole)).collect();
         if wholes.is_empty() {
             return println!("there were no frames");
@@ -123,20 +64,7 @@ impl Trial {
         );
         let rates: Vec<String> = each_second(&wholes).iter().map(ToString::to_string).collect();
         println!("in each second: {}", rates.join(" "));
-        println!("{:>8} {:>7} {:>7} {:>7} {:>7}  ms", "", "median", "95%", "99%", "most");
-        for (i, name) in NAMES.iter().enumerate() {
-            println!("{name:>8} {}", spread(self.frames.iter().map(|f| ms(f.took[i])).collect()));
-        }
-        let waits = |f: &Frame| f.took[Part::Acquire as usize] + f.took[Part::Present as usize];
-        let busy = |f: &Frame| ms(f.took.iter().sum::<Duration>() - waits(f));
-        println!("{:>8} {}", "busy", spread(self.frames.iter().map(busy).collect()));
-        println!("{:>8} {}", "whole", spread(wholes));
-        let mut worst: Vec<_> = self.frames.iter().collect();
-        worst.sort_by_key(|f| std::cmp::Reverse(f.whole));
-        for f in worst.iter().take(8) {
-            let parts = NAMES.iter().zip(f.took).map(|(name, took)| format!("{name} {:.1}", ms(took)));
-            println!("{:.1} ms: {}", ms(f.whole), parts.collect::<Vec<_>>().join(", "));
-        }
+        laps::report(&self.frames);
         report_gpu(&self.gpu);
     }
 }
@@ -159,6 +87,29 @@ fn each_second(wholes: &[f32]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_frame_is_told_with_what_it_took_itself() {
+        let ms = std::time::Duration::from_millis;
+        let mut trial = Trial::new(Options {
+            address: String::new(),
+            password: None,
+            key: None,
+            size: (1, 1),
+            walks: false,
+            warm_up: 0.0,
+            seconds: 1.0,
+        });
+        let start = Instant::now();
+        // The second stalls.
+        for (began, took) in [(0, 1), (10, 90), (110, 2), (120, 3)] {
+            let mut laps = Laps::start();
+            laps.took[0] = ms(took);
+            trial.count(start + ms(began), &laps, Vec::new());
+        }
+        let frames: Vec<_> = trial.frames.iter().map(|f| (f.took[0], f.whole)).collect();
+        assert_eq!(frames, [(ms(1), ms(10)), (ms(90), ms(100)), (ms(2), ms(10))]);
+    }
 
     #[test]
     fn frames_are_counted_by_the_second_they_are_in() {

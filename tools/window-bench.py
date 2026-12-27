@@ -6,7 +6,8 @@ run around in it. Linux with GNOME only.
     tools/window-bench.py SAVE --here            # on your own, where the window has to stay in sight
     tools/window-bench.py SAVE --game OTHER/taiga --times 3 -- --view-distance 1024
 
-What comes after `--` goes to `taiga bench`. Nothing in it makes a sound, and the save stays as it is. Build it first:
+`--game` is one in a `target/release`, with the server and the walkers that were built with it. What comes after `--` goes
+to `taiga bench`. Nothing in it makes a sound, and the save stays as it is. Build it first:
 
     cargo build --release --workspace --example walkers
 
@@ -16,6 +17,7 @@ pictures from the graphics card as a real one does, so a frame waits for it in t
 import argparse
 import json
 import os
+import secrets
 import shutil
 import signal
 import subprocess
@@ -119,17 +121,22 @@ def play(programs, folder, options, env):
     world = folder / "world"
     shutil.rmtree(world, ignore_errors=True)
     world.mkdir()
-    for file in options.save.parent.glob(f"{options.save.stem}.*"):
-        shutil.copy(file, world)
+    for file in options.save.parent.iterdir():
+        if file.is_file() and file.name.startswith(f"{options.save.stem}."):
+            shutil.copy(file, world)
     # In a hardcore world, whoever dies couldn't go on.
     (world / f"{options.save.stem}.json").write_text(json.dumps({"cheats": False, "hardcore": False}))
     (world / "taiga-server.json").write_text(json.dumps({"port": PORT, "metrics_port": PORT + 1}))
     log = folder / "server.log"
-    server = programs.start([RELEASE / "taiga-server", world / options.save.name, "--ticks"], log)
+    # Others on this network could join otherwise.
+    password = {"TAIGA_PASSWORD": secrets.token_hex(16)}
+    env, apart = {**env, **password}, {**os.environ, **password}
+    release = options.game.parent
+    server = programs.start([release / "taiga-server", world / options.save.name, "--ticks"], log, env=apart)
     until(lambda: "Join it at" in log.read_text(), "the server", server, log)
     address = f"127.0.0.1:{PORT}"
-    walkers = [RELEASE / "examples/walkers", address, str(options.players)]
-    walkers = programs.start(walkers, folder / "walkers.log") if options.players else None
+    walkers = [release / "examples/walkers", address, str(options.players)]
+    walkers = programs.start(walkers, folder / "walkers.log", env=apart) if options.players else None
     command = [options.game, "bench", "--join", address, "--size", options.size.replace("x", ",")]
     command += ["--seconds", str(options.seconds), *options.more]
     if options.key:
@@ -167,11 +174,19 @@ def main():
     parser.add_argument("--size", default="3840x2160")
     parser.add_argument("--seconds", type=int, default=20)
     parser.add_argument("--times", type=int, default=1)
-    parser.add_argument("more", nargs="*")
-    options = parser.parse_args()
+    # Older versions of Python would get what follows `--` wrong.
+    given = sys.argv[1:]
+    end = given.index("--") if "--" in given else len(given)
+    options = parser.parse_args(given[:end])
+    options.more = given[end + 1 :]
     if not options.save.is_file():
         parser.error(f"there's no {options.save}")
-    games = options.game or [RELEASE / "taiga"]
+    games = [game.resolve() for game in options.game or [RELEASE / "taiga"]]
+    # A server only lets in the same version, so each game has its own.
+    for game in games:
+        for needed in (game, game.parent / "taiga-server", game.parent / "examples/walkers"):
+            if not needed.is_file():
+                parser.error(f"there's no {needed}: build all three there")
     # Not in /tmp, which may be memory.
     kept = Path.home() / ".cache"
     kept.mkdir(exist_ok=True)
@@ -184,7 +199,7 @@ def main():
             done = True
             for turn in range(options.times):
                 for game in games:
-                    options.game = game.resolve()
+                    options.game = game
                     print(f"\n== {game}, {turn + 1} of {options.times}", flush=True)
                     done &= play(programs, folder, options, env)
         finally:

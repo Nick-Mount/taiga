@@ -55,5 +55,5 @@ tools/window-bench.py SAVE
 - It runs a server with a copy of the save, 2 others who run around in it, and the game in a 4K window, on a desktop that nobody sees. With `--here`, it's on your own screen, where the window has to stay in sight.
 - `shown on the screen` is what counts: some frames may be drawn, but too late to be seen.
 - `busy` is what the processor did in a frame. If frames are few while that and the graphics card are both quick, look at how one waits for the other.
-- To compare two versions, give `--game` for each: they take turns.
+- To compare two versions, give `--game` for each: they take turns. Each needs the server and the walkers next to it, built from the same code, as a server only lets in its own version.
 - It's silent. On other systems, run a server and `taiga bench --join ADDRESS --size WIDTH,HEIGHT` by hand.

@@ -1,6 +1,8 @@
 //! Players for a server that's tried out: so many join, and run around in circles until this is stopped. They have the same
 //! keys each time, so they go on from where they were.
 //!
+//! If the server has a password, it's in `TAIGA_PASSWORD`, as it is for the server.
+//!
 //! `cargo run --release -p taiga-sim --example walkers -- ADDRESS [COUNT]`
 
 use std::time::{Duration, Instant};
@@ -24,7 +26,8 @@ fn main() {
 
 fn walk(address: &str, n: u8) {
     let key = Key::from_secret([n; 32]);
-    let mut client = match Client::join(address, &key, UNNAMED, None) {
+    let password = std::env::var("TAIGA_PASSWORD").ok();
+    let mut client = match Client::join(address, &key, UNNAMED, password.as_deref()) {
         Ok(client) => client,
         Err(_) => return eprintln!("player {n} couldn't join"),
     };

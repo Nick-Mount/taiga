@@ -10,6 +10,7 @@ use crate::gpu_times::GpuTimes;
 use crate::graphics::Graphics;
 use crate::hud;
 use crate::keys;
+use crate::laps::{self, Laps, Part};
 use crate::map::Map;
 use crate::menu::{self, Menu, Page};
 use crate::pace::Pace;
@@ -19,7 +20,7 @@ use crate::servers::{self, Server};
 use crate::settings::{self, Identity, Settings};
 use crate::sight::Sight;
 use crate::signs::Writing;
-use crate::trial::{self, Laps, Part, Trial};
+use crate::trial::{self, Trial};
 use glam::{IVec3, Vec2};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -109,14 +110,18 @@ pub fn try_out(options: trial::Options, settings: Settings) {
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App::new(settings, identity, Audio::silent(), Start::Unsaved(SEED), LOAD_RADIUS);
     app.servers = folder.join("servers.txt");
-    let address = options.address.clone();
+    let (address, password) = (options.address.clone(), options.password.clone());
     app.trial = Some(Trial::new(options));
-    app.join(address, None);
+    app.join(address, password);
     event_loop.run_app(&mut app).expect("the window failed");
-    if let Some(trial) = &app.trial {
-        trial.report();
-    }
+    let is_done = app.trial.as_ref().is_some_and(Trial::is_done);
+    app.trial.iter().for_each(Trial::report);
     let _ = std::fs::remove_dir_all(folder);
+    if !is_done {
+        let why = if app.client.death.is_some() { "the player died" } else { "it couldn't join, or didn't stay there" };
+        eprintln!("it ended early: {why}");
+        std::process::exit(1);
+    }
 }
 
 fn couldnt_save(error: String) -> String {
@@ -262,9 +267,7 @@ impl Screen {
             .with_min_inner_size(PhysicalSize::new(width, height));
         if let Some(trial) = trial {
             let (width, height) = trial.size;
-            attributes = attributes
-                .with_inner_size(PhysicalSize::new(width, height))
-                .with_fullscreen(trial.fullscreen.then_some(Fullscreen::Borderless(None)));
+            attributes = attributes.with_inner_size(PhysicalSize::new(width, height));
         }
         let window = Arc::new(event_loop.create_window(attributes).expect("couldn't open a window"));
         let display = Box::new(event_loop.owned_display_handle());
@@ -761,7 +764,10 @@ impl App {
             return;
         }
         (menu.is_joining, menu.error) = (true, None);
-        if let Err(error) = self.identity.save() {
+        // Who only tries it out leaves nothing behind.
+        if self.trial.is_none()
+            && let Err(error) = self.identity.save()
+        {
             // They'd be someone else the next time, so it's better not to go.
             (menu.is_joining, menu.error) = (false, Some(format!("Couldn't save who you are: {error}")));
             return;
@@ -1348,7 +1354,7 @@ impl App {
             return Input { crouch, ..Default::default() };
         }
         if let Some(trial) = &self.trial {
-            return trial.input();
+            return laps::input(trial.options.walks);
         }
         let is_down = |key| self.keys.values().any(|&k| k == key);
         let axis = |negative, positive| f32::from(u8::from(is_down(positive))) - f32::from(u8::from(is_down(negative)));
@@ -1410,7 +1416,7 @@ impl App {
         self.last_frame = now;
         self.lap(None);
         if let Some(trial) = self.trial.as_ref().filter(|_| self.is_playing) {
-            self.client.act(Action::Look { right: trial.turn(passed), up: 0.0 });
+            self.client.act(Action::Look { right: laps::turn(trial.options.walks, passed), up: 0.0 });
         }
         let input = self.input();
         self.client.frame(input, in_menu, passed, |sim| self.audio.play(sim));
@@ -1658,11 +1664,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 self.frame();
-                let gave_up = !self.is_playing && self.joining.is_none();
-                if self.trial.is_some() && self.client.death.is_some() {
-                    eprintln!("the player died, so it ends early");
-                    event_loop.exit();
-                }
+                let gave_up = !self.is_playing && self.joining.is_none() || self.client.death.is_some();
                 if self.trial.as_ref().is_some_and(|trial| trial.is_done() || gave_up) {
                     event_loop.exit();
                 }
