@@ -315,8 +315,10 @@ impl Heat {
             let air = |&p: &IVec3| match before.get(&p).and_then(|&i| self.rooms.get(i)) {
                 Some(old) => (old.temperature, old.extra),
                 None => {
-                    let temperature =
-                        self.blocks.at(p).unwrap_or_else(|| *usual.get_or_init(|| room.usual(world, weather)));
+                    let temperature = self
+                        .blocks
+                        .at(p)
+                        .unwrap_or_else(|| *usual.get_or_init(|| room.usual(world, &self.blocks, weather)));
                     (temperature, self.blocks.extra_at(p))
                 }
             };
@@ -432,7 +434,8 @@ impl Heat {
     /// Every simulated section, the temperatures in it, and how much of those is extra, in steps of 1/512 of a degree, for
     /// saving.
     pub(crate) fn saved(&self) -> impl Iterator<Item = (IVec3, &[u32], Vec<i32>)> {
-        self.blocks.sections.iter().map(|(&s, Section { warmth, .. })| {
+        // Those that began before their ground was known begin again: they wouldn't be corrected once they're loaded.
+        self.blocks.sections.iter().filter(|(_, s)| !s.is_groundless).map(|(&s, Section { warmth, .. })| {
             (s, &warmth.temperatures[..], warmth.extra.iter().map(|e| (e * EXTRA_STEPS).round() as i32).collect())
         })
     }
@@ -660,8 +663,8 @@ mod tests {
         assert_eq!((simulated(1.0), simulated(20.0)), ((1, false), (1, true)));
     }
 
-    #[test]
-    fn a_burrow_that_only_the_ground_warms_does_not_have_land_simulated() {
+    /// The bottom of a hole in the ground, when it's much colder outdoors.
+    fn winter_burrow() -> (Sim, IVec3) {
         let mut sim = made::sim(1, 2);
         let top = sim.world.prepare(8, 8).floor().as_ivec3() - IVec3::Y;
         (0..4).for_each(|down| sim.world.set(top - IVec3::Y * down, Block::Air));
@@ -670,6 +673,12 @@ mod tests {
             sim.time += 0.1 * crate::DAY;
             assert!(sim.time < crate::climate::YEAR, "there's a winter");
         }
+        (sim, pos)
+    }
+
+    #[test]
+    fn a_burrow_that_only_the_ground_warms_does_not_have_land_simulated() {
+        let (sim, pos) = winter_burrow();
         let mut heat = Heat::default();
         let animal = Warm { pos, heat: 0.3, flame: None, smoke: 0.0, in_burrow: true, waits: false };
         pass(&mut heat, &sim, 60, &[], &[animal]);
@@ -702,12 +711,43 @@ mod tests {
                 pass(&mut heat, &sim, 20, &[pos], &[body]);
             } else {
                 pass(&mut heat, &sim, 20, &[pos], &[body]);
+                assert_eq!(heat.saved().count(), 0, "they'd stay as cold once they're loaded");
                 sim.world.grounds = grounds;
             }
             pass(&mut heat, &sim, 20, &[pos], &[body]);
             heat.blocks.at(wall).expect("it's simulated")
         });
         assert!((always - late).abs() < 0.5, "{always} {late}");
+    }
+
+    #[test]
+    fn a_burrow_that_was_heated_once_is_let_go_of_though_cold_air_cools_its_walls() {
+        let (sim, pos) = winter_burrow();
+        let mut heat = Heat::default();
+        let fire = Warm { pos, heat: 100.0, flame: None, smoke: 0.0, in_burrow: true, waits: false };
+        pass(&mut heat, &sim, 60, &[], &[fire]);
+        assert!(!heat.blocks.sections.is_empty());
+        let mut gone = (0..60).map(|_| {
+            pass(&mut heat, &sim, 60, &[], &[]);
+            heat.blocks.sections.is_empty()
+        });
+        assert!(gone.any(|gone| gone), "{:?}", heat.rooms().iter().map(|r| r.extra).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn water_from_a_hot_spring_makes_a_room_warmer_than_usual() {
+        let (mut sim, pos) = closed();
+        let floor = pos - IVec3::Y * 2;
+        sim.world.set(floor, Block::Water);
+        let usual = |sim: &Sim| {
+            let room = Room::around(&sim.world, pos).expect("it's a room");
+            room.usual(&sim.world, &Blocks::default(), &sim.weather())
+        };
+        let cold = (usual(&sim), sim.world.unheated(&sim.weather(), floor));
+        let warm = Water { warm: 20.0, ..Water::default() };
+        sim.world.waters.insert(ChunkPos::of_block(floor.x, floor.z), vec![warm; (SIZE * SIZE) as usize]);
+        assert!(sim.world.unheated(&sim.weather(), floor) > cold.1 + 10.0);
+        assert!((usual(&sim) - cold.0).abs() < 0.01);
     }
 
     #[test]

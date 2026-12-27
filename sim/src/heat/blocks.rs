@@ -86,7 +86,7 @@ pub(super) struct Section {
     /// Sweeps since something noticeable last touched it.
     unused: u32,
     /// Whether it began before it was known how warm the ground is there, so as cold as the air.
-    is_groundless: bool,
+    pub(super) is_groundless: bool,
 }
 
 impl Section {
@@ -266,7 +266,8 @@ impl Blocks {
             if let Some(section) = self.sections.get_mut(&s) {
                 section.unused = 0;
                 // A sweep that's under way would undo it.
-                if section.is_groundless && !is_groundless && is_between_sweeps {
+                if section.is_groundless && !is_groundless && is_between_sweeps && (is_first || new < NEW) {
+                    new += usize::from(!is_first);
                     let extra = std::mem::take(&mut section.warmth.extra);
                     *section =
                         Section::new(cells(0, SIZE).map(|c| pack(unheated(c) + extra[index(c)])).collect(), extra);

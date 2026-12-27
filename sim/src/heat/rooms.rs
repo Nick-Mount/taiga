@@ -181,7 +181,7 @@ impl Room {
             loss += passes * SWEEP;
         }
         self.temperature = (heat / loss).max(ABSOLUTE_ZERO);
-        self.extra = self.temperature - self.usual(world, weather);
+        self.extra = self.temperature - self.usual(world, blocks, weather);
     }
 
     /// What heat passes through between its air and what's around it: a cell in it, the one beside that, the wall there unless
@@ -210,14 +210,19 @@ impl Room {
         is_noticeable(self.temperature - unheated)
     }
 
-    /// How warm it is after a while with nothing to heat it, by the ground around it and the air that gets in. So if it's as warm
-    /// as that, it stays that way once the land around it isn't simulated.
-    pub(super) fn usual(&self, world: &World, weather: &Weather) -> f32 {
+    /// How warm it is after a while with nothing to heat it, by the ground around it and the air that gets in. That may have
+    /// cooled the ground, which is nothing extra either.
+    pub(super) fn usual(&self, world: &World, blocks: &Blocks, weather: &Weather) -> f32 {
         let (mut heat, mut loss) = (0.0, 0.0);
         for (p, next, wall, passes) in self.lets_heat_by(world, weather) {
-            // Ice and hot springs are what makes it different from that.
-            let is_usual = wall.is_none_or(|b| !b.is_any_ice() && b != Block::HotSpring);
-            heat += passes * world.unheated(weather, if is_usual { next } else { p });
+            let temperature = match wall {
+                // Ice, hot springs and the water from those are what makes it different from that.
+                Some(block) if block.is_any_ice() || block == Block::HotSpring => world.unheated(weather, p),
+                Some(_) if world.is_wet_at(next) => world.unheated(weather, next) - world.warm_at(next),
+                Some(_) => blocks.at(next).map_or_else(|| world.unheated(weather, next), |t| t - blocks.extra_at(next)),
+                None => world.unheated(weather, next),
+            };
+            heat += passes * temperature;
             loss += passes;
         }
         // There's something around any room.
