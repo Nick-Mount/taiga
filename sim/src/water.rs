@@ -95,6 +95,8 @@ pub(crate) const SIDES: [IVec2; 4] = [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::N
 /// is that's there along with a block: see `AROUND_BLOCKS`.
 const SIXTEENTHS: u8 = 31;
 const FROZEN_BITS: u32 = SIXTEENTHS.count_ones();
+/// What's this close to the top of the ice around a block is on it.
+const ON_ICE: f32 = 0.05;
 const AROUND_BLOCKS: [Block; 4] = [Block::Water, Block::ThinIce, Block::Ice, Block::ThickIce];
 
 /// How many sixteenths of a cell are full, by what's kept of it.
@@ -670,8 +672,13 @@ impl World {
 
     /// The ice in a cell that something with its bottom this high up is in, rather than on top of.
     pub(crate) fn ice_against(&self, p: IVec3, bottom: f32) -> Option<Block> {
-        let is_on_it = || bottom > p.y as f32 + FULL - 0.05 && self.at(p).is_some_and(|b| self.is_iced_with(p, b));
+        let is_on_it = || bottom > p.y as f32 + FULL - ON_ICE && self.at(p).is_some_and(|b| self.is_iced_with(p, b));
         self.ice_in(p).filter(|_| !is_on_it())
+    }
+
+    /// Whether something with its bottom this high up is over the ice around a block, as on top of the block, and not on it.
+    pub(crate) fn is_over_ice(&self, p: IVec3, bottom: f32) -> bool {
+        bottom > p.y as f32 + FULL + ON_ICE && self.at(p).is_some_and(|block| self.is_iced_with(p, block))
     }
 
     /// Whether the block in a cell bears what's over that by itself, whatever is around it, as upper slabs do.

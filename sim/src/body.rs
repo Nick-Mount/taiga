@@ -151,7 +151,9 @@ impl World {
                 [Some(lid.part()), None, None]
             }
             _ => {
-                let height = self.standing_height(p.x, p.y, p.z);
+                // `obstacles` adds the ice.
+                let is_iced = self.is_iced_with(p, block);
+                let height = if is_iced { block.standing_height() } else { self.standing_height(p.x, p.y, p.z) };
                 let inset = self.inset(p).with_y(0.0);
                 let part = Part { min: inset, max: (1.0 - inset).with_y(height), capped: false };
                 [(height > 0.0).then_some(part), None, None]

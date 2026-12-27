@@ -448,6 +448,19 @@ mod tests {
     }
 
     #[test]
+    fn ice_around_a_ladder_bears_as_much_of_a_sled_as_other_ice() {
+        let (mut sim, p, becomes) = around(Block::Ladder);
+        becomes(&mut sim.world, 0.0, 1.5);
+        sim.world.set(p + IVec3::X, Block::Planks);
+        let on = |x: f32, y: f32| {
+            let pos = p.as_vec3() + Vec3::new(x, y + crate::body::GAP, 0.5);
+            crate::Sled::at(pos, 0.0).body().rests_on(&sim.world).into_iter().map(|on| on.1).sum::<f32>()
+        };
+        let (ice, planks) = (on(0.5, crate::water::FULL), on(1.5, 1.0));
+        assert!(ice > 0.0 && (ice - planks).abs() < 0.01, "{ice}, {planks}");
+    }
+
+    #[test]
     fn ice_around_a_ladder_holds_what_is_built_on_it_and_stops_what_falls() {
         let (mut sim, p, becomes) = around(Block::Ladder);
         let mut on_it = |top: f32, ice: f32| {

@@ -10,7 +10,6 @@ use crate::places::same;
 use crate::players::Someone;
 use crate::sleds::Sled;
 use crate::walker;
-use crate::water::FULL;
 use crate::{Block, Inventory, Point, Sim, World};
 use glam::IVec3;
 
@@ -117,9 +116,7 @@ impl Load {
     fn of(world: &World, thing: &dyn Heavy, footing: Footing) -> Option<Self> {
         let weight = thing.heaviness();
         // On a block that sticks out of the ice around it, that doesn't bear anything.
-        let is_over_ice = |p: IVec3, body: &Body| {
-            body.pos.y > p.y as f32 + FULL + 0.05 && world.at(p).is_some_and(|block| world.is_iced_with(p, block))
-        };
+        let is_over_ice = |p: IVec3, body: &Body| world.is_over_ice(p, body.pos.y);
         let on: Vec<(IVec3, f32, bool)> = match footing {
             Footing::Under(bodies) => {
                 let mut on = Vec::new();

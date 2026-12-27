@@ -5,7 +5,6 @@ use crate::animals::Kind;
 use crate::body::Body;
 use crate::generate::WATER_LEVEL;
 use crate::songs::Song;
-use crate::water::FULL;
 use crate::{Block, Item, Point, Sim, TICK, World};
 use glam::{IVec3, Vec3};
 use serde::{Deserialize, Serialize};
@@ -205,7 +204,7 @@ impl Material {
         // Fences are higher than their cell.
         let ground = [on, on - IVec3::Y].into_iter().find(|&p| world.is_firm(p) || world.snow_at(p).is_some())?;
         // On the ice around a block, and not on top of that.
-        let ice = world.ice_shape(ground).filter(|_| pos.y < ground.y as f32 + FULL + 0.05);
+        let ice = world.ice_shape(ground).filter(|_| !world.is_over_ice(ground, pos.y));
         if ice.is_some() { Self::of(Block::Ice) } else { Self::of(world.at(ground)?) }
     }
 }
