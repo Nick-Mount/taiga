@@ -85,11 +85,13 @@ pub(super) struct Section {
     pub(super) warmth: Warmth,
     /// Sweeps since something noticeable last touched it.
     unused: u32,
+    /// Whether it began before it was known how warm the ground is there, so as cold as the air.
+    is_groundless: bool,
 }
 
 impl Section {
     pub(super) fn new(temperatures: Vec<u32>, extra: Vec<f32>) -> Self {
-        Self { warmth: Warmth::new(temperatures, extra), unused: 0 }
+        Self { warmth: Warmth::new(temperatures, extra), unused: 0, is_groundless: false }
     }
 }
 
@@ -255,14 +257,24 @@ impl Blocks {
             rest.extend(reached.filter(|s| (0..HEIGHT / SIZE).contains(&s.y) && is_loaded(s)).map(settled));
         }
         let rest = rest.difference(&first).map(|s| (*s, false));
+        let is_between_sweeps = self.sweep.left.is_empty() && self.sweep.done.is_empty();
         let mut new = 0;
         for (s, is_first) in first.iter().map(|s| (*s, true)).chain(rest) {
+            let pos = ChunkPos::new(s.x, s.z);
+            let is_groundless = !world.knows_ground(pos);
+            let unheated = |c: IVec3| world.unheated(weather, s * SIZE + c);
             if let Some(section) = self.sections.get_mut(&s) {
                 section.unused = 0;
-            } else if (is_first || new < NEW) && world.knows_ground(ChunkPos::new(s.x, s.z)) {
+                // A sweep that's under way would undo it.
+                if section.is_groundless && !is_groundless && is_between_sweeps {
+                    let extra = std::mem::take(&mut section.warmth.extra);
+                    *section =
+                        Section::new(cells(0, SIZE).map(|c| pack(unheated(c) + extra[index(c)])).collect(), extra);
+                }
+            } else if (is_first || new < NEW) && world.chunk(pos).is_some() {
                 new += usize::from(!is_first);
-                let temperatures = cells(0, SIZE).map(|c| pack(world.unheated(weather, s * SIZE + c))).collect();
-                self.sections.insert(s, Section::new(temperatures, vec![0.0; CELLS]));
+                let temperatures = cells(0, SIZE).map(|c| pack(unheated(c))).collect();
+                self.sections.insert(s, Section { is_groundless, ..Section::new(temperatures, vec![0.0; CELLS]) });
             }
         }
     }

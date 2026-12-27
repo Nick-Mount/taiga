@@ -678,16 +678,31 @@ mod tests {
     }
 
     #[test]
-    fn land_is_not_simulated_before_its_ground_is_known() {
-        let (mut sim, pos) = closed();
+    fn land_that_is_simulated_before_its_ground_is_known_gets_as_warm_as_that() {
+        let mut sim = made::sim(1, 2);
+        let pos = sim.world.prepare(8, 8).floor().as_ivec3() - IVec3::Y * 3;
+        while sim.weather().outdoors(pos.as_vec3()) > sim.world.ground_at(pos).expect("it's ground") - 5.0 {
+            sim.time += 0.1 * crate::DAY;
+            assert!(sim.time < crate::climate::YEAR, "there's a winter");
+        }
+        sim.world.set(pos, Block::Air);
+        let wall = pos - IVec3::Y;
         let body = Warm { pos, heat: PLAYER_HEAT, flame: None, smoke: 0.0, in_burrow: false, waits: false };
-        let grounds = std::mem::take(&mut sim.world.grounds);
-        let mut heat = Heat::default();
-        pass(&mut heat, &sim, 10, &[pos], &[body]);
-        assert!(heat.blocks.sections.is_empty());
-        sim.world.grounds = grounds;
-        pass(&mut heat, &sim, 10, &[pos], &[body]);
-        assert!(!heat.blocks.sections.is_empty());
+        let body = Warm { pos, heat: PLAYER_HEAT, flame: None, smoke: 0.0, in_burrow: false, waits: false };
+        let [always, late] = [true, false].map(|is_known| {
+            let mut heat = Heat::default();
+            let grounds = std::mem::take(&mut sim.world.grounds);
+            if is_known {
+                sim.world.grounds = grounds;
+                pass(&mut heat, &sim, 20, &[pos], &[body]);
+            } else {
+                pass(&mut heat, &sim, 20, &[pos], &[body]);
+                sim.world.grounds = grounds;
+            }
+            pass(&mut heat, &sim, 20, &[pos], &[body]);
+            heat.blocks.at(wall).expect("it's simulated")
+        });
+        assert!((always - late).abs() < 0.5, "{always} {late}");
     }
 
     #[test]
