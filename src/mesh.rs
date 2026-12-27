@@ -360,9 +360,7 @@ impl Padded {
 
     /// Whether a block can't be seen from anywhere, like most that are underground.
     fn is_walled_in(&self, p: IVec3, block: Block) -> bool {
-        // Those who are down in loose snow see what's in it.
-        let hides = |next: Block| next.is_opaque() && (next != Block::Snow || block == Block::Snow);
-        block.is_opaque() && FACES.iter().all(|face| hides(self.get(p + face.0)))
+        block.is_opaque() && FACES.iter().all(|face| hides(self.get(p + face.0), block))
     }
 
     fn sees_sky(&self, p: IVec3) -> bool {
@@ -388,6 +386,11 @@ impl Padded {
     fn is_by_cut(&self, front: IVec3, right: IVec3, up: IVec3) -> bool {
         self.light.has_cut && (-1..=1).any(|r| (-1..=1).any(|u| light::is_cut(self.get(front + right * r + up * u))))
     }
+}
+
+/// Whether what's in front of a side of a block hides that. Those who are down in loose snow see what's in it.
+fn hides(front: Block, block: Block) -> bool {
+    front.is_opaque() && (front != Block::Snow || block == Block::Snow)
 }
 
 /// The cell that an eighth of one is in. Those are counted in half blocks.
@@ -712,8 +715,7 @@ fn add_block(mesh: &mut Mesh, blocks: &Padded, chunk: ChunkPos, p: IVec3, block:
             None
         };
         let into = lowest.filter(|&y| blocks.has_water(p + out - IVec3::Y * y));
-        // Those who are down in loose snow see what's in it.
-        let hidden = front.is_opaque() && (front != Block::Snow || block == Block::Snow);
+        let hidden = hides(front, block);
         let shows_under = is_water && out.y > 0 && front.is_opaque() && has_gap_over(blocks, p);
         let in_pane = block == Block::Glass && front == Block::Glass;
         if (hidden && !shows_under) || in_pane || (is_by_water && !steps) {
