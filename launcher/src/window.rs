@@ -57,7 +57,7 @@ pub fn run(context: Context, app: App) -> Result<(), String> {
 }
 
 impl Launcher {
-    fn open(&self, events: &ActiveEventLoop) -> Result<Shown, String> {
+    fn open(&mut self, events: &ActiveEventLoop) -> Result<Shown, String> {
         let icon = image::load_from_memory(include_bytes!("../icon.png")).expect("it's a picture").into_rgba8();
         let (width, height) = icon.dimensions();
         let look = Window::default_attributes()
