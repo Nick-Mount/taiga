@@ -30,3 +30,15 @@ cargo run --release -- bench --fly 25 --seconds 20
 
 - It tells how much of the land was there, near and far, besides how long frames took. `--known true` flies over land that was made before.
 - When there's a limit on how much of the CPU a program gets, everything stops for a while once it's used up. Give it whole cores instead, with `taskset`.
+
+# Timing frames
+
+How long frames take in a saved world, on the processor and on the graphics card:
+
+```
+cargo run --release -- bench --save SAVE --size 3840,2160 --view-distance 2048 --seconds 20
+```
+
+- It plays a copy, so the save stays as it is. The player walks in circles: `--walk false` has them stand still, and `--fly 6` takes them out over the land.
+- What the graphics card takes for each part of a frame is measured even when nothing waits for it. Frames are late once either it or the processor takes longer than a frame.
+- With `--frame-rate 1000`, nothing waits for the screen, which shows how many frames there could be.

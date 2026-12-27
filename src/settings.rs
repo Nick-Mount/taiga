@@ -174,6 +174,8 @@ pub struct Identity {
     pub address: String,
     /// None until they've made one.
     pub character: Option<Character>,
+    /// Where that's kept, with the key beside it.
+    pub file: PathBuf,
 }
 
 impl Identity {
@@ -195,6 +197,7 @@ impl Identity {
             was: new(),
             address: String::new(),
             character: None,
+            file: file.into(),
         })
     }
 
@@ -216,12 +219,12 @@ impl Identity {
             character
         });
         let address = find("Address").unwrap_or_default().trim().into();
-        (was != UNNAMED).then_some(Self { key, was, address, character })
+        (was != UNNAMED).then_some(Self { key, was, address, character, file: file.into() })
     }
 
     /// What others can know them by. Only once it's saved, or they'd be someone else the next time.
     pub fn id_to_share(&self) -> io::Result<PlayerId> {
-        self.id_once_saved(&identity_file())
+        self.id_once_saved(&self.file)
     }
 
     fn id_once_saved(&self, file: &Path) -> io::Result<PlayerId> {
@@ -229,7 +232,7 @@ impl Identity {
     }
 
     pub fn save(&self) -> io::Result<()> {
-        self.save_to(&identity_file())
+        self.save_to(&self.file)
     }
 
     fn save_to(&self, file: &Path) -> io::Result<()> {
@@ -312,8 +315,13 @@ mod tests {
         let key = Key::from_secret([7; 32]);
         // Also without a name, or they'd be asked again.
         for character in [character, Character::default()] {
-            let identity =
-                Identity { key: key.clone(), was: PlayerId(7), address: String::new(), character: Some(character) };
+            let identity = Identity {
+                key: key.clone(),
+                was: PlayerId(7),
+                address: String::new(),
+                character: Some(character),
+                file: file.clone(),
+            };
             identity.save_to(&file).unwrap();
             assert_eq!(Identity::load_from(&file), identity);
         }
