@@ -20,6 +20,7 @@
 
 mod blocks;
 mod flames;
+mod full;
 mod ground;
 mod passing;
 pub mod report;
@@ -28,6 +29,7 @@ mod sideways;
 mod water;
 
 pub(crate) use flames::{FIRE_HEAT, PLAYER_HEAT, TORCH_HEAT};
+pub use full::Off;
 pub(crate) use ground::{Far, Ground};
 pub use passing::lets_air_by;
 pub(crate) use passing::{AIR_RESISTANCE, SIDES, WATER_MASS};
@@ -481,6 +483,9 @@ impl Sim {
         let weather = self.weather();
         let warm: Vec<_> = self.warm().collect();
         let grows = self.crops.keys().copied().chain(self.world.roofed_bushes()).collect::<Vec<_>>().into_iter();
+        if let Some(full) = &mut self.full_heat {
+            full.tick(&self.world, &heads, grows.clone(), &warm, &weather, dt);
+        }
         self.heat.tick(&self.world, &heads, grows, &warm, &weather, dt);
         self.each(|sim| sim.heat.feel(&sim.world, sim.player.pos, sim.player.head(), &weather));
         self.warm_water();
@@ -492,6 +497,9 @@ impl Sim {
     pub(crate) fn go_on_with_heat(&mut self) {
         let weather = self.weather();
         self.heat.blocks.go_on(&self.world, &weather);
+        if let Some(full) = &mut self.full_heat {
+            full.blocks.go_on(&self.world, &weather);
+        }
     }
 
     /// How warm it feels in a place, to any animal, if it's dry there.
@@ -503,11 +511,14 @@ impl Sim {
     /// For a block that was just placed, or fell there. It's cold, or else digging out and placing blocks would warm a
     /// room for free.
     pub(crate) fn chill(&mut self, p: IVec3) {
-        if self.world.at(p).is_some_and(Block::is_any_ice) {
-            // It's always that cold while it's carried.
-            self.heat.set(p, 0.0);
-        } else if self.world.at(p).is_some_and(|b| !lets_air_by(b)) {
-            self.heat.chill(p, self.weather().outdoors(p.as_vec3()));
+        let weather = self.weather();
+        for heat in [&mut self.heat].into_iter().chain(self.full_heat.as_deref_mut()) {
+            if self.world.at(p).is_some_and(Block::is_any_ice) {
+                // It's always that cold while it's carried.
+                heat.set(p, 0.0);
+            } else if self.world.at(p).is_some_and(|b| !lets_air_by(b)) {
+                heat.chill(p, weather.outdoors(p.as_vec3()));
+            }
         }
     }
 }

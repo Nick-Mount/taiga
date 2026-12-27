@@ -53,6 +53,7 @@ fn spreads(extra: f32) -> bool {
 }
 
 /// How warm everything in a cube of `SIZE` is.
+#[derive(Clone)]
 pub(super) struct Warmth {
     /// Where there's air, what that was in the last sweep.
     pub(super) temperatures: Vec<u32>,
@@ -79,6 +80,7 @@ impl Warmth {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Section {
     pub(super) warmth: Warmth,
     /// Sweeps since something noticeable last touched it.
@@ -121,6 +123,8 @@ pub(super) fn cells(from: i32, to: i32) -> impl Iterator<Item = IVec3> {
 /// The heat of blocks, wherever it's simulated.
 #[derive(Default)]
 pub(super) struct Blocks {
+    /// Simulate all land around rooms and fires, whether or not heat gets there: see `full.rs`.
+    pub(super) is_full: bool,
     /// By where they are in the middle of the world, counted in sections.
     pub(super) sections: HashMap<IVec3, Section>,
     sweep: Sweep,
@@ -182,6 +186,11 @@ pub(super) fn sections_touching<'a>(all: impl Iterator<Item = &'a IVec3>) -> Has
     near.filter(|s| (0..HEIGHT / SIZE).contains(&s.y)).collect()
 }
 
+/// A section and all that touch it.
+fn cells_around(s: IVec3) -> impl Iterator<Item = IVec3> {
+    cells(-1, 2).map(move |c| s + c)
+}
+
 /// Those that are simulated for fires in these cells.
 fn sections_around<'a>(all: impl Iterator<Item = &'a IVec3>) -> HashSet<IVec3> {
     let corners = all.flat_map(|&p| cells(0, 2).map(move |c| section_of(p + (c * 2 - 1) * MARGIN)));
@@ -230,6 +239,12 @@ impl Blocks {
             rooms.iter().filter(|r| spreads(r.extra)).partition(|r| at_once.iter().any(|p| r.cells.contains(p)));
         let mut first = sections_touching(first.iter().flat_map(|r| &r.cells));
         first.extend(sections_around(open_fires.iter()));
+        if self.is_full {
+            let cells = rooms.iter().flat_map(|r| &r.cells).chain(open_fires);
+            let near: HashSet<_> = cells.map(|&p| section_of(p)).collect();
+            let around = near.iter().flat_map(|&s| cells_around(s));
+            first.extend(around.filter(|s| (0..HEIGHT / SIZE).contains(&s.y)).map(settled));
+        }
         let mut rest = sections_touching(rest.iter().flat_map(|r| &r.cells));
         rest.extend(sunny.iter().map(|&p| section_of(p)));
         let is_loaded = |s: &IVec3| world.chunk(ChunkPos::new(s.x, s.z)).is_some();

@@ -166,6 +166,7 @@ const _: fn(Sim) = |sim| {
         // Told in their own ways.
         world: _,
         heat: _,
+        full_heat: _,
         animals: _,
         noises: _,
         chests: _,
