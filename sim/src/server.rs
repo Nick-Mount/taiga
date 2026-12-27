@@ -466,12 +466,10 @@ impl Took {
     }
 }
 
-/// What the log says when someone came or left, with how many are there now.
-fn logged(what: &str, count: usize) -> String {
-    match count {
-        0 => format!("{what} The world waits until someone's there."),
-        _ => format!("{what} Playing now: {count}."),
-    }
+/// What the log says when someone came or left, with how many play now. The world also goes on for those who still load.
+fn logged(what: &str, playing: usize, waits: bool) -> String {
+    let now = if waits { "The world waits until someone's there.".into() } else { format!("Playing now: {playing}.") };
+    format!("{what} {now}").trim_start().into()
 }
 
 /// What to call someone who's here.
@@ -876,6 +874,9 @@ impl Server {
         if let Some(left) = left {
             self.log(&left);
             self.say(Said::Event(left));
+        } else if self.connections.is_empty() {
+            // The last to go was still loading, so it wasn't said that they came.
+            self.log("");
         }
         if self.connections.is_empty()
             && let Err(error) = self.finish_saving()
@@ -892,7 +893,8 @@ impl Server {
     /// Say what happened, if it's a server without a game.
     fn log(&self, what: &str) {
         if self.here().is_none() {
-            eprintln!("{}", logged(what, self.connections.len()));
+            let playing = self.connections.iter().filter(|c| c.has_come).count();
+            eprintln!("{}", logged(what, playing, self.connections.is_empty()));
         }
     }
 
@@ -1062,8 +1064,11 @@ mod tests {
 
     #[test]
     fn the_log_says_who_came_or_left_and_how_many_are_there() {
-        assert_eq!(logged("Zoë joined.", 2), "Zoë joined. Playing now: 2.");
-        assert_eq!(logged("Zoë left.", 0), "Zoë left. The world waits until someone's there.");
+        assert_eq!(logged("Zoë joined.", 2, false), "Zoë joined. Playing now: 2.");
+        assert_eq!(logged("Zoë left.", 0, true), "Zoë left. The world waits until someone's there.");
+        // Someone else still loads, and then gives up.
+        assert_eq!(logged("Zoë left.", 0, false), "Zoë left. Playing now: 0.");
+        assert_eq!(logged("", 0, true), "The world waits until someone's there.");
     }
 
     #[test]
