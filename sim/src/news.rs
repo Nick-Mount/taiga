@@ -217,6 +217,8 @@ const _: fn(Sim) = |sim| {
         hurt_by: _,
         steps: _,
         uses: _,
+        blows: _,
+        past: _,
         told_uses: _,
         held: _,
         doing: _,

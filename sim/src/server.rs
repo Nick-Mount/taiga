@@ -479,8 +479,8 @@ struct Connection {
     /// Whether they don't have all that they need yet.
     loading: bool,
     teller: Teller,
-    /// What the player does that's yet to be done.
-    todo: VecDeque<Action>,
+    /// What the player does that's yet to be done, and how much news they had seen then.
+    todo: VecDeque<(Action, u64)>,
     /// How many actions have been done.
     heard: u64,
     /// How many steps were left at least in the last so many ticks, and how many to take besides the next.
@@ -538,17 +538,18 @@ impl Connection {
     }
 
     fn steps_left(&self) -> usize {
-        self.todo.iter().filter(|action| matches!(action, Action::Step { .. })).count()
+        self.todo.iter().filter(|(action, _)| matches!(action, Action::Step { .. })).count()
     }
 
     /// Do what the player did up to and with their next so many steps. They take those in the next tick.
     fn act(&mut self, sim: &mut Sim, mut steps: usize) {
         while steps > 0
-            && let Some(action) = self.todo.pop_front()
+            && let Some((action, seen)) = self.todo.pop_front()
         {
             self.heard += 1;
             steps -= usize::from(matches!(action, Action::Step { .. }));
-            sim.act(&action);
+            // There's news for each tick.
+            sim.act_seeing(&action, self.told.saturating_sub(seen) as u32);
         }
     }
 
@@ -760,7 +761,11 @@ impl Server {
         self.next += tick;
         if now > self.next + tick * MAX_BEHIND as u32 {
             // Only as far as the client here has already gone.
-            self.next = now.saturating_sub(tick * self.steps_left() as u32);
+            let next = now.saturating_sub(tick * self.steps_left() as u32);
+            let late = std::mem::replace(&mut self.next, next);
+            // Others went on meanwhile, and would be that much ahead from then on.
+            let lost = (self.next.saturating_sub(late).as_secs_f32() / TICK) as usize;
+            self.connections.iter_mut().filter(|c| c.client != HERE).for_each(|c| c.spare += lost);
         }
         true
     }
@@ -899,7 +904,7 @@ impl Server {
             Request::Frame { paused, seen } => {
                 (connection.paused, connection.seen) = (paused, Some(seen.min(connection.told)))
             }
-            Request::Act(action) => connection.todo.push_back(action),
+            Request::Act(action) => connection.todo.push_back((action, connection.seen.unwrap_or(connection.told))),
             Request::Ask(question) => connection.questions.push(question),
             Request::Finish { .. } if !is_here => {
                 connection.finished = Some(Ok(()));

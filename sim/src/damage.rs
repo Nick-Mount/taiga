@@ -144,35 +144,47 @@ fn budges(animal: &Animal) -> f32 {
 }
 
 impl Sim {
-    /// The first one alive that's this way from a point, and how far, but for those that are `spared`.
+    /// The first one alive that was this way from a point so many ticks ago, and how far, but for those that are `spared`.
     pub(crate) fn first_hit(
         &self,
         from: Point,
         direction: Vec3,
+        ago: u32,
         spared: impl Fn(Victim) -> bool,
     ) -> Option<(Victim, f32)> {
         let animals = self.animals.all.iter().enumerate().filter(|(_, a)| !a.is_dead());
-        let animals = animals.filter_map(|(i, a)| Some((Victim::Animal(i), a.hit(from, direction)?)));
-        let players = self.those_up().filter_map(|p| Some((Victim::Player(p.id), p.hit(from, direction)?)));
+        // Rather than put them back to where they were, it comes from as far off.
+        let from = |who: Victim| from + self.moved_since(who, ago);
+        let animals = animals.map(|(i, a)| (Victim::Animal(i), a));
+        let animals = animals.filter_map(|(who, a)| Some((who, a.hit(from(who), direction)?)));
+        let players = self.those_up().map(|p| (Victim::Player(p.id), p));
+        let players = players.filter_map(|(who, p)| Some((who, p.hit(from(who), direction)?)));
         animals.chain(players).filter(|(who, _)| !spared(*who)).min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
-    /// The first one that something hits as it flies from one point to another, and how far that is.
+    /// The first one that something hits as it flies from one point to another, by where they were so many ticks ago, and how
+    /// far that is.
     pub(crate) fn hit_between(
         &mut self,
         from: Point,
         to: Point,
+        ago: u32,
         spared: impl Fn(&Self, Victim) -> bool,
     ) -> Option<(Victim, f32)> {
-        self.animals.single_out(from, to);
+        self.animals.single_out(from, to, ago);
         let direction = (to - from).normalize_or_zero();
-        self.first_hit(from, direction, |who| spared(self, who)).filter(|hit| hit.1 <= from.distance(to))
+        self.first_hit(from, direction, ago, |who| spared(self, who)).filter(|hit| hit.1 <= from.distance(to))
     }
 
     /// Whom the player would hit, if they can reach them.
     pub fn victim_in_reach(&self) -> Option<Victim> {
+        self.victim_seen(0)
+    }
+
+    /// The same by where everyone was so many ticks ago.
+    pub(crate) fn victim_seen(&self, ago: u32) -> Option<Victim> {
         let (eye, direction) = (self.player.eye(1.0), self.player.look_direction());
-        let (who, distance) = self.first_hit(eye, direction, |who| who == Victim::Player(self.id))?;
+        let (who, distance) = self.first_hit(eye, direction, ago, |who| who == Victim::Player(self.id))?;
         (distance <= self.weapon_reach() && is_clear(&self.world, eye, eye + direction * distance)).then_some(who)
     }
 
