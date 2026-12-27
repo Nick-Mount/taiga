@@ -3,7 +3,7 @@
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 /// What a frame is made of, in the order it's drawn in. Each is timed from when the one before it is done.
-pub const PARTS: [&str; 8] = [
+pub const PARTS: [&str; 9] = [
     "hand",
     "chunks",
     "creatures and items",
@@ -11,6 +11,8 @@ pub const PARTS: [&str; 8] = [
     "far view",
     "sky",
     "water, rain, smoke",
+    // Four samples for each pixel are made into one. That's done as its pass ends, so after what's drawn in it.
+    "smoothing edges",
     "frost and HUD",
 ];
 const COUNT: u32 = PARTS.len() as u32 + 1;
@@ -78,9 +80,32 @@ impl GpuTimes {
         let of_frame = |buffer: wgpu::Buffer| {
             let bytes = buffer.get_mapped_range(..).expect("it's mapped");
             let at: Vec<u64> = bytes.chunks_exact(8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).collect();
-            // Parts overlap, so one may be done before the one before it.
-            std::array::from_fn(|i| at[i + 1].saturating_sub(at[i]) as f32 * self.period / 1e6)
+            apart(&at).map(|steps| steps as f32 * self.period / 1e6)
         };
         self.ready.try_iter().map(of_frame).collect()
+    }
+}
+
+/// How long each part took, by when the GPU was done with what's before it and with it. Parts may overlap. One that's done
+/// before the one before it took nothing, and the next is timed from the latest so far, so that they add up to the whole.
+fn apart(done: &[u64]) -> [u64; PARTS.len()] {
+    let mut latest = done[0];
+    std::array::from_fn(|i| {
+        let before = latest;
+        latest = latest.max(done[i + 1]);
+        latest - before
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parts_add_up_to_the_whole_frame_if_they_overlap() {
+        let done = [5, 15, 10, 25, 25, 26, 30, 31, 35, 40];
+        let parts = apart(&done);
+        assert_eq!(parts, [10, 0, 10, 0, 1, 4, 1, 4, 5]);
+        assert_eq!(parts.iter().sum::<u64>(), 40 - 5);
     }
 }

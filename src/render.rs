@@ -1144,12 +1144,13 @@ impl Renderer {
                 ..Default::default()
             });
             start(&mut pass);
+            done(&mut pass, 8);
             pass.set_pipeline(self.pipelines.of(Kind::Cold));
             pass.draw(0..3, 0..1);
             pass.set_bind_group(1, &self.depth_bind_group, &[]);
             pass.set_pipeline(self.pipelines.of(Kind::Hud));
             draw(&mut pass, &hud);
-            done(&mut pass, 8);
+            done(&mut pass, 9);
         }
         if let Some(times) = &self.gpu_times {
             times.finish(&self.device, &mut encoder);
