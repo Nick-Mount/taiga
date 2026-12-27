@@ -708,22 +708,25 @@ impl Renderer {
         self.near_settled = self.near_distance == most;
 
         let now = Instant::now();
+        let is_near = |pos: ChunkPos| pos.distance_squared(here) <= 2;
         // Blocks also decide how those next to them look, which can be in the next chunk, and how far light gets.
         for change in world.changes_for(&mut self.log) {
-            let due = if change.gradual && self.adds_up { now + GRADUAL } else { now };
             let reach = if change.relit { light::REACH } else { 1 };
-            for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx * reach, dz * reach))) {
-                let pos = ChunkPos::of_block(change.at.x + dx, change.at.z + dz);
+            let around = (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx * reach, dz * reach)));
+            let reached = around.map(|(dx, dz)| ChunkPos::of_block(change.at.x + dx, change.at.z + dz));
+            // All that meet there are drawn anew at once if one is near, or there'd be a gap in the snow between them.
+            let waits = change.gradual && self.adds_up && !reached.clone().any(is_near);
+            let due = if waits { now + GRADUAL } else { now };
+            for pos in reached {
                 outdate(&mut self.stale, pos, due);
                 self.lands_on.forget(pos);
             }
         }
         self.stale.retain(|pos, _| self.chunks.contains_key(pos) || self.meshing.contains(pos));
         self.drawn_anew.retain(|_, at| at.elapsed().as_secs_f32() < ADD_UP);
+        hurry(&mut self.stale, now, is_near);
         // Nearest first, so that what the player does shows right away.
-        let is_near = |pos: ChunkPos| pos.distance_squared(here) <= 2;
-        let mut stale: Vec<_> =
-            self.stale.iter().filter(|(pos, due)| is_near(**pos) || **due <= now).map(|(&pos, _)| pos).collect();
+        let mut stale: Vec<_> = self.stale.iter().filter(|(_, due)| **due <= now).map(|(&pos, _)| pos).collect();
         stale.sort_by_key(|pos| pos.distance_squared(here));
         for pos in stale {
             // One at a time, or an older mesh might arrive last.
@@ -846,7 +849,9 @@ impl Renderer {
 
     /// Whether every chunk that can be drawn, will be.
     pub fn is_settled(&self) -> bool {
-        let near = self.meshing.is_empty() && self.stale.is_empty() && self.near_settled;
+        // What waits to add up may go on forever.
+        let now = Instant::now();
+        let near = self.meshing.is_empty() && self.stale.values().all(|due| *due > now) && self.near_settled;
         near && self.far.is_settled() && self.cover.is_known()
     }
 
@@ -1279,6 +1284,17 @@ fn may_draw_anew(is_near: bool, meshing: usize, just_was: bool) -> bool {
 /// Have a chunk drawn anew from some time on, or sooner if it was to be.
 fn outdate(stale: &mut HashMap<ChunkPos, Instant>, pos: ChunkPos, due: Instant) {
     stale.entry(pos).and_modify(|other| *other = due.min(*other)).or_insert(due);
+}
+
+/// Those that the player came near to don't wait any longer, nor do those beside them, so that they still meet.
+fn hurry(stale: &mut HashMap<ChunkPos, Instant>, now: Instant, is_near: impl Fn(ChunkPos) -> bool) {
+    let waiting: Vec<_> =
+        stale.iter().filter(|(pos, due)| is_near(**pos) && **due > now).map(|(&pos, _)| pos).collect();
+    for pos in waiting {
+        for beside in (-1..=1).flat_map(|x| (-1..=1).map(move |z| ChunkPos::new(pos.x + x, pos.z + z))) {
+            stale.entry(beside).and_modify(|due| *due = now.min(*due));
+        }
+    }
 }
 
 /// Start the threads that turn chunks into meshes.
@@ -1776,6 +1792,18 @@ mod tests {
         outdate(&mut stale, pos, now);
         outdate(&mut stale, pos, now + GRADUAL);
         assert_eq!(stale[&pos], now);
+    }
+
+    #[test]
+    fn what_the_player_comes_near_to_is_drawn_along_with_what_is_beside_it() {
+        let (now, later) = (Instant::now(), Instant::now() + GRADUAL);
+        let mut stale: HashMap<_, _> = (0..5).map(|x| (ChunkPos::new(x, 0), later)).collect();
+        hurry(&mut stale, now, |pos| pos.x <= 1);
+        assert_eq!([0, 1, 2, 3, 4].map(|x| stale[&ChunkPos::new(x, 0)] <= now), [true, true, true, false, false]);
+        // Those beside them don't hurry others in turn.
+        hurry(&mut stale, now, |pos| pos.x <= 1);
+        assert_eq!(stale[&ChunkPos::new(3, 0)], later);
+        assert_eq!(stale.len(), 5, "nothing else becomes stale");
     }
 
     #[test]
