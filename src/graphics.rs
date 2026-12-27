@@ -1,10 +1,10 @@
 //! Which graphics card draws the game, and whether there's a faster one that should.
 
-use crate::hud::{LETTER, Painter, SHADE, Screen, WHITE, YELLOW};
-use crate::menu::Page;
+use taiga_sim::chat::Said;
 use wgpu::{Backends, DeviceType};
 
-const ROW: f32 = 13.0;
+/// How many letters of a line fit across the smallest window.
+const LONGEST: usize = 66;
 
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Graphics {
@@ -43,35 +43,23 @@ impl Graphics {
         Self { card: used.name, missed }
     }
 
-    /// Tell of a faster card at the bottom of the main menu, where the game starts.
-    pub fn paint(&self, ui: &mut Painter, screen: &Screen) {
-        let Screen::Menu(menu) = screen else { return };
-        if !matches!(menu.page(), Page::Main) {
-            return;
-        }
-        let lines = self.warning();
-        let fit = (ui.size.x / LETTER) as usize - 3;
-        let widest = lines.iter().map(|line| line.chars().count().min(fit)).max().unwrap_or(0) as f32 * LETTER;
-        let height = lines.len() as f32 * ROW;
-        let (left, top) = (((ui.size.x - widest) / 2.0).round(), ui.size.y - height - 6.0);
-        if !lines.is_empty() {
-            ui.rect(left - 6.0, top - 4.0, widest + 12.0, height + 4.0, SHADE);
-        }
-        for (row, line) in lines.iter().enumerate() {
-            let line: String = line.chars().take(fit).collect();
-            ui.text(left, top + row as f32 * ROW, &line, if row == 0 { YELLOW } else { WHITE });
-        }
-    }
-
-    fn warning(&self) -> Vec<String> {
+    /// What the main menu says of a faster card, if there is one.
+    pub fn warning(&self) -> Vec<String> {
         self.missed.as_ref().map_or_else(Vec::new, |missed| {
-            vec![
+            let lines = [
                 "The game isn't using your fast graphics card".into(),
                 format!("Using: {}", self.card),
                 format!("Should be: {}", missed.name),
                 missed.why.into(),
-            ]
+            ];
+            lines.map(|line| line.chars().take(LONGEST).collect()).to_vec()
         })
+    }
+
+    /// The same in the chat, for those who don't come by the main menu.
+    pub fn told(&self) -> Option<Said> {
+        let missed = self.missed.as_ref()?;
+        Some(Said::Event(format!("The game isn't using your fast graphics card, {}, but {}.", missed.name, self.card)))
     }
 }
 
@@ -129,7 +117,7 @@ fn plugged_in() -> Vec<Card> {
 fn card(ids: &str, vendor: &str, id: &str) -> Option<Card> {
     // Of the others, it isn't known if they're fast. They share a driver with the slow ones, so they're rarely missed.
     let (maker, kind) = match vendor {
-        "10de" => ("NVIDIA", DeviceType::DiscreteGpu),
+        "10de" if is_recent(u16::from_str_radix(id, 16).ok()?) => ("NVIDIA", DeviceType::DiscreteGpu),
         "1002" => ("AMD", DeviceType::IntegratedGpu),
         "8086" => ("Intel", DeviceType::IntegratedGpu),
         _ => return None,
@@ -146,9 +134,17 @@ fn card(ids: &str, vendor: &str, id: &str) -> Option<Card> {
     Some(Card { name: format!("{maker} {model}"), kind, why: "Its driver is missing or doesn't work." })
 }
 
+/// Whether an NVIDIA card is of 2012 or later, by its number. The game can't use those before, whatever the driver: they
+/// have no Vulkan.
+#[cfg(any(target_os = "linux", test))]
+fn is_recent(id: u16) -> bool {
+    matches!(id, 0x0fc0..=0x103f | 0x1180..=0x11ff | 0x1280..)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hud::{LETTER, SMALLEST};
 
     const IDS: &str = "# List
 1002  Advanced Micro Devices, Inc. [AMD/ATI]
@@ -180,12 +176,28 @@ mod tests {
     }
 
     #[test]
+    fn only_nvidia_cards_that_have_vulkan_are_missed() {
+        // The GeForce 210, GT 540M, GT 610 and GTX 560, and then the GT 640, GTX 680, GT 710 and RTX 3050.
+        assert!([0x0a65, 0x0df4, 0x104a, 0x1201].iter().all(|&id| !is_recent(id)));
+        assert!([0x0fc1, 0x1180, 0x128b, 0x25ac].iter().all(|&id| is_recent(id)));
+    }
+
+    #[test]
+    fn the_warning_fits() {
+        let missed = Missed { name: "N".repeat(100), why: "" };
+        let warning = Graphics { card: "C".repeat(100), missed: Some(missed) }.warning();
+        assert!(warning.iter().all(|line| (line.len() + 2) as f32 * LETTER <= SMALLEST.0 as f32));
+        assert!(Graphics::default().warning().is_empty());
+    }
+
+    #[test]
     fn cards_without_a_driver_have_names() {
         let named = |ids, vendor, id| card(ids, vendor, id).map(|card| card.name);
         assert_eq!(named(IDS, "10de", "25ac"), Some("NVIDIA GeForce RTX 3050 6GB Laptop GPU".into()));
         assert_eq!(named(IDS, "8086", "a7a0"), Some("Intel Iris Xe Graphics".into()));
         assert_eq!(named(IDS, "10de", "ffff"), Some("NVIDIA graphics card".into()));
         assert_eq!(named("", "10de", "25ac"), Some("NVIDIA graphics card".into()));
+        assert_eq!(named(IDS, "10de", "0020"), None, "the game can't use it");
         assert_eq!(named(IDS, "1af4", "1050"), None, "it's a virtual machine's");
     }
 }

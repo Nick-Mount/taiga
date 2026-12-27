@@ -1246,6 +1246,9 @@ pub fn take(options: &mut Options) {
     renderer.debug = options.debug;
     let unmissed = || Graphics { card: adapter.get_info().name, missed: None };
     renderer.graphics = options.graphics.clone().unwrap_or_else(unmissed);
+    if let Some(Screen::Menu(menu)) = &mut options.hud {
+        menu.slow_card = renderer.graphics.warning();
+    }
     renderer.lists_players = options.lists_players;
     renderer.flow.renew();
     // It has no time to fade.

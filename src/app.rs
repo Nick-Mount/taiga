@@ -189,6 +189,8 @@ struct App {
     is_playing: bool,
     /// What was said in it.
     chat: Chat,
+    /// Whether it was told there which graphics card is used, if there's a faster one.
+    has_told_card: bool,
     audio: Audio,
     screen: Option<Screen>,
     /// What's held down, and what each was when it was pressed: the keyboard's layout may change before it's released.
@@ -311,6 +313,7 @@ impl App {
             client: Client::start(behind, load_radius, UNNAMED).expect("couldn't start a world"),
             is_playing: false,
             chat: Chat::default(),
+            has_told_card: false,
             audio,
             screen: None,
             keys: HashMap::new(),
@@ -441,6 +444,7 @@ impl App {
     fn tell_menu(&mut self, menu: &mut Menu) {
         (menu.is_guest, menu.is_paused) = (self.client.is_guest(), self.client.can_pause());
         menu.is_joining = self.joining.is_some();
+        menu.slow_card = self.screen.as_ref().map_or_else(Vec::new, |screen| screen.renderer.graphics.warning());
         menu.opens_in = self.opens.map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now()));
         menu.joins = self.joining.as_ref().and_then(|joining| Some(joining.to.as_ref()?.address.clone()));
         if let Some(lookout) = &mut self.lookout {
@@ -1297,6 +1301,10 @@ impl App {
             self.open_writing(at);
         }
         self.chat.hear(self.client.said());
+        if let Some(screen) = self.screen.as_ref().filter(|_| self.is_playing && !self.has_told_card) {
+            self.has_told_card = true;
+            self.chat.hear(screen.renderer.graphics.told().into_iter().collect());
+        }
         self.watch_friends();
         let mut mode = std::mem::replace(&mut self.mode, hud::Screen::Playing);
         if let hud::Screen::Menu(menu) = &mut mode {

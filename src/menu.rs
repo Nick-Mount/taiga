@@ -128,6 +128,8 @@ pub struct Menu {
     /// Whether typing goes to its seed, rather than its name.
     types_seed: bool,
     pub settings: Settings,
+    /// What the main menu says if a faster graphics card isn't used.
+    pub slow_card: Vec<String>,
     pub character: Character,
     /// The slider that's being dragged.
     dragged: Option<Setting>,
@@ -331,6 +333,7 @@ impl Menu {
             rules: Rules::default(),
             types_seed: false,
             settings,
+            slow_card: Vec::new(),
             character: Character::default(),
             dragged: None,
             selected,
@@ -897,6 +900,7 @@ impl Menu {
         }
         let warning = match self.page {
             Page::Crashed => CRASHED.map(String::from).to_vec(),
+            Page::Main => self.slow_card.clone(),
             _ => match &self.died {
                 Some(death) => vec![death.clone(), come_back(self.back_in())],
                 None => self.asked.as_ref().map_or_else(Vec::new, warning),
