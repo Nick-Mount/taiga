@@ -678,6 +678,19 @@ mod tests {
     }
 
     #[test]
+    fn land_is_not_simulated_before_its_ground_is_known() {
+        let (mut sim, pos) = closed();
+        let body = Warm { pos, heat: PLAYER_HEAT, flame: None, smoke: 0.0, in_burrow: false, waits: false };
+        let grounds = std::mem::take(&mut sim.world.grounds);
+        let mut heat = Heat::default();
+        pass(&mut heat, &sim, 10, &[pos], &[body]);
+        assert!(heat.blocks.sections.is_empty());
+        sim.world.grounds = grounds;
+        pass(&mut heat, &sim, 10, &[pos], &[body]);
+        assert!(!heat.blocks.sections.is_empty());
+    }
+
+    #[test]
     fn a_cellar_with_ice_in_it_stays_cold_with_nobody_there() {
         let (mut sim, pos) = closed();
         // At night, so that the sun on its roof doesn't warm it.

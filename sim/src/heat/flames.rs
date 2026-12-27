@@ -311,7 +311,8 @@ mod tests {
     /// Level ground, 9 blocks high in the air, with a roof of some block over it, and the heat that the sun gives each.
     fn sunlit(roof: Block, weather: &Weather) -> [f32; 2] {
         let mut world = made::world(1, 3);
-        let p = world.prepare(0, 0).floor().as_ivec3();
+        // In the middle of a chunk, as only its own ground is known.
+        let p = world.prepare(8, 8).floor().as_ivec3();
         for (x, z) in (-40..=40).flat_map(|x| (-40..=40).map(move |z| (x, z))) {
             (0..60).for_each(|y| world.set(p + IVec3::new(x, y, z), Block::Air));
             world.set(p + IVec3::new(x, 9, z), Block::Dirt);

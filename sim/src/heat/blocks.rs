@@ -259,7 +259,7 @@ impl Blocks {
         for (s, is_first) in first.iter().map(|s| (*s, true)).chain(rest) {
             if let Some(section) = self.sections.get_mut(&s) {
                 section.unused = 0;
-            } else if (is_first || new < NEW) && world.chunk(ChunkPos::new(s.x, s.z)).is_some() {
+            } else if (is_first || new < NEW) && world.knows_ground(ChunkPos::new(s.x, s.z)) {
                 new += usize::from(!is_first);
                 let temperatures = cells(0, SIZE).map(|c| pack(world.unheated(weather, s * SIZE + c))).collect();
                 self.sections.insert(s, Section::new(temperatures, vec![0.0; CELLS]));

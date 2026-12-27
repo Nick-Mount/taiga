@@ -231,6 +231,12 @@ impl World {
         }
     }
 
+    /// Whether it's known how warm the ground in a loaded chunk is. It isn't until that has caught up: until then it would seem as
+    /// cold as the air, and what begins to be simulated would stay that cold.
+    pub(super) fn knows_ground(&self, pos: ChunkPos) -> bool {
+        self.chunk(pos).is_some() && self.grounds.contains_key(&pos)
+    }
+
     /// How warm the ground is in a place, if there is any.
     pub(super) fn ground_at(&self, p: IVec3) -> Option<f32> {
         self.ground_in(p.x, p.z)?.at(p.y)
