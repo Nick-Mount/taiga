@@ -12,7 +12,7 @@ egui-winit = { version = "0.38", default-features = false, features = ["clipboar
 # Only the files of the fonts for longer texts. There is no 0.38 of it.
 epaint_default_fonts = { version = "0.37", features = ["monochrome_emoji_fonts"] }
 flate2 = "1"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 pollster = "1"
 pulldown-cmark = { version = "0.13", default-features = false }
 serde = { version = "1", features = ["derive"] }

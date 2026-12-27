@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 const UP: &str = "TAIGA_LAUNCHER_UP";
 /// How long it may take until it works, on a slow computer.
-const TOO_LONG: Duration = Duration::from_secs(40);
+pub const TOO_LONG: Duration = Duration::from_secs(40);
 const LOOKS: Duration = Duration::from_millis(20);
 
 /// This launcher's version. None if it isn't a release, which never updates itself.

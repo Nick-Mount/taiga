@@ -23,7 +23,7 @@ The sky is worth going out for now.
 - **The first paragraph** is shown under the name. Keep it to a sentence or two.
 - **The rest** is the patch notes, on a page of their own. They can have more pictures.
 
-A picture can be any that's in the repo. They can still be added on the release's page later, also by pasting them.
+A picture can be any that's in the repo. Of a GIF, the launcher only shows the first frame. They can still be added on the release's page later, also by pasting them.
 
 ## The launcher
 

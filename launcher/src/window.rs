@@ -32,10 +32,15 @@ struct Launcher {
     context: Context,
     app: App,
     shown: Option<Shown>,
+    /// When it has to be drawn again, if nothing happens before.
+    next: Option<Instant>,
 }
 
-/// How often to look whether it can be seen again.
-const HIDDEN: Duration = Duration::from_millis(200);
+/// How often to look what there is to do. Nothing says so while the window is hidden.
+const LOOKS: Duration = Duration::from_millis(200);
+
+/// And while nothing is going on.
+const RARELY_LOOKS: Duration = Duration::from_secs(30);
 
 /// How long a picture waits for what moves.
 const SETTLES: Duration = Duration::from_millis(700);
@@ -52,7 +57,7 @@ pub fn run(context: Context, app: App) -> Result<(), String> {
             let _ = changed.send_event(Changed);
         }
     });
-    let mut launcher = Launcher { context, app, shown: None };
+    let mut launcher = Launcher { context, app, shown: None, next: None };
     events.run_app(&mut launcher).map_err(|error| error.to_string())
 }
 
@@ -88,7 +93,8 @@ impl Launcher {
         Ok(Shown { window, surface, config, painter, input })
     }
 
-    fn draw(&mut self, events: &ActiveEventLoop) {
+    fn draw(&mut self) {
+        self.next = None;
         let Some(Shown { window, surface, config, painter, input }) = &mut self.shown else { return };
         let size = window.inner_size();
         // It has none while it's minimized.
@@ -106,8 +112,11 @@ impl Launcher {
                 window.request_redraw();
                 return;
             }
-            // Such as while the window is hidden. It's tried again now and then, as something may still have to be done.
-            _ => return events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + HIDDEN)),
+            // Such as while the window is hidden.
+            _ => {
+                self.next = Some(Instant::now() + LOOKS);
+                return;
+            }
         };
         let asked = input.take_egui_input(window);
         let view = texture.texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -119,12 +128,9 @@ impl Launcher {
         if next.is_zero() {
             window.request_redraw();
         } else {
-            events.set_control_flow(Instant::now().checked_add(next).map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+            self.next = Instant::now().checked_add(next);
         }
         self.app.was_shown();
-        if self.app.is_done() {
-            events.exit();
-        }
     }
 }
 
@@ -241,7 +247,7 @@ fn or_quit<T>(done: Result<T, String>) -> T {
 
 impl ApplicationHandler<Changed> for Launcher {
     fn resumed(&mut self, events: &ActiveEventLoop) {
-        if self.shown.is_none() {
+        if self.shown.is_none() && !self.app.has_played() {
             let shown = or_quit(self.open(events));
             shown.window.request_redraw();
             self.shown = Some(shown);
@@ -249,9 +255,29 @@ impl ApplicationHandler<Changed> for Launcher {
     }
 
     fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
-        if let (StartCause::ResumeTimeReached { .. }, Some(shown)) = (cause, &self.shown) {
+        let is_time = matches!(cause, StartCause::ResumeTimeReached { .. });
+        if is_time && self.next.is_some_and(|next| next <= Instant::now()) {
+            self.next = None;
+            if let Some(shown) = &self.shown {
+                shown.window.request_redraw();
+            }
+        }
+    }
+
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        let has_news = self.app.go_on();
+        if self.app.is_done() {
+            return events.exit();
+        }
+        if self.app.has_played() {
+            // It's closed, but something is still on its way.
+            (self.shown, self.next) = (None, None);
+        }
+        if let Some(shown) = self.shown.as_ref().filter(|_| has_news) {
             shown.window.request_redraw();
         }
+        let looks = Instant::now() + if self.app.is_restless() { LOOKS } else { RARELY_LOOKS };
+        events.set_control_flow(ControlFlow::WaitUntil(self.next.map_or(looks, |next| next.min(looks))));
     }
 
     fn user_event(&mut self, _: &ActiveEventLoop, _: Changed) {
@@ -263,7 +289,7 @@ impl ApplicationHandler<Changed> for Launcher {
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let Some(Shown { window, input, .. }) = &mut self.shown else { return };
         match event {
-            WindowEvent::RedrawRequested => self.draw(events),
+            WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::CloseRequested => events.exit(),
             event => {
                 if input.on_window_event(window, &event).repaint || matches!(event, WindowEvent::Resized(_)) {
@@ -317,6 +343,7 @@ pub fn picture(
         // Otherwise they pile up where they take long.
         painter.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|error| error.to_string())?;
         app.was_shown();
+        app.go_on();
         quiet += 1;
         if app.is_waiting() {
             (quiet_since, quiet) = (Instant::now(), 0);

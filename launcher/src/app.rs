@@ -56,6 +56,8 @@ struct Busy {
 }
 
 struct Picture {
+    /// It couldn't be had. It's asked for again once GitHub answers.
+    has_failed: bool,
     /// None until it's there, or if it can't be had.
     image: Option<Arc<RgbaImage>>,
     /// As big as it was last drawn, in the list of versions and in patch notes.
@@ -103,7 +105,14 @@ pub struct App {
     has_asked: bool,
     next_launcher: Option<Version>,
     asked_github: Instant,
-    is_done: bool,
+    /// The game has started, so there's nothing more to show.
+    has_played: bool,
+    /// Whether GitHub is being asked for the releases, or a newer launcher is on its way.
+    is_asking: bool,
+    is_updating: bool,
+    /// Whether the window has been drawn, and whether it has been told that this launcher works.
+    is_drawn: bool,
+    is_up: bool,
     news: Receiver<News>,
     tell: Sender<News>,
     /// How many things go on in the background.
@@ -145,6 +154,12 @@ fn system() -> &'static str {
     }
 }
 
+/// The launcher works once it has shown what GitHub said. After a while also without that: GitHub may take long, and the
+/// window may be hidden.
+fn is_surely_up(has_shown: bool, after: Duration) -> bool {
+    has_shown || after > SURELY_UP
+}
+
 fn megabytes(bytes: u64) -> String {
     format!("{:.0} MB", (bytes as f64 / 1e6).max(1.0))
 }
@@ -179,21 +194,52 @@ impl App {
             has_asked: false,
             next_launcher: None,
             asked_github: Instant::now(),
-            is_done: false,
+            has_played: false,
+            is_asking: false,
+            is_updating: false,
+            is_drawn: false,
+            is_up: false,
             news,
             tell,
             waiting: 0,
             store,
         };
         let first = image::load_from_memory(include_bytes!("../../site/pictures/rain.webp")).expect("it's a picture");
-        app.pictures.insert(FIRST.into(), Picture { image: Some(Arc::new(first.into_rgba8())), drawn: HashMap::new() });
+        app.pictures.insert(
+            FIRST.into(),
+            Picture { has_failed: false, image: Some(Arc::new(first.into_rgba8())), drawn: HashMap::new() },
+        );
         app.ask_github();
         app
     }
 
-    /// Whether the window should close.
+    /// Whether the window should close, as the game has started.
+    pub fn has_played(&self) -> bool {
+        self.has_played
+    }
+
+    /// Whether there's nothing left to do. Without a window, it still gets a newer launcher: otherwise whoever always
+    /// plays right away would never have one.
     pub fn is_done(&self) -> bool {
-        self.is_done
+        self.has_played && !self.is_asking && !self.is_updating
+    }
+
+    /// Whether something has to be done soon, also if nothing is drawn.
+    pub fn is_restless(&self) -> bool {
+        self.waiting > 0 || !self.is_up
+    }
+
+    /// Do what doesn't take a window that can be seen. Returns whether there may be something new to show.
+    pub fn go_on(&mut self) -> bool {
+        let has_news = self.hear();
+        if self.asked_github.elapsed() > ASKS_GITHUB && !self.is_asking && !self.has_played {
+            self.ask_github();
+        }
+        if !self.is_up && is_surely_up(self.is_drawn && self.has_asked, self.started.elapsed()) {
+            self.is_up = true;
+            self.up.tell();
+        }
+        has_news
     }
 
     /// Show the pictures as they are after so many seconds.
@@ -211,11 +257,8 @@ impl App {
         self.waiting > 0
     }
 
-    /// The launcher works, once it has shown what GitHub said.
     pub fn was_shown(&mut self) {
-        if self.has_asked || self.started.elapsed() > SURELY_UP {
-            self.up.tell();
-        }
+        self.is_drawn = true;
     }
 
     /// Do something in the background.
@@ -232,28 +275,35 @@ impl App {
     }
 
     fn ask_github(&mut self) {
-        self.asked_github = Instant::now();
+        (self.asked_github, self.is_asking) = (Instant::now(), true);
         self.work(|_| News::Releases(web::releases()));
     }
 
-    fn hear(&mut self) {
+    /// Returns whether there was any news.
+    fn hear(&mut self) -> bool {
+        let mut has_news = false;
         while let Ok(news) = self.news.try_recv() {
+            has_news = true;
             if !matches!(news, News::Got(_)) {
                 self.waiting -= 1;
             }
             match news {
                 News::Releases(Ok(all)) => {
-                    (self.has_asked, self.offline) = (true, None);
+                    (self.has_asked, self.is_asking, self.offline) = (true, false, None);
+                    self.pictures.retain(|_, picture| !picture.has_failed);
                     if let Err(error) = self.store.keep_releases(&all) {
                         self.error = Some(format!("Couldn't save the list of releases: {error}"));
                     }
                     self.games = releases::games(&all, SYSTEM);
                     self.update(&all);
                 }
-                News::Releases(Err(error)) => (self.has_asked, self.offline) = (true, Some(error)),
+                News::Releases(Err(error)) => {
+                    (self.has_asked, self.is_asking, self.offline) = (true, false, Some(error));
+                }
                 News::Picture(at, image) => {
-                    if let (Ok(image), Some(picture)) = (image, self.pictures.get_mut(&at)) {
-                        picture.image = Some(Arc::new(image));
+                    if let Some(picture) = self.pictures.get_mut(&at) {
+                        picture.has_failed = image.is_err();
+                        picture.image = image.ok().map(Arc::new);
                     }
                 }
                 News::Slide(at, slide) => {
@@ -268,14 +318,18 @@ impl App {
                 News::Played(played) => {
                     self.busy = None;
                     self.installed = self.store.installed(Kind::Game);
-                    self.is_done = played.is_ok();
+                    self.has_played = played.is_ok();
                     self.error = played.err();
                 }
-                News::Launcher(Ok(version)) => self.next_launcher = Some(version),
+                News::Launcher(Ok(version)) => (self.is_updating, self.next_launcher) = (false, Some(version)),
                 // It's tried again the next time.
-                News::Launcher(Err(error)) => eprintln!("Couldn't update the launcher: {error}"),
+                News::Launcher(Err(error)) => {
+                    self.is_updating = false;
+                    eprintln!("Couldn't update the launcher: {error}");
+                }
             }
         }
+        has_news
     }
 
     /// Get a newer launcher, if there's one.
@@ -284,9 +338,13 @@ impl App {
         start::tidy(&self.store, own);
         let Some((version, asset)) = releases::newer_launcher(all, own, SYSTEM) else { return };
         // Not one that has been tried, and is broken.
-        if self.next_launcher == Some(version) || self.store.folder(Kind::Launcher, version).join("broken").exists() {
+        if self.is_updating
+            || self.next_launcher == Some(version)
+            || self.store.folder(Kind::Launcher, version).join("broken").exists()
+        {
             return;
         }
+        self.is_updating = true;
         let store = self.store.clone();
         self.work(move |_| News::Launcher(store.install(Kind::Launcher, version, &asset, |_| {}).map(|()| version)));
     }
@@ -321,18 +379,13 @@ impl App {
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
-        self.hear();
-        if self.asked_github.elapsed() > ASKS_GITHUB {
-            self.ask_github();
-        }
-        ui.ctx().request_repaint_after(ASKS_GITHUB);
         let shown = shown(&self.games, &self.installed, self.settings.candidates);
         let is_there = |version: &Version| shown.iter().any(|game| game.version == *version);
         let selected = self.selected.filter(is_there).or_else(|| newest(&shown, &self.installed));
         let game = shown.iter().find(|game| Some(game.version) == selected);
         let window = ui.max_rect();
-        let pictures = game.map_or(&[][..], |game| &game.notes.pictures);
-        self.draw_slides(ui, window, pictures);
+        let pictures = self.usable(game.map_or(&[][..], |game| &game.notes.pictures));
+        self.draw_slides(ui, window, &pictures);
         if let Some(game) = game.filter(|_| self.is_reading) {
             self.read(ui, window, game);
             return;
@@ -482,7 +535,7 @@ impl App {
         }
         let thumb = Rect::from_min_size(area.min + vec2(12.0, (ROW - THUMB.y) / 2.0), THUMB);
         ui.painter().rect_filled(thumb, 0.0, RAISED);
-        self.draw_picture(ui, thumb, game.notes.pictures.first().map_or(FIRST, String::as_str), "thumb");
+        self.draw_picture(ui, thumb, &self.usable(&game.notes.pictures)[0].clone(), "thumb");
         let (title, about) = titles(game, false);
         let left = thumb.right() + 14.0;
         let is_installed = self.installed.contains(&game.version) && self.busy.is_none();
@@ -589,11 +642,16 @@ impl App {
         }
     }
 
+    /// Those of a version's pictures that can be had, or the one that's always there.
+    fn usable(&self, pictures: &[String]) -> Vec<String> {
+        let has_failed = |at: &String| self.pictures.get(at).is_some_and(|picture| picture.has_failed);
+        let usable: Vec<String> = pictures.iter().filter(|at| !has_failed(at)).cloned().collect();
+        if usable.is_empty() { vec![FIRST.into()] } else { usable }
+    }
+
     /// Fill the window with a version's pictures, one after another.
     fn draw_slides(&mut self, ui: &Ui, window: Rect, pictures: &[String]) {
         ui.painter().rect_filled(window, 0.0, DARK);
-        let one = [FIRST.to_string()];
-        let pictures = if pictures.is_empty() { &one } else { pictures };
         let is_moving = pictures.len() > 1 && self.picked.is_none() && !self.is_reading && !self.stands_still;
         if is_moving && ui.input(|input| input.focused) {
             // Not all the time that it was out of sight.
@@ -680,7 +738,7 @@ impl App {
     /// Get a picture, the first time that it's needed.
     fn fetch(&mut self, at: &str) {
         if !self.pictures.contains_key(at) {
-            self.pictures.insert(at.into(), Picture { image: None, drawn: HashMap::new() });
+            self.pictures.insert(at.into(), Picture { has_failed: false, image: None, drawn: HashMap::new() });
             let (store, at) = (self.store.clone(), at.to_string());
             self.work(move |_| {
                 let image = store.picture(&at);
@@ -693,7 +751,7 @@ impl App {
     fn draw_picture(&mut self, ui: &Ui, area: Rect, at: &str, place: &'static str) {
         self.fetch(at);
         let size = pixels(area.size(), ui.ctx().pixels_per_point());
-        let Some(Picture { image: Some(image), drawn }) = self.pictures.get_mut(at) else { return };
+        let Some(Picture { image: Some(image), drawn, .. }) = self.pictures.get_mut(at) else { return };
         let is_right = |drawn: &egui::TextureHandle| drawn.resolution() == size.map(|side| side as usize);
         if !drawn.get(place).is_some_and(is_right) {
             let texture = ui.ctx().load_texture(at, colors(&fit(image, size)), egui::TextureOptions::LINEAR);
@@ -825,6 +883,14 @@ mod tests {
 
     fn v(version: &str) -> Version {
         version.parse().unwrap()
+    }
+
+    #[test]
+    fn it_works_also_if_github_is_slow_or_nobody_looks() {
+        assert!(is_surely_up(true, Duration::ZERO));
+        assert!(!is_surely_up(false, Duration::from_secs(1)));
+        // Long before whoever started it gives up.
+        assert!(is_surely_up(false, start::TOO_LONG / 4));
     }
 
     #[test]
