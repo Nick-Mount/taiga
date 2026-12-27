@@ -6,6 +6,7 @@ use crate::chat::Chat;
 use crate::cold::{Cold, Glow};
 use crate::command::Command;
 use crate::debug::Debug;
+use crate::graphics::{Graphics, Missed};
 use crate::hud::{self, Naming, Open, Screen};
 use crate::map::Map;
 use crate::menu::{Menu, Page};
@@ -122,6 +123,8 @@ pub struct Options {
     sight: Sight,
     perspective: Perspective,
     debug: Debug,
+    /// As if this card were used, and not a faster one.
+    graphics: Option<Graphics>,
     lists_players: bool,
     /// Blocks to put somewhere first, by name, and to fill up to another corner. Fires burn, and beehives have bees. Engines burn and face z. Water gets to flow while waiting.
     put: Vec<(taiga_sim::Block, glam::IVec3, glam::IVec3)>,
@@ -449,6 +452,12 @@ impl Options {
                 "--group" => options.book.group = Group::ALL.into_iter().find(|g| g.name() == value)?,
                 "--search" => options.book.search = value.clone(),
                 "--only-makeable" => options.book.only_makeable = value.parse().ok()?,
+                // Like `Iris Xe,RTX 3050`.
+                "--missed-card" => {
+                    let (used, faster) = value.split_once(',')?;
+                    let missed = Missed { name: faster.into(), why: "Its driver is missing or doesn't work." };
+                    options.graphics = Some(Graphics { card: used.into(), missed: Some(missed) });
+                }
                 // Like `text,hitboxes,chunks,ticks=60`. With `--time`, it knows how many frames there are in a second. There's
                 // no server here to say how many ticks.
                 "--debug" => {
@@ -1235,6 +1244,8 @@ pub fn take(options: &mut Options) {
     renderer.sight = options.sight;
     renderer.perspective = options.perspective;
     renderer.debug = options.debug;
+    let unmissed = || Graphics { card: adapter.get_info().name, missed: None };
+    renderer.graphics = options.graphics.clone().unwrap_or_else(unmissed);
     renderer.lists_players = options.lists_players;
     renderer.flow.renew();
     // It has no time to fade.

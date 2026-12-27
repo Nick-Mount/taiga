@@ -6,6 +6,7 @@ use crate::book::Book;
 use crate::chat::Chat;
 use crate::clicks::Button;
 use crate::command::Command;
+use crate::graphics::Graphics;
 use crate::hud;
 use crate::keys;
 use crate::map::Map;
@@ -228,7 +229,8 @@ impl Screen {
         config.format = formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(config.format);
         config.present_mode = wgpu::PresentMode::AutoVsync;
         surface.configure(&device, &config);
-        let renderer = Renderer::new(device, queue, land, config.format, config.width, config.height);
+        let mut renderer = Renderer::new(device, queue, land, config.format, config.width, config.height);
+        renderer.graphics = Graphics::of(&instance, &adapter);
         Self { window, surface, config, renderer }
     }
 

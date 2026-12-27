@@ -12,6 +12,7 @@ use crate::flames;
 use crate::flow::{self, Flow};
 use crate::friends;
 use crate::globe;
+use crate::graphics::Graphics;
 use crate::hud;
 use crate::light::{self, Lights};
 use crate::map::{self, Cartographer};
@@ -489,6 +490,7 @@ pub struct Renderer {
     pub sight: Sight,
     pub perspective: Perspective,
     pub debug: Debug,
+    pub graphics: Graphics,
     /// Whether to show who's on the server.
     pub lists_players: bool,
     thermal: Thermal,
@@ -571,6 +573,7 @@ impl Renderer {
             sight: Sight::default(),
             perspective: Perspective::default(),
             debug: Debug::default(),
+            graphics: Graphics::default(),
             lists_players: false,
             thermal,
             stress,
@@ -882,17 +885,18 @@ impl Renderer {
     ) {
         let told = self.told(sim);
         self.debug.frames.count(Instant::now());
-        let (debug, lists_players) = (self.debug, self.lists_players);
+        let (debug, lists_players, graphics) = (self.debug, self.lists_players, self.graphics.clone());
         self.draw(target, camera, |size, view| {
             let Some(screen) = screen else { return Vec::new() };
             // Under all else.
-            let mut out = debug::paint(debug, sim, screen, size, view, &camera.hitboxes);
+            let mut out = debug::paint(debug, &graphics.card, sim, screen, size, view, &camera.hitboxes);
             out.extend(hud::paint(sim, screen, size, view, &camera.from, &camera.names, told, chat));
+            let mut ui = hud::Painter::new(size);
+            graphics.paint(&mut ui, screen);
             if lists_players {
-                let mut ui = hud::Painter::new(size);
                 roster::paint(&mut ui, sim);
-                out.extend(ui.out);
             }
+            out.extend(ui.out);
             out
         });
     }
