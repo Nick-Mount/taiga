@@ -4,14 +4,15 @@
     launcher/try.py OLD NEW VERSION DOWNLOAD [--window]
 
 OLD is the program of a launcher that's version 0.0.1. NEW is that of a later VERSION, and DOWNLOAD is what's released of it.
-OLD has to get the game and play it, update itself to NEW, and go on when that's broken. With --window, NEW also has to open
-one, which takes a screen."""
+OLD has to get the game and play it, update itself to NEW, and go on when that's broken. On Linux, it also has to add itself
+to the applications, and do the rest from there. With --window, NEW also has to open one, which takes a screen."""
 
 import hashlib
 import http.server
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -115,6 +116,17 @@ try:
         assert (folder / "played").exists(), "it didn't start the game"
     print("It gets the game and starts it")
 
+    entry = folder / "data" / "applications" / "taiga-launcher.desktop"
+    if SYSTEM == "linux":
+        lines = dict(line.split("=", 1) for line in entry.read_text().splitlines() if "=" in line)
+        assert Path(lines["Icon"]).is_file(), "it has no icon"
+        [added] = shlex.split(lines["Exec"])
+        assert Path(added).read_bytes() == old.read_bytes(), "another program was added"
+        # The one that was downloaded may be deleted now, and nobody wants it to be added again.
+        old = Path(added)
+        entry.unlink()
+        print("It adds itself to the applications")
+
     served["/releases"] = json.dumps([game(), release(f"launcher-v{version}", download.name, download.read_bytes())]).encode()
     run(old)
     assert program_in(launched).is_file(), "it didn't update itself"
@@ -127,6 +139,7 @@ try:
     server.shutdown()
     run(old, "--size", "3840,2160")
     assert not (launched / "broken").exists(), "the update doesn't work"
+    assert not entry.exists(), "it added itself to the applications again"
     print("It updates itself")
 
     # It may still be closing.
