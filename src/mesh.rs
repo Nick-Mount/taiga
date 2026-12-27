@@ -1199,12 +1199,14 @@ fn chest_boxes(out: &mut Vec<Vertex>, sides: u16, (dark, shade): (u16, f32), lig
     let mut add = |min: [f32; 3], max: [f32; 3], layer: u16, by: f32| {
         add_box(out, Vec3::from(min), Vec3::from(max), layer, light.times(by), &place);
     };
-    add([0.05, 0.0, 0.05], [0.95, 0.62, 0.95], sides, 0.9);
+    // Not quite as low as the straps, as chests on walls are seen from below.
+    add([0.05, 0.002, 0.05], [0.95, 0.62, 0.95], sides, 0.9);
     // The gap under the lid.
     add([0.08, 0.62, 0.08], [0.92, 0.66, 0.92], dark, 0.4 * shade);
     add([0.03, 0.66, 0.03], [0.97, 0.97, 0.97], sides, 1.0);
     for x in [0.18, 0.72] {
-        add([x, 0.0, 0.035], [x + 0.1, 0.62, 0.965], dark, shade);
+        // Not quite as high as the box, whose top is seen under the lid.
+        add([x, 0.0, 0.035], [x + 0.1, 0.61, 0.965], dark, shade);
         add([x, 0.655, 0.02], [x + 0.1, 0.985, 0.98], dark, shade);
     }
     add([0.43, 0.52, 0.01], [0.57, 0.76, 0.99], dark, 1.2 * shade);
@@ -2179,6 +2181,17 @@ mod tests {
             format!("{setting:?}: {}, facing {way}, {textures:?}", at - p.as_vec3())
         };
         found.into_iter().map(tell).collect()
+    }
+
+    /// They can be put on walls, with nothing under them.
+    #[test]
+    fn crates_and_chests_do_not_flicker_from_below() {
+        let lit = Lit { shade: 1.0, level: Level::OUTDOORS };
+        for block in [Block::Crate, Block::StoneCrate, Block::Chest, Block::StoneChest] {
+            let mut out = Vec::new();
+            crate_or_chest(&mut out, block, lit, |p| p);
+            assert_eq!(flicker::find(&out, vec![]), [], "{block:?}");
+        }
     }
 
     /// Up to where water could be, everything is drawn anyway.
