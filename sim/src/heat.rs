@@ -248,9 +248,10 @@ impl Heat {
         weather: &Weather,
         dt: f32,
     ) {
-        // Those that were left may still be warm.
+        // Those that were left may still be warm. While something heats one, there's no need to ask, as it's found by that.
         let air = |p: &IVec3| world.at(*p).is_some_and(|b| material(b).is_none());
-        let warmed = self.rooms[..self.main_rooms].iter().filter(|r| is_noticeable(r.extra));
+        let is_kept = |r: &&Room| r.heat > 0.0 || r.stands_out(world, weather);
+        let warmed = self.rooms[..self.main_rooms].iter().filter(is_kept);
         let left: Vec<_> = warmed.filter_map(|r| r.cells.iter().copied().find(air)).collect();
         let smoky = self.smoky_rooms(world);
         let surveys = &mut self.surveys;
@@ -675,6 +676,11 @@ mod tests {
         let room = heat.room_temperature(pos).expect("there's an animal in it");
         assert!(room > sim.weather().outdoors(pos.as_vec3()) + 1.0, "{room}");
         assert!(heat.blocks.sections.is_empty(), "{}", heat.rooms()[0].extra);
+        // It doesn't suddenly get as cold as outdoors once it's empty either.
+        pass(&mut heat, &sim, 60, &[], &[]);
+        let empty = heat.room_temperature(pos).expect("it's kept");
+        assert!((empty - room).abs() < 0.5, "{empty} {room}");
+        assert!(heat.blocks.sections.is_empty());
     }
 
     #[test]
@@ -687,7 +693,6 @@ mod tests {
         }
         sim.world.set(pos, Block::Air);
         let wall = pos - IVec3::Y;
-        let body = Warm { pos, heat: PLAYER_HEAT, flame: None, smoke: 0.0, in_burrow: false, waits: false };
         let body = Warm { pos, heat: PLAYER_HEAT, flame: None, smoke: 0.0, in_burrow: false, waits: false };
         let [always, late] = [true, false].map(|is_known| {
             let mut heat = Heat::default();

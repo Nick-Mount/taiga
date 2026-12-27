@@ -2,7 +2,7 @@
 //! remembered until they change: see `Surveys`. Which of them are simulated is up to `Heat::tick`.
 
 use super::ABSOLUTE_ZERO;
-use super::blocks::{Blocks, MARGIN, SWEEP};
+use super::blocks::{Blocks, MARGIN, SWEEP, is_noticeable};
 use super::passing::{AIR_RESISTANCE, SIDES, lets_air_by, material, passes};
 use crate::hash::HashMap;
 use crate::places::{PlaceSet, Places};
@@ -169,52 +169,56 @@ impl Room {
         let mass = AIR_MASS * self.cells.len() as f32;
         // Solved for the temperature afterwards, because air changes too fast to go by the one before.
         let (mut heat, mut loss) = (mass * self.temperature + self.heat * SWEEP, mass);
-        for &p in &self.cells {
-            for side in SIDES {
-                let next = p + side;
-                let Some(block) = world.at(next) else { continue };
-                let Some(material) = material(block) else { continue };
-                let simulated = blocks.at(next);
+        for (p, next, wall, passes) in self.lets_heat_by(world, weather) {
+            let temperature = blocks.at(next).filter(|_| wall.is_some()).unwrap_or_else(|| {
                 // A roof gets warm in the sun also if it isn't simulated.
-                let sun = if simulated.is_none() && side == IVec3::Y { sun_through(world, sunlit, next) } else { None };
-                let sun = sun.map_or(0.0, |(_, warmer)| warmer);
-                let temperature = simulated.unwrap_or_else(|| world.unheated(weather, next) + sun);
-                let temperature = if block.is_any_ice() { temperature.min(0.0) } else { temperature };
-                let passes = passes(material.resistance(), AIR_RESISTANCE);
-                heat += passes * SWEEP * temperature;
-                loss += passes * SWEEP;
-            }
-        }
-        let draft = HOLE * self.holes.len() as f32;
-        for &(p, side) in &self.holes {
-            let outside = p + side;
-            let draft = draft * (1.0 + WIND_DRAFT * weather.blowing(outside.as_vec3()));
-            heat += draft * SWEEP * world.unheated(weather, outside);
-            loss += draft * SWEEP;
+                let is_roof = wall.is_some() && next == p + IVec3::Y;
+                let sun = if is_roof { sun_through(world, sunlit, next) } else { None };
+                world.unheated(weather, next) + sun.map_or(0.0, |(_, warmer)| warmer)
+            });
+            let is_ice = wall.is_some_and(Block::is_any_ice);
+            heat += passes * SWEEP * if is_ice { temperature.min(0.0) } else { temperature };
+            loss += passes * SWEEP;
         }
         self.temperature = (heat / loss).max(ABSOLUTE_ZERO);
         self.extra = self.temperature - self.usual(world, weather);
+    }
+
+    /// What heat passes through between its air and what's around it: a cell in it, the one beside that, the wall there unless
+    /// it's a hole, and how much passes per second and degree.
+    fn lets_heat_by(
+        &self,
+        world: &World,
+        weather: &Weather,
+    ) -> impl Iterator<Item = (IVec3, IVec3, Option<Block>, f32)> {
+        let beside = self.cells.iter().flat_map(|&p| SIDES.map(|side| (p, p + side)));
+        let walls = beside.filter_map(|(p, next)| {
+            let block = world.at(next)?;
+            Some((p, next, Some(block), passes(material(block)?.resistance(), AIR_RESISTANCE)))
+        });
+        let draft = HOLE * self.holes.len() as f32;
+        let holes = self.holes.iter().map(move |&(p, side)| {
+            let outside = p + side;
+            (p, outside, None, draft * (1.0 + WIND_DRAFT * weather.blowing(outside.as_vec3())))
+        });
+        walls.chain(holes)
+    }
+
+    /// Whether the air in it would noticeably change if it weren't simulated anymore.
+    pub(super) fn stands_out(&self, world: &World, weather: &Weather) -> bool {
+        let unheated = self.cells.iter().map(|&p| world.unheated(weather, p)).sum::<f32>() / self.cells.len() as f32;
+        is_noticeable(self.temperature - unheated)
     }
 
     /// How warm it is after a while with nothing to heat it, by the ground around it and the air that gets in. So if it's as warm
     /// as that, it stays that way once the land around it isn't simulated.
     pub(super) fn usual(&self, world: &World, weather: &Weather) -> f32 {
         let (mut heat, mut loss) = (0.0, 0.0);
-        for (&p, side) in self.cells.iter().flat_map(|p| SIDES.map(|side| (p, side))) {
-            let next = p + side;
-            let Some(block) = world.at(next) else { continue };
-            let Some(material) = material(block) else { continue };
+        for (p, next, wall, passes) in self.lets_heat_by(world, weather) {
             // Ice and hot springs are what makes it different from that.
-            let is_usual = !block.is_any_ice() && block != Block::HotSpring;
-            let passes = passes(material.resistance(), AIR_RESISTANCE);
+            let is_usual = wall.is_none_or(|b| !b.is_any_ice() && b != Block::HotSpring);
             heat += passes * world.unheated(weather, if is_usual { next } else { p });
             loss += passes;
-        }
-        for &(p, side) in &self.holes {
-            let outside = p + side;
-            let draft = HOLE * self.holes.len() as f32 * (1.0 + WIND_DRAFT * weather.blowing(outside.as_vec3()));
-            heat += draft * world.unheated(weather, outside);
-            loss += draft;
         }
         // There's something around any room.
         heat / loss
