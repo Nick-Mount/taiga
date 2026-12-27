@@ -40,6 +40,8 @@ const COMES: f32 = 1.5;
 const EATS: f32 = 1.2;
 /// Seconds that pulling it out takes.
 const PULL: f32 = 0.45;
+/// For how many ticks at most the player's client has already shown it cast or pulled when the server hears of that.
+const LATE: u32 = 90;
 /// How far under the float a fish hangs then, in blocks.
 const HOOKED: f32 = 0.2;
 
@@ -92,6 +94,34 @@ impl Sound {
 impl Line {
     pub(crate) fn hold_still(&mut self) {
         self.previous_pos = self.pos;
+    }
+
+    pub(crate) fn is_pulled(&self) -> bool {
+        self.pulled.is_some()
+    }
+
+    /// Come in for a tick, if it's being pulled out. Returns whether it's in.
+    fn come_in(&mut self, eye: Point) -> bool {
+        let Some((from, time)) = &mut self.pulled else { return false };
+        *time += TICK;
+        let along = *time / PULL;
+        let hand = eye + Vec3::NEG_Y * 0.5;
+        self.pos = from.lerp(hand, along.min(1.0)) + Vec3::Y * 4.0 * along * (1.0 - along).max(0.0);
+        along >= 1.0
+    }
+
+    /// For a client, which shows it before the server does: go on for a tick. Returns whether it just fell into water. It's
+    /// gone once it's in.
+    pub(crate) fn go_on(line: &mut Option<Self>, world: &World, eye: Point) -> bool {
+        let Some(it) = line else { return false };
+        it.hold_still();
+        if it.is_pulled() {
+            if it.come_in(eye) {
+                *line = None;
+            }
+            return false;
+        }
+        it.step(world, eye)
     }
 
     /// Where the bait is, if it's in water.
@@ -301,11 +331,12 @@ impl Inventory {
 }
 
 impl Sim {
-    /// Cast the rod that's in hand, with one of the bait on it, if there's any.
-    pub(crate) fn cast(&mut self) {
+    /// Cast the rod that's in hand, with one of the bait on it, if there's any. Whoever does has seen it fly for so many ticks
+    /// already.
+    pub(crate) fn cast(&mut self, ago: u32) {
         let on = self.inventory.take_one_bait(self.inventory.selected());
         let (eye, look) = (self.player.eye(1.0), self.player.look_direction());
-        self.line = Some(Line {
+        let mut line = Line {
             pos: eye,
             previous_pos: eye,
             velocity: look * SPEED + Vec3::Y * LOB * look.with_y(0.0).length(),
@@ -314,9 +345,16 @@ impl Sim {
             floats: false,
             bitten: None,
             pulled: None,
-        });
-        self.hands.swing = Some(0.0);
+        };
         self.make_noise(Sound::Throw, eye);
+        for _ in 0..ago.min(LATE) {
+            line.hold_still();
+            if line.step(&self.world, eye) {
+                self.make_noise(Sound::Plop, line.pos);
+            }
+        }
+        self.line = Some(line);
+        self.hands.swing = Some(0.0);
     }
 
     /// Have a fish that isn't scared go for the player's bait, or bite. Returns which way it swims then.
@@ -324,10 +362,10 @@ impl Sim {
         self.line.as_mut()?.tempt(&self.world, self.id, fish, middle)
     }
 
-    /// Pull out the line, with the fish that's biting, if one is.
-    pub(crate) fn pull_line(&mut self) {
+    /// Pull out the line, with the fish that's biting, if one is. Whoever does has seen it come in for so many ticks already.
+    pub(crate) fn pull_line(&mut self, ago: u32) {
         let Some(line) = self.line.as_mut().filter(|line| line.pulled.is_none()) else { return };
-        line.pulled = Some((line.pos, 0.0));
+        line.pulled = Some((line.pos, ago.min(LATE) as f32 * TICK));
         let (at, floats) = (line.pos, line.floats);
         if line.bitten.take().is_some()
             && let Some(i) = self.animals.all.iter().position(|a| a.bites == Some(self.id) && !a.is_dead())
@@ -368,14 +406,10 @@ impl Sim {
         if !holds_rod || line.pos.distance(eye) > LENGTH {
             return self.take_in_line();
         }
-        if let Some((from, time)) = &mut line.pulled {
-            *time += TICK;
-            let along = *time / PULL;
-            if along >= 1.0 {
+        if line.is_pulled() {
+            if line.come_in(eye) {
                 return self.take_in_line();
             }
-            let hand = eye + Vec3::NEG_Y * 0.5;
-            line.pos = from.lerp(hand, along) + Vec3::Y * 4.0 * along * (1.0 - along);
             if line.caught {
                 let catch = self.animals.all.iter_mut().filter(|a| a.bites == Some(self.id) && a.is_dead());
                 for fish in catch {

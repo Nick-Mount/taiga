@@ -1,9 +1,9 @@
-//! What a client shows of its player's blows before the server has done them: spears and arrows that fly, whom they hit, and
-//! how that sounds. It's gone once the server tells of the same.
+//! What a client shows of what its player does before the server has done it, and that goes on by itself: spears and arrows
+//! that fly, whom they hit, a fishing line, and how all that sounds. It's gone once the server tells of the same.
 
 use crate::blows::{Blow, What};
 use crate::damage::Victim;
-use crate::{Drop, Noise, Sim, Sound, TICK};
+use crate::{Drop, Line, Noise, Sim, Sound, TICK};
 use glam::Vec3;
 
 /// Seconds for which a hit is known to be the player's own, and for which the server may still tell how it sounds.
@@ -25,6 +25,10 @@ pub(crate) struct Ahead {
     /// How many of those are in `Sim::drops`, at the end.
     shown: usize,
     struck: Vec<Struck>,
+    /// The player's fishing line, if it isn't as the server has it, and the number of the action that it's from.
+    line: Option<(u64, Option<Line>)>,
+    /// What's to be heard next that the server doesn't tell of.
+    untold: Vec<Noise>,
     /// What's to be heard next.
     noises: Vec<Noise>,
     /// What was heard already, and how many seconds ago.
@@ -45,7 +49,7 @@ impl Ahead {
             What::Throw(_) | What::Shoot(_) => {
                 if let Some(drop) = sim.spend(blow) {
                     let sound = if drop.item.is_spear() { Sound::Throw } else { Sound::Shoot };
-                    self.noises.push(Noise { sound, at: eye, loud: 1.0 });
+                    self.noises.push(Noise::new(sound, eye, 1.0));
                     self.flying.push((number, drop));
                 }
             }
@@ -62,7 +66,17 @@ impl Ahead {
             }
             Victim::Player(id) => sim.someone(id)?.player.pos + Vec3::Y,
         };
-        Some(Noise { sound: Sound::Strike, at, loud: 1.0 })
+        Some(Noise::new(Sound::Strike, at, 1.0))
+    }
+
+    /// The player's hands made these noises, which the server doesn't tell their client of.
+    pub fn hear(&mut self, noises: impl IntoIterator<Item = Noise>) {
+        self.untold.extend(noises);
+    }
+
+    /// The player cast their line, or pulls it out, or took it in, which is the action with this number.
+    pub fn show_line(&mut self, line: Option<Line>, number: u64) {
+        self.line = Some((number, line));
     }
 
     /// Before there's news.
@@ -74,6 +88,7 @@ impl Ahead {
     /// After news of another tick, unless time stands still. The server has done as many actions as that by now.
     pub fn go_on(&mut self, sim: &mut Sim, done: u64, passes: bool) {
         self.flying.retain(|(number, _)| *number > done);
+        self.line.take_if(|(number, _)| *number <= done);
         // Not twice, also if the server already tells of what's yet to be heard.
         let mine = std::mem::take(&mut self.noises);
         self.heard.extend(mine.iter().map(|noise| (*noise, 0.0)));
@@ -99,9 +114,20 @@ impl Ahead {
                 }
             }
             self.flying = flying;
+            let eye = sim.player.eye(1.0);
+            if let Some((_, line)) = &mut self.line
+                && Line::go_on(line, &sim.world, eye)
+            {
+                let at = line.as_ref().map_or(eye, |line| line.pos);
+                sim.noises.push(Noise::new(Sound::Plop, at, 1.0));
+            }
             self.heard.extend(sim.noises[told..].iter().map(|noise| (*noise, 0.0)));
         }
         sim.noises.extend(mine);
+        sim.noises.append(&mut self.untold);
+        if let Some((_, line)) = &self.line {
+            sim.line = line.clone();
+        }
         for struck in &self.struck {
             let is_it = |a: &&mut crate::Animal| a.tag() == struck.tag && struck.tag != 0;
             // As the server has it, it would have been later, and it would flash again.
@@ -122,7 +148,7 @@ mod tests {
         let mut sim = made::sim(1, 1);
         let mut ahead = Ahead::default();
         let at = sim.player.pos;
-        let noise = |sound: Sound, at| Noise { sound, at, loud: 1.0 };
+        let noise = |sound: Sound, at| Noise::new(sound, at, 1.0);
         ahead.noises.push(noise(Sound::Strike, at));
         sim.noises.clear();
         ahead.go_on(&mut sim, 0, true);

@@ -49,6 +49,7 @@ pub mod crops;
 mod currents;
 mod damage;
 mod dark;
+mod deeds;
 pub mod depths;
 mod digging;
 mod doze;
@@ -373,14 +374,14 @@ pub struct Sim {
     steps: Vec<players::Step>,
     held: Input,
     doing: Input,
-    /// What was placed in those, and from where.
-    uses: Vec<(hands::Use, players::Motion)>,
+    /// What they did with their hands in those.
+    uses: Vec<deeds::ToldUse>,
     /// Whom they hit in those, and what they threw or shot.
     blows: Vec<blows::Told>,
     /// Where everyone was in the last ticks.
     past: hindsight::Hindsight,
-    /// Whether the player's client says what they place and hit, so it's not for the server to find out.
-    told_uses: bool,
+    /// Who finds out what the player does with their hands.
+    finds: deeds::Finds,
     /// How fast they fell before this tick.
     falling: f32,
     /// How often they were moved by anything but their own steps.
@@ -482,7 +483,7 @@ impl Sim {
             steps,
             uses,
             blows,
-            told_uses,
+            finds,
             held,
             doing,
             falling,
@@ -554,7 +555,7 @@ impl Sim {
             uses,
             blows,
             past: hindsight::Hindsight::default(),
-            told_uses,
+            finds,
             held,
             doing,
             falling,
@@ -581,7 +582,7 @@ impl Sim {
 
     /// Advance by one `TICK`, in which the player does this.
     pub fn tick(&mut self, input: &Input) {
-        self.steps = vec![players::Step { input: *input, went: None, used: None, blow: None }];
+        self.steps = vec![players::Step { input: *input, went: None, used: Vec::new(), blow: None, ago: 0 }];
         self.pass();
     }
 

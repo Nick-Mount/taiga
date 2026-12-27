@@ -2,6 +2,7 @@
 //! come late, and miss. The server does the same as soon as it hears of it, to what they saw then: see `hindsight`.
 
 use crate::damage::Victim;
+use crate::deeds::{Deed, ToldUse};
 use crate::hands::HIT_INTERVAL;
 use crate::item::Item;
 use crate::players::{Motion, Step};
@@ -16,7 +17,9 @@ const DRAW: f32 = 1.0;
 /// Seconds that a swing of the arm takes: one to each sound of digging.
 pub(crate) const SWING: f32 = crate::hands::DIG_SOUND;
 /// How many seconds too early a client can say that its player hits, throws or shoots again, as what it says comes unevenly.
-const EARLY: f32 = 0.35;
+pub(crate) const EARLY: f32 = 0.35;
+/// How many things a player does with their hands in a step at most: swallow, dig and place.
+const MOST_USES: usize = 3;
 /// How many seconds without steps count for those that come later, as after a stall.
 const SAVES: f32 = 2.0;
 
@@ -157,6 +160,11 @@ pub(crate) struct Owes {
     /// Seconds until they can hit again, and until they can have aimed again.
     hit: f32,
     aim: f32,
+    /// The same until they can have eaten another mouthful.
+    eat: f32,
+    /// Seconds that they've dug since they were last through with something, and how much too early they were with that.
+    dug: f32,
+    early: f32,
     /// Seconds that passed here, and that steps didn't take yet.
     passed: f32,
 }
@@ -167,13 +175,41 @@ impl Owes {
         self.passed = (self.passed + seconds).min(SAVES);
     }
 
-    /// They took a step.
-    fn pay(&mut self) {
-        if self.hit.max(self.aim) > 0.0 {
+    /// They took a step, in which they may have dug.
+    fn pay(&mut self, digs: bool) {
+        let owed = [&mut self.hit, &mut self.aim, &mut self.eat];
+        if digs || self.early > 0.0 || owed.iter().any(|left| **left > 0.0) {
             let time = self.passed.min(TICK);
             self.passed -= time;
-            (self.hit, self.aim) = ((self.hit - time).max(0.0), (self.aim - time).max(0.0));
+            owed.into_iter().for_each(|left| *left = (*left - time).max(0.0));
+            if digs {
+                self.dug += time;
+            } else {
+                self.early = (self.early - time).max(0.0);
+            }
         }
+        if !digs {
+            self.dug = 0.0;
+        }
+    }
+
+    /// Whether they can be through with what takes this long, if they dug for so many seconds. If so, they are.
+    pub fn dig(&mut self, takes: f32, dug: f32) -> bool {
+        let early = (self.early + takes - dug).max(0.0);
+        let may = early <= EARLY;
+        if may {
+            self.early = early;
+        }
+        may
+    }
+
+    /// Whether they can swallow something now that takes this long. If so, they have.
+    pub fn eat(&mut self, takes: f32) -> bool {
+        let may = self.eat <= EARLY;
+        if may {
+            self.eat += takes;
+        }
+        may
     }
 
     /// Whether they can do this now. If so, they have.
@@ -229,22 +265,6 @@ impl Sim {
         Moved { aims: aims_with.is_some(), digs, victim, blow }
     }
 
-    /// For a client, after each step: the same, as far as its player can.
-    pub(crate) fn blow_now(&mut self, input: &Input) -> Option<Blow> {
-        if !self.is_up() || self.sleep.is_some() {
-            self.hands.arm = Arm { dig_held: input.dig, ..Arm::default() };
-            return None;
-        }
-        // The server takes it in once the rod isn't in hand, but that's yet to be told.
-        if self.line.is_some() && self.inventory.held() == Some(Item::FishingRod) {
-            // That only pulls it out.
-            self.hands.arm.dig_held = input.dig;
-            self.hands.arm.keep_swinging(false);
-            return None;
-        }
-        self.move_arm(input).blow
-    }
-
     /// Do what the player does, to what they saw so many ticks ago.
     pub(crate) fn deal(&mut self, blow: &Blow, ago: u32) {
         match blow.what {
@@ -258,15 +278,21 @@ impl Sim {
         }
     }
 
-    /// What the player's client says that they did in these steps, which are all for this tick, but for what comes too often.
-    pub(crate) fn told_blows(&mut self, steps: &[Step]) -> Vec<Told> {
+    /// What the player's client says that they did in these steps, which are all for this tick. Blows that come too often are
+    /// left out.
+    pub(crate) fn hear_deeds(&mut self, steps: &[Step]) {
+        (self.blows, self.uses) = Default::default();
         let owes = &mut self.hands.owes;
         owes.wait(TICK);
-        let may = |step: &Step| {
-            owes.pay();
-            step.blow.filter(|told| owes.allow(told.blow.what))
-        };
-        steps.iter().filter_map(may).collect()
+        for Step { input, went, used, blow, ago } in steps {
+            owes.pay(input.dig);
+            self.blows.extend(blow.filter(|told| owes.allow(told.blow.what)));
+            let Some((from, _)) = *went else { continue };
+            for &used in used.iter().take(MOST_USES) {
+                let dug = if matches!(used.deed, Deed::Dig(_)) { std::mem::take(&mut owes.dug) } else { 0.0 };
+                self.uses.push(ToldUse { used, from, ago: *ago, dug });
+            }
+        }
     }
 
     /// The same as `deal` for what the player's client said.
@@ -293,6 +319,7 @@ impl Sim {
 mod tests {
     use super::*;
     use crate::animals::Kind;
+    use crate::deeds::Finds;
     use crate::{Animal, made};
 
     /// How many of those a server believes, if a client does this every so many steps for 10 seconds, and sends `at_once` steps
@@ -303,14 +330,16 @@ mod tests {
         let step = |i: usize| Step {
             input: Input::default(),
             went: None,
-            used: None,
+            used: Vec::new(),
+            ago: 0,
             blow: i.is_multiple_of(every).then_some(told),
         };
         let steps: Vec<_> = (0..600).map(step).collect();
         let mut sim = made::sim(1, 1);
         let mut count = |steps: &[Step]| {
             sim.hands.owes.wait((passes - 1) as f32 * TICK);
-            sim.told_blows(steps).len()
+            sim.hear_deeds(steps);
+            sim.blows.len()
         };
         steps.chunks(at_once).map(&mut count).sum()
     }
@@ -337,15 +366,45 @@ mod tests {
     }
 
     #[test]
+    fn digging_takes_as_long_as_it_takes_however_the_steps_come() {
+        // How many layers of snow someone digs in 10 seconds, who says that they're through every so many steps.
+        let dug = |every: usize, at_once: usize, takes: f32| {
+            let mut owes = Owes::default();
+            let mut count = 0;
+            for i in 1..=600 {
+                if i % at_once == 0 {
+                    owes.wait(at_once as f32 * TICK);
+                    for step in i + 1 - at_once..=i {
+                        owes.pay(true);
+                        let took = std::mem::take(&mut owes.dug);
+                        if !step.is_multiple_of(every) {
+                            owes.dug = took;
+                        } else if owes.dig(takes, took) {
+                            count += 1;
+                        }
+                    }
+                }
+            }
+            count
+        };
+        for at_once in [1, 2, 60] {
+            assert_eq!([dug(30, at_once, 0.5), dug(300, at_once, 5.0), dug(5, at_once, 0.08)], [20, 2, 120]);
+        }
+        // Nobody can be through any faster, but for a little at first.
+        assert!(dug(1, 1, 0.5) <= 1 && dug(1, 1, 0.08) <= 10 && dug(100, 1, 5.0) == 0);
+    }
+
+    #[test]
     fn a_spear_is_raised_while_the_line_is_yet_to_be_taken_in() {
         let raises = |slot: usize| {
             let mut sim = made::sim(1, 1);
             sim.inventory = crate::Inventory::default();
             sim.inventory.add(Item::FishingRod, 1);
             sim.inventory.add(Item::Spear, 1);
-            sim.cast();
+            sim.cast(0);
             sim.inventory.select(slot);
-            sim.blow_now(&Input { dig: true, ..Input::default() });
+            sim.finds = Finds::ForServer;
+            sim.use_hands(&Input { dig: true, ..Input::default() });
             sim.hands.takes_aim()
         };
         assert_eq!([0, 1].map(raises), [false, true]);
@@ -357,11 +416,11 @@ mod tests {
         sim.inventory = crate::Inventory::default();
         sim.inventory.add(Item::FishingRod, 1);
         sim.inventory.add(Item::Spear, 1);
-        sim.cast();
+        sim.cast(0);
         assert!(sim.line.is_some());
         sim.inventory.select(1);
         let blow = Blow { what: SPEAR, slot: 1, yaw: 0.0, pitch: 0.0 };
-        sim.told_uses = true;
+        sim.finds = Finds::Client;
         sim.blows = vec![Told { blow, from: Motion::of(&sim.player), ago: 0 }];
         sim.use_hands(&Input::default());
         assert!(sim.line.is_none() && sim.drops.iter().any(|drop| drop.flying));

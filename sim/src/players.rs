@@ -9,7 +9,8 @@ use crate::animals::is_clear;
 use crate::blows::Told;
 use crate::body::{Body, GAP};
 use crate::chunk::HEIGHT;
-use crate::hands::{Use, march};
+use crate::deeds::{Finds, ToldUse, Use};
+use crate::hands::march;
 use crate::heat::Here;
 use crate::key::Me;
 use crate::ladders::Hold;
@@ -99,15 +100,17 @@ impl Motion {
 }
 
 /// What a player did for a tick.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Step {
     pub input: Input,
     /// Where they got to by that, if it's known, and the `moves` that they knew of then.
     pub went: Option<(Motion, u64)>,
-    /// What they placed then, if their client says that.
-    pub used: Option<Use>,
+    /// What they did with their hands then, if their client says that.
+    pub used: Vec<Use>,
     /// Whom they hit then, or what they threw or shot.
     pub blow: Option<Told>,
+    /// How many ticks ago what they saw was.
+    pub ago: u32,
 }
 
 macro_rules! own {
@@ -167,11 +170,11 @@ own! {
     deaths: Vec<IVec2> = Vec::new(),
     times_died: u32 = 0,
     steps: Vec<Step> = Vec::new(),
-    /// What of those was placed, and from where.
-    uses: Vec<(Use, Motion)> = Vec::new(),
+    /// What they did with their hands in those.
+    uses: Vec<ToldUse> = Vec::new(),
     blows: Vec<Told> = Vec::new(),
-    /// Whether their client says what they place and hit, so it's not for the server to find out.
-    told_uses: bool = false,
+    /// Who finds out what they do with their hands.
+    finds: Finds = Finds::default(),
     held: Input = Input::default(),
     doing: Input = Input::default(),
     falling: f32 = 0.0,
@@ -652,10 +655,9 @@ impl Sim {
         self.player.load = self.inventory.load();
         let steps = std::mem::take(&mut self.steps);
         if let Some(last) = steps.last() {
-            self.told_uses = last.went.is_some();
+            self.finds = if last.went.is_some() { Finds::Client } else { Finds::Here };
         }
-        self.blows = self.told_blows(&steps);
-        self.uses = steps.iter().filter_map(|step| Some((step.used?, step.went?.0))).collect();
+        self.hear_deeds(&steps);
         if self.walks() {
             for step in steps {
                 match step.went.filter(|w| w.1 == self.moves && w.0.is_finite()) {

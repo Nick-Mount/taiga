@@ -223,7 +223,7 @@ const _: fn(Sim) = |sim| {
         uses: _,
         blows: _,
         past: _,
-        told_uses: _,
+        finds: _,
         held: _,
         doing: _,
         falling: _,

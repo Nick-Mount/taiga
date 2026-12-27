@@ -2,8 +2,14 @@
 //! this.
 
 use crate::ahead::Ahead;
+use crate::bees::Hive;
+use crate::blows::Blow;
 use crate::chat::Said;
-use crate::hands::{Button, Use};
+use crate::crops::Crop;
+use crate::deeds::{Finds, Use};
+use crate::engines::Engine;
+use crate::food::Stored;
+use crate::hands::Hands;
 use crate::net::Refusal;
 use crate::news::{Answer, ChunkNews, News, Question};
 use crate::opening::Crowd;
@@ -11,11 +17,12 @@ use crate::places::Places;
 use crate::players::Motion;
 use crate::rejoin::keep_joining;
 use crate::server::{self, Link, Request, Start};
+use crate::tables::Laid;
 use crate::torches::Placed;
 use crate::world::Change;
 use crate::{
-    Action, Character, Chest, Forced, Input, Inventory, Key, Me, OpenChest, Player, PlayerId, Point, Sim, TICK,
-    Waypoint,
+    Action, Character, Chest, Forced, Input, Inventory, Key, Line, Me, OpenChest, Player, PlayerId, Point, Sim, TICK,
+    Vitals, Waypoint,
 };
 use glam::{IVec2, IVec3};
 use std::collections::VecDeque;
@@ -38,7 +45,8 @@ const MAX_AHEAD_FAR: usize = 300;
 ///
 /// What the player does to what's their own shows right away, as the server will do the same. News that comes before it
 /// has heard of that has it done over again. But where their steps take them is for this side to say, unless something else
-/// moved them too. And where they place blocks, unless the server finds that it can't be: then those are gone again.
+/// moved them too. And so is what their hands do, like which blocks they dig and place, unless the server finds that it can't
+/// be: then it's all as it was.
 pub struct Seen {
     sim: Sim,
     /// What the server hasn't done yet, as far as known, and the number of each.
@@ -47,19 +55,20 @@ pub struct Seen {
     actions: u64,
     /// What `unheard` was done to.
     own: Option<Own>,
-    button: Button,
+    /// The player's hands as the server has them. In `sim` they're as they are here, which is ahead of that.
+    told_hands: Hands,
     /// Where the world is changed by what's `unheard`.
     ahead: Vec<Change>,
     /// Where the player really is, and was a tick ago, while they're somewhere else to be drawn: see `show`. Adding to that
     /// and taking it off again would round, which could put them over an edge that they're right at.
     real: Option<(Point, Point)>,
-    /// What the player hit, threw and shot, as far as that's `unheard`.
-    blows: Ahead,
+    /// What the player hit, threw, shot and cast, as far as that's `unheard`.
+    going: Ahead,
     /// Where the player just put up a sign.
     new_sign: Option<IVec3>,
 }
 
-/// What `Sim::foresee` and `Sim::place_ahead` can change.
+/// What `Sim::foresee` and `Sim::do_use` can change.
 struct Own {
     character: Character,
     player: Player,
@@ -72,8 +81,42 @@ struct Own {
     deaths: Vec<IVec2>,
     torches: Places<IVec3, Placed>,
     signs: Places<IVec3, String>,
-    /// The chunks that something was placed in.
+    vitals: Vitals,
+    line: Option<Line>,
+    /// Once their hands did something.
+    things: Option<Things>,
+    /// The chunks that they did it in.
     chunks: Vec<ChunkNews>,
+}
+
+/// What only a player's hands can change.
+struct Things {
+    crates: Places<IVec3, Stored>,
+    tables: Places<IVec3, Laid>,
+    fires: Places<IVec3, f32>,
+    blown: Places<IVec3, f32>,
+    engines: Places<IVec3, Engine>,
+    crops: Places<IVec3, Crop>,
+    hives: Vec<Hive>,
+}
+
+impl Things {
+    fn of(sim: &Sim) -> Self {
+        Self {
+            crates: sim.crates.clone(),
+            tables: sim.tables.clone(),
+            fires: sim.fires.clone(),
+            blown: sim.blown.clone(),
+            engines: sim.engines.clone(),
+            crops: sim.crops.clone(),
+            hives: sim.hives.clone(),
+        }
+    }
+
+    fn put_back(self, sim: &mut Sim) {
+        (sim.crates, sim.tables, sim.fires, sim.blown) = (self.crates, self.tables, self.fires, self.blown);
+        (sim.engines, sim.crops, sim.hives) = (self.engines, self.crops, self.hives);
+    }
 }
 
 impl Own {
@@ -89,6 +132,9 @@ impl Own {
             deaths: sim.deaths.clone(),
             torches: sim.torches.clone(),
             signs: sim.signs.clone(),
+            vitals: sim.vitals,
+            line: sim.line.clone(),
+            things: None,
             chunks: Vec::new(),
         }
     }
@@ -102,18 +148,25 @@ impl Own {
         }
         (sim.open_chest, sim.chests) = (self.open_chest, self.chests);
         (sim.waypoints, sim.deaths, sim.torches) = (self.waypoints, self.deaths, self.torches);
-        sim.signs = self.signs;
+        (sim.signs, sim.vitals, sim.line) = (self.signs, self.vitals, self.line);
+        self.things.into_iter().for_each(|things| things.put_back(sim));
         self.chunks.into_iter().for_each(|chunk| sim.world.learn_chunk(chunk));
     }
 
-    /// Place something here already. Returns where, if it's a sign.
-    fn place(&mut self, sim: &mut Sim, used: &Use, from: Motion) -> Option<IVec3> {
+    /// Do here already what the player's hands do. Returns where that puts up a sign, if it does.
+    fn use_hands(&mut self, sim: &mut Sim, used: &Use, from: Motion) -> Option<IVec3> {
         for pos in used.chunks() {
             if !self.chunks.iter().any(|chunk| chunk.pos == pos) {
                 self.chunks.extend(sim.world.tell_chunk(pos));
             }
         }
-        sim.place_ahead(used, from)
+        self.things.get_or_insert_with(|| Things::of(sim));
+        let sign = sim.sign_put_up(used, from);
+        let drops = sim.drops.len();
+        sim.do_use(used, from, 0);
+        // How those fall is for the server to say.
+        sim.drops.truncate(drops);
+        sign
     }
 }
 
@@ -133,21 +186,23 @@ impl Seen {
 
     pub fn new(load_radius: i32) -> Self {
         Self {
-            sim: Sim::unknown(load_radius),
+            sim: Sim { finds: Finds::ForServer, ..Sim::unknown(load_radius) },
             unheard: VecDeque::new(),
             actions: 0,
             own: None,
-            button: Button::default(),
+            told_hands: Hands::default(),
             ahead: Vec::new(),
             real: None,
-            blows: Ahead::default(),
+            going: Ahead::default(),
             new_sign: None,
         }
     }
 
     pub fn learn(&mut self, news: News) {
         self.put_back();
-        self.blows.take_back(&mut self.sim);
+        self.going.take_back(&mut self.sim);
+        let mine = std::mem::replace(&mut self.sim.hands, std::mem::take(&mut self.told_hands));
+        let surprises = self.sim.hands.surprises;
         let before = (self.sim.moves, Motion::of(&self.sim.player), self.sim.player.previous_pos);
         if let Some(own) = self.own.take() {
             own.put_back(&mut self.sim);
@@ -155,10 +210,10 @@ impl Seen {
         while self.unheard.front().is_some_and(|(number, _)| *number <= news.heard) {
             self.unheard.pop_front();
         }
-        let (time, done, arm) = (self.sim.time, news.heard, self.sim.hands.arm.clone());
+        let (time, done) = (self.sim.time, news.heard);
         news.learn(&mut self.sim);
-        // That's for this side to say.
-        self.sim.hands.arm = arm;
+        self.told_hands = self.sim.hands.clone();
+        let heard = self.sim.noises.len();
         let stays = self.sim.moves == before.0 && self.sim.walks();
         let logged = self.sim.world.log().len();
         if !self.unheard.is_empty() {
@@ -169,14 +224,25 @@ impl Seen {
                 if !is_done {
                     self.sim.foresee(action);
                 }
-                if let Action::Step { went, used: Some(used), .. } = action {
-                    own.place(&mut self.sim, used, *went);
+                if let Action::Step { input, went, used, .. } = action {
+                    self.sim.hold(input);
+                    for used in used {
+                        own.use_hands(&mut self.sim, used, *went);
+                    }
                 }
                 if let Action::Step { blow: Some(blow), .. } = action {
                     self.sim.spend(blow);
                 }
             }
             self.own = Some(own);
+        }
+        // They were heard when they were made.
+        self.sim.noises.truncate(heard);
+        // Those are for this side to say.
+        self.sim.hands = mine;
+        self.sim.hands.lifted_there = self.told_hands.lifted();
+        if self.told_hands.surprises != surprises {
+            self.sim.hands.swing = Some(0.0);
         }
         // Only what's different from before has to be drawn anew: also what the server didn't do.
         let ahead = self.sim.world.unlog(logged);
@@ -190,35 +256,51 @@ impl Seen {
             self.sim.player.previous_pos = before.2;
         }
         let passes = self.sim.time != time;
-        self.blows.go_on(&mut self.sim, done, passes);
+        self.going.go_on(&mut self.sim, done, passes);
     }
 
     /// Do as much of this as can be foreseen, until the server does it. Returns what to tell that.
     fn act(&mut self, mut action: Action) -> Action {
         self.put_back();
-        let own = self.own.get_or_insert_with(|| Own::of(&self.sim));
+        self.own.get_or_insert_with(|| Own::of(&self.sim));
         self.sim.foresee(&action);
         if let Action::Step { input, went, moves, used, blow } = &mut action {
             (*went, *moves) = (Motion::of(&self.sim.player), self.sim.moves);
-            *used = self.sim.places_now(&mut self.button, input);
-            if let Some(used) = used {
-                let logged = self.sim.world.log().len();
-                self.new_sign = own.place(&mut self.sim, used, *went).or(self.new_sign);
-                self.ahead.extend_from_slice(&self.sim.world.log()[logged..]);
-            }
-            *blow = self.sim.blow_now(input);
-            if let Some(blow) = blow {
-                self.blows.deal(&mut self.sim, blow, self.actions + 1);
-            }
+            (*used, *blow) = self.use_hands(input, *went);
         }
         self.actions += 1;
         self.unheard.push_back((self.actions, action.clone()));
         action
     }
 
+    /// What the player's hands do in the step that's the next action, from there. It shows at once.
+    fn use_hands(&mut self, input: &Input, from: Motion) -> (Vec<Use>, Option<Blow>) {
+        let sim = &mut self.sim;
+        if !sim.is_up() || sim.sleep.is_some() {
+            sim.hands = Hands::idle(input);
+            return Default::default();
+        }
+        let (number, heard, logged) = (self.actions + 1, sim.noises.len(), sim.world.log().len());
+        let line = sim.line.clone();
+        let did = sim.use_hands(input);
+        if let Some(blow) = &did.blow {
+            self.going.deal(sim, blow, number);
+        }
+        let own = self.own.as_mut().expect("it's kept before anything is done");
+        for used in &did.uses {
+            self.new_sign = own.use_hands(sim, used, from).or(self.new_sign);
+        }
+        if sim.line != line {
+            self.going.show_line(sim.line.clone(), number);
+        }
+        self.going.hear(sim.noises.drain(heard..));
+        self.ahead.extend_from_slice(&sim.world.log()[logged..]);
+        (did.uses, did.blow)
+    }
+
     /// The next step that the player takes. `act` finds out where that goes.
     fn step(&self, input: Input) -> Action {
-        Action::Step { input, went: Motion::of(&self.sim.player), moves: self.sim.moves, used: None, blow: None }
+        Action::Step { input, went: Motion::of(&self.sim.player), moves: self.sim.moves, used: Vec::new(), blow: None }
     }
 
     fn steps_ahead(&self) -> usize {
@@ -613,7 +695,7 @@ mod tests {
     use crate::news::{NewsKnown, Roll, Teller};
     use crate::server::Host;
     use crate::server::{HERE, Heard, MAX_BEHIND, Server};
-    use crate::{Block, ChunkPos, Guard, Item, Move, Rules, Theirs, UNNAMED, climate, made};
+    use crate::{Block, ChunkPos, Guard, Item, Move, Rules, Sound, Theirs, UNNAMED, climate, made};
     use glam::{Vec2, Vec3};
     use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
     use std::time::Instant;
@@ -719,7 +801,9 @@ mod tests {
                     assert!(seen.world.fills.shared(&pos) == sim.world.fills.shared(&pos));
                     assert_eq!(seen.world.is_snowed(pos), sim.world.is_snowed(pos));
                 }
-                assert!(seen.player == sim.player && seen.vitals == sim.vitals && seen.hands == sim.hands);
+                assert!(seen.player == sim.player && seen.vitals == sim.vitals);
+                let look = |hands: &Hands| (hands.digging(), hands.needs, hands.swing(1.0), hands.at_mouth(1.0));
+                assert_eq!(look(&seen.hands), look(&sim.hands));
                 assert!(seen.inventory == sim.inventory);
                 let rows = |sim: &Sim| sim.animals.all.iter().map(crate::Animal::row).collect::<Vec<_>>();
                 assert_eq!(rows(seen), rows(sim));
@@ -1994,6 +2078,232 @@ mod tests {
                 assert!(look(sim) == ahead && sim.open_chest.is_none(), "{item:?} stays");
                 assert_eq!(sim.inventory.count(item), if item == ICE { 0 } else { 2 }, "{item:?}");
             }
+        }
+    }
+
+    /// Someone who looks down at flat dirt, and what they'd dig there.
+    fn digger(delay: Option<f64>) -> (Party, usize, IVec3) {
+        let (mut party, who) = builder(delay);
+        let feet = party.pos(party.all[who].id).floor().as_ivec3();
+        fill(&mut party.server.sim, feet, (-3, -3, -3), (3, 3, 3), on_dirt);
+        party.all[who].client.act(Action::Look { right: 0.0, up: -0.9 });
+        party.play(0.5 + 4.0 * delay.unwrap_or(0.0));
+        let at = party.all[who].client.target().unwrap().pos;
+        assert_eq!(party.all[who].client.world.at(at), Some(Block::Dirt));
+        party.all[who].heard.clear();
+        (party, who, at)
+    }
+
+    /// Have them dig until it's gone for them. Returns how many seconds that took.
+    fn dig_out(party: &mut Party, who: usize, at: IVec3) -> f64 {
+        let from = party.now;
+        party.all[who].input = Input { dig: true, ..Input::default() };
+        while party.all[who].client.world.at(at) != Some(Block::Air) {
+            assert!(party.now < from + 3.0, "it's never dug out");
+            party.play(1.0 / 60.0);
+        }
+        party.all[who].input = Input::default();
+        party.now - from
+    }
+
+    #[test]
+    fn what_someone_digs_out_is_gone_at_once() {
+        for delay in CONNECTIONS {
+            let (mut party, who, at) = digger(delay);
+            let late = delay.unwrap_or(0.0);
+            let took = dig_out(&mut party, who, at);
+            assert!((0.75..0.9).contains(&took), "{delay:?}: it took {took}");
+            if late > 0.0 {
+                assert_eq!(party.server.sim.world.at(at), Some(Block::Dirt), "{delay:?}: it isn't known yet");
+            }
+            for _ in 0..(60.0 * (0.5 + 4.0 * late)) as u32 {
+                party.play(1.0 / 60.0);
+                assert_eq!(party.all[who].client.world.at(at), Some(Block::Air), "{delay:?}: it stays gone");
+            }
+            assert_eq!(party.server.sim.world.at(at), Some(Block::Air));
+            let heard = |what: fn(&Sound) -> bool| party.all[who].heard.iter().filter(|s| what(s)).count();
+            let (digs, breaks) = (heard(|s| matches!(s, Sound::Dig(_))), heard(|s| matches!(s, Sound::Break(_))));
+            assert!((3..=4).contains(&digs) && breaks == 1, "{delay:?}: heard {digs} times, and {breaks}");
+        }
+    }
+
+    /// Also as they fall, and when the server takes longer for each tick than there is.
+    #[test]
+    fn who_digs_on_and_on_digs_the_same_as_the_server() {
+        for (delay, takes) in [(None, 0.0), (Some(0.15), 0.0), (Some(0.4), 0.0), (Some(0.05), 0.03)] {
+            let (mut party, who, _) = digger(delay);
+            let id = PlayerId(party.all[who].id.into());
+            let feet = party.pos(party.all[who].id).floor().as_ivec3();
+            fill(&mut party.server.sim, feet, (0, -12, 0), (0, -1, 0), |_| Block::Dirt);
+            let shovel = Item::Tool(crate::Tool::Shovel, crate::Metal::Copper);
+            party.server.sim.as_player(id, |sim| {
+                sim.inventory = Inventory::default();
+                sim.inventory.add(shovel, 1);
+            });
+            party.all[who].client.act(Action::Look { right: 0.0, up: -2.0 });
+            party.play(1.0 + 4.0 * delay.unwrap_or(0.0));
+            party.takes = takes;
+            party.all[who].input = Input { dig: true, ..Input::default() };
+            let left =
+                |sim: &Sim| (1..=12).filter(|down| sim.world.at(feet - IVec3::Y * *down) == Some(Block::Dirt)).count();
+            let mut last = 12;
+            for _ in 0..150 {
+                party.play(1.0 / 60.0);
+                let now = left(&party.all[who].client);
+                assert!(now <= last, "{delay:?}: a block came back");
+                last = now;
+            }
+            party.all[who].input = Input::default();
+            party.play(3.0);
+            assert!(last < 9, "{delay:?}: only {last} left");
+            assert_eq!([left(&party.all[who].client), left(&party.server.sim)], [last; 2], "{delay:?}, {takes}");
+            let worn = party.server.sim.as_player(id, |sim| sim.inventory.uses(shovel));
+            assert_eq!(worn, Some(party.all[who].client.inventory.uses(shovel)), "{delay:?}");
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_dug_out_after_all_is_there_again() {
+        let (mut party, who, at) = digger(Some(0.15));
+        party.does(who, Input { dig: true, ..Input::default() }, 0.75);
+        // That takes much longer.
+        party.server.sim.world.set(at, Block::Stone);
+        dig_out(&mut party, who, at);
+        party.play(1.0);
+        assert_eq!(party.all[who].client.world.at(at), Some(Block::Stone));
+        assert_eq!(party.server.sim.world.at(at), Some(Block::Stone));
+    }
+
+    #[test]
+    fn everything_is_used_as_the_server_does_it() {
+        use crate::item::TORCH;
+        use crate::{Berry, Bush};
+
+        const BERRIES: Item = Item::Berries(Berry::Blueberry);
+        const MEAT: Item = Item::Meat(crate::Meat::Game(crate::Piece::Small), crate::Cure::Raw);
+        let bush = Berry::Blueberry.bush(Bush::Ripe);
+        let hoe = Item::Tool(crate::Tool::Hoe, crate::Metal::Copper);
+        // What's there, what's in hand, and whether it's put on the ground rather than being it.
+        let all = [
+            (Block::Door, None),
+            (Block::Trapdoor, None),
+            (bush, None),
+            (Block::LoneRock, None),
+            (Block::Crate, Some(BERRIES)),
+            (Block::Rack, Some(MEAT)),
+            (Block::Table, Some(Item::Rock)),
+            (Block::Mill, Some(Item::Grain)),
+            (Block::Campfire, Some(Item::Stick)),
+            (Block::LitTorch, Some(TORCH)),
+            (Block::Grass, Some(hoe)),
+        ];
+        for (block, item) in all {
+            let mut sim = calm();
+            let middle = sim.player.pos.floor().as_ivec3();
+            let (from, to) = ((-4, -2, -4), (4, 3, 4));
+            fill(&mut sim, middle, from, to, on_dirt);
+            sim.inventory = Inventory::default();
+            item.into_iter().for_each(|item| sim.inventory.add(item, 3));
+            let at = middle - IVec3::Z * 2 - IVec3::Y * i32::from(block == Block::Grass);
+            sim.world.set(at, block);
+            if block == Block::Door {
+                sim.world.set(at + IVec3::Y, Block::DoorTop);
+            }
+            let top = sim.world.aimed_at(at).iter().map(|part| part.max.y).fold(at.y as f32 + 0.1, f32::max);
+            sim.player.look_at(Vec3::new(at.x as f32 + 0.5, top - 0.05, at.z as f32 + 0.5));
+            let mut test = Test::new(sim);
+            (0..20).for_each(|_| test.tick(Input::default()));
+            let look = |sim: &Sim| {
+                let cells: Vec<_> = cells(from, to).map(|p| sim.world.at(middle + p)).collect();
+                let stored = sim.crates.get(&at).map(|stored| (stored.item, stored.pile.count()));
+                (cells, stored, sim.tables.contains_key(&at), sim.inventory.clone())
+            };
+            let before = look(&test.seen);
+
+            let step = test.seen.step(Input { use_held: true, ..Input::default() });
+            test.act(step);
+            let ahead = look(&test.seen);
+            assert!(ahead != before, "{block:?} is used at once");
+            assert!(look(&test.server.sim) == before);
+            test.learn();
+            assert!(look(&test.server.sim) == ahead, "{block:?} is the same on the server");
+            (0..5).for_each(|_| test.tick(Input::default()));
+            for seen in [&test.seen, &test.far] {
+                assert!(look(seen) == look(&test.server.sim), "{block:?} stays");
+            }
+        }
+    }
+
+    #[test]
+    fn what_someone_eats_is_gone_at_once_and_only_once() {
+        for delay in CONNECTIONS {
+            let (mut party, who) = builder(delay);
+            let (late, id) = (delay.unwrap_or(0.0), PlayerId(party.all[who].id.into()));
+            party.server.sim.as_player(id, |sim| {
+                sim.inventory = Inventory::default();
+                sim.inventory.add(Item::RoastTurnip, 5);
+                sim.vitals.food = 20.0;
+            });
+            // Up, where there's nothing to use.
+            party.all[who].client.act(Action::Look { right: 0.0, up: 1.4 });
+            party.play(0.5 + 4.0 * late);
+            party.all[who].heard.clear();
+            let eaten = |sim: &Sim| 5 - sim.inventory.count(Item::RoastTurnip);
+            party.does(who, Input { use_held: true, ..Input::default() }, 1.1);
+            let client = &party.all[who].client;
+            assert!(eaten(client) == 1 && client.vitals.food > 20.0, "{delay:?}: {} eaten", eaten(client));
+            party.does(who, Input { use_held: true, ..Input::default() }, 1.0);
+            party.all[who].input = Input::default();
+            for _ in 0..(60.0 * (0.5 + 4.0 * late)) as u32 {
+                party.play(1.0 / 60.0);
+                assert_eq!(eaten(&party.all[who].client), 2, "{delay:?}");
+            }
+            assert_eq!(party.server.sim.as_player(id, |sim| eaten(sim)), Some(2), "{delay:?}");
+            let chews = party.all[who].heard.iter().filter(|s| **s == Sound::Eat).count();
+            assert_eq!(chews, 2, "{delay:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_is_cast_and_pulled_out_at_once_and_does_not_jump_back() {
+        for delay in CONNECTIONS {
+            let (mut party, who) = builder(delay);
+            let (late, id) = (delay.unwrap_or(0.0), PlayerId(party.all[who].id.into()));
+            party.server.sim.as_player(id, |sim| {
+                sim.inventory = Inventory::default();
+                sim.inventory.add(Item::FishingRod, 1);
+            });
+            party.all[who].client.act(Action::Look { right: 0.0, up: 0.4 });
+            party.play(0.5 + 4.0 * late);
+            let click = |party: &mut Party| {
+                party.does(who, Input { use_held: true, ..Input::default() }, 2.0 / 60.0);
+                party.all[who].input = Input::default();
+            };
+            let far = |party: &Party| {
+                let client = &party.all[who].client;
+                client.line.as_ref().map(|line| (line.pos - client.player.eye(1.0)).with_y(0.0).length())
+            };
+            click(&mut party);
+            let mut last = far(&party).expect("it's cast at once");
+            for _ in 0..(60.0 * (1.0 + 2.0 * late)) as u32 {
+                party.play(1.0 / 60.0);
+                let now = far(&party).expect("it stays out");
+                assert!(now > last - 0.8, "{delay:?}: from {last} back to {now}");
+                last = last.max(now);
+            }
+            party.play(1.0);
+            let before = far(&party).unwrap();
+            click(&mut party);
+            party.play(0.1);
+            last = far(&party).unwrap();
+            assert!(last < before, "it comes in at once");
+            for _ in 0..(60.0 * (0.6 + 4.0 * late)) as u32 {
+                party.play(1.0 / 60.0);
+                let now = far(&party).unwrap_or(0.0);
+                assert!(now < last + 0.8, "{delay:?}: from {last} out again to {now}");
+                last = last.min(now);
+            }
+            assert!(far(&party).is_none() && party.server.sim.as_player(id, |sim| sim.line.is_none()).unwrap());
         }
     }
 
