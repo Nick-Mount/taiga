@@ -75,7 +75,9 @@ impl Options {
                     let (width, height) = value.split_once(',')?;
                     options.size = (width.parse().ok()?, height.parse().ok()?);
                 }
-                "--frame-rate" => options.frame_rate = value.parse().ok().filter(|&rate| rate > 0.0)?,
+                "--frame-rate" => {
+                    options.frame_rate = value.parse().ok().filter(|rate| (1.0..=1000.0).contains(rate))?;
+                }
                 "--seconds" => options.seconds = value.parse().ok()?,
                 "--warm-up" => options.warm_up = value.parse().ok()?,
                 "--seed" => options.seed = value.parse().ok()?,
