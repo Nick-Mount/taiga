@@ -1,6 +1,7 @@
 //! Ice: what blocks water is frozen to, by how thick its ice is (`heat/water.rs`), and what it carries.
 //!
-//! Ice isn't saved as blocks: to the rest of the world it's still water, and it's put back by how thick it is.
+//! A chunk isn't saved because its ice changed, as that's put back by how thick it is. Under a roof it isn't, so what's saved
+//! of a chunk has its ice too, also around blocks.
 
 use crate::FLAT_SIDES;
 use crate::body::{Body, columns_between};
