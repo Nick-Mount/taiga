@@ -642,11 +642,17 @@ impl Sim {
         self.tick_torches();
         lap.end(&metrics::THINGS);
         if self.ticks.is_multiple_of(HEAT_TICKS) {
-            self.tick_heat(HEAT_TICKS as f32 * TICK);
+            let dt = HEAT_TICKS as f32 * TICK;
+            self.pass_heat(dt);
+            lap.end(&metrics::HEAT);
+            self.tick_crops(dt);
+            lap.end(&metrics::CROPS);
+            self.spoil_food(dt);
+            lap.end(&metrics::SPOILING);
         } else {
             self.go_on_with_heat();
+            lap.end(&metrics::HEAT);
         }
-        lap.end(&metrics::HEAT);
         // After all that changes blocks.
         self.drop_broken();
         self.lose_beds();
@@ -665,12 +671,6 @@ impl Sim {
         });
         self.each(Self::notice_move);
         self.bring_back();
-    }
-
-    fn tick_heat(&mut self, dt: f32) {
-        self.pass_heat(dt);
-        self.tick_crops(dt);
-        self.spoil_food(dt);
     }
 
     /// What the world does to the player. `wears` is whether clothes wear now, if they're of use.

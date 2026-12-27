@@ -23,6 +23,8 @@ pub(crate) static HANDS: Seconds = Seconds::new();
 pub(crate) static ANIMALS: Seconds = Seconds::new();
 pub(crate) static THINGS: Seconds = Seconds::new();
 pub(crate) static HEAT: Seconds = Seconds::new();
+pub(crate) static CROPS: Seconds = Seconds::new();
+pub(crate) static SPOILING: Seconds = Seconds::new();
 pub(crate) static SAVING: Seconds = Seconds::new();
 pub(crate) static TELLING: Seconds = Seconds::new();
 
@@ -93,7 +95,9 @@ fn page() -> String {
     page.add("taiga_tick_hands_seconds_total", "Time in ticks for trees and what players do.", &HANDS);
     page.add("taiga_tick_animals_seconds_total", "Time in ticks for animals.", &ANIMALS);
     page.add("taiga_tick_things_seconds_total", "Time in ticks for drops, bees, engines, fires and the like.", &THINGS);
-    page.add("taiga_tick_heat_seconds_total", "Time in ticks for heat, crops and food that spoils.", &HEAT);
+    page.add("taiga_tick_heat_seconds_total", "Time in ticks for heat.", &HEAT);
+    page.add("taiga_tick_crops_seconds_total", "Time in ticks for crops.", &CROPS);
+    page.add("taiga_tick_spoiling_seconds_total", "Time in ticks for food that spoils.", &SPOILING);
     page.add("taiga_tick_saving_seconds_total", "Time in ticks for saving.", &SAVING);
     page.add("taiga_tick_telling_seconds_total", "Time in ticks for telling players what's new.", &TELLING);
     page.add("taiga_chunk_making_seconds", "How long new chunks took to make.", &CHUNK_MAKING);
