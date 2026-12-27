@@ -175,6 +175,11 @@ impl Character {
         type_name(&mut self.name, text);
     }
 
+    /// Whether they have a name, which others can know them by.
+    pub fn is_named(&self) -> bool {
+        !checked_name(&self.name).is_empty()
+    }
+
     /// As it may be in a world, whatever their client says.
     pub(crate) fn checked(&self) -> Self {
         Self { name: checked_name(&self.name), ..*self }
@@ -243,6 +248,8 @@ mod tests {
         let named = |name: &str| Character { name: name.into(), ..Character::default() }.checked().name;
         assert_eq!(named("  Zoë of the\nNorth "), "Zoë of theNorth");
         assert_eq!(named("雪"), "");
+        let is_named = |name: &str| Character { name: name.into(), ..Character::default() }.is_named();
+        assert_eq!(["", "  ", " Zoë"].map(is_named), [false, false, true]);
         assert_eq!(named(&"é".repeat(1000)).chars().count(), LONGEST_NAME);
     }
 

@@ -864,13 +864,15 @@ impl Renderer {
         camera.cold.glow = self.glow.shown;
         let View { from_eye, .. } = camera.view(field_of_view, self.aspect());
         let eye = camera.from.eye;
+        let mut creatures = std::mem::take(&mut camera.creatures);
         let is_seen = |animal: &Animal| {
             let (at, reach) = (animal.pos - eye, Vec3::splat(animals::reach(animal)));
             let (min, max) = (at - reach, at + reach);
             is_visible((min, max), &from_eye) && !camera.is_hidden((camera.eye + min, camera.eye + max))
         };
-        let animals = animals::paint(sim, &self.lights, t, is_seen);
-        camera.creatures.extend(animals);
+        let pixel = 2.0 * (field_of_view.to_radians() / 2.0).tan() / self.size.1 as f32;
+        animals::paint(&mut creatures, sim, &self.lights, (eye, camera.from.direction), pixel, t, is_seen);
+        camera.creatures = creatures;
         // Nor can names be read where snow hides who has them.
         let mut names = std::mem::take(&mut camera.names);
         names.retain(|&(at, _)| !camera.is_hidden((at, at)));

@@ -384,7 +384,7 @@ impl App {
         if page == Page::Play {
             menu.list_servers(servers);
         }
-        if let Page::Character { .. } = page {
+        if let Page::Character { .. } | Page::Called { .. } = page {
             menu.character = self.identity.character.clone().unwrap_or_else(|| {
                 let mut new = Character::default();
                 settings::new_look(&mut new);
@@ -392,8 +392,15 @@ impl App {
             });
         }
         // On the way to one, it still knows what that's called.
-        let is_on_the_way =
-            matches!(page, Page::Join | Page::Password | Page::Opening | Page::Out | Page::Loading { here: false });
+        let is_on_the_way = matches!(
+            page,
+            Page::Join
+                | Page::Called { .. }
+                | Page::Password
+                | Page::Opening
+                | Page::Out
+                | Page::Loading { here: false }
+        );
         self.lookout = self.lookout.take().filter(|_| page == Page::Play || is_on_the_way);
         if page == Page::Play && self.lookout.is_none() {
             // Without it, they can still type an address.
@@ -573,21 +580,7 @@ impl App {
                     }
                 }
             }
-            menu::Action::Join => {
-                if let hud::Screen::Menu(menu) = &self.mode
-                    && !menu.is_joining
-                    && !menu.address.is_empty()
-                {
-                    let address = servers::plain(&menu.address);
-                    if menu.page() != Page::Password {
-                        self.identity.address = address.clone();
-                        self.join(address, None);
-                    } else if !menu.password.is_empty() {
-                        let password = menu.password.clone();
-                        self.join(address, Some(password));
-                    }
-                }
-            }
+            menu::Action::Join => self.join_from_menu(),
             menu::Action::CopyId => {
                 let id = self.identity.id_to_share();
                 let copied = match &id {
@@ -660,11 +653,45 @@ impl App {
         self.show(Page::Main, error);
     }
 
+    /// Go to the world whose address was typed, or its password, or what others are to call the player there.
+    fn join_from_menu(&mut self) {
+        let hud::Screen::Menu(menu) = &self.mode else { return };
+        if menu.is_joining || menu.address.is_empty() {
+            return;
+        }
+        let address = servers::plain(&menu.address);
+        match menu.page() {
+            Page::Password if menu.password.is_empty() => {}
+            Page::Password => {
+                let password = menu.password.clone();
+                self.join(address, Some(password));
+            }
+            Page::Called { .. } if !menu.character.is_named() => {}
+            Page::Called { .. } => {
+                self.identity.character = Some(menu.character.clone());
+                self.join(address, None);
+            }
+            _ => {
+                self.identity.address = address.clone();
+                self.join(address, None);
+            }
+        }
+    }
+
     /// Go to the world at this address, with the password that was typed, or else the one that's saved. That takes a while,
-    /// and goes on in the background.
+    /// and goes on in the background. Who has no name is asked for one first.
     fn join(&mut self, address: String, typed: Option<String>) {
         let hud::Screen::Menu(menu) = &mut self.mode else { return };
         if menu.is_joining {
+            return;
+        }
+        let is_listed = matches!(menu.page(), Page::Play | Page::Called { is_listed: true });
+        // Or nobody there would know who came.
+        if !self.identity.character.as_ref().is_some_and(Character::is_named) {
+            self.show(Page::Called { is_listed }, None);
+            if let hud::Screen::Menu(menu) = &mut self.mode {
+                menu.address = address;
+            }
             return;
         }
         (menu.is_joining, menu.error) = (true, None);
@@ -673,7 +700,6 @@ impl App {
             (menu.is_joining, menu.error) = (false, Some(format!("Couldn't save who you are: {error}")));
             return;
         }
-        let is_listed = menu.page() == Page::Play;
         let (to, is_known) = self.destination(address, typed);
         // Back to where it can be tried again.
         let from = if is_known || is_listed { Page::Play } else { Page::Join };
@@ -1592,14 +1618,16 @@ mod tests {
     }
 
     fn new_app(player: u8) -> App {
+        // Not the player's own.
+        let file = std::env::temp_dir().join(format!("taiga-app-{player}-{}/player.txt", std::process::id()));
         let mut app = App::new(
             Settings::default(),
-            Identity { key: key(player), was: UNNAMED, address: String::new(), character: None },
+            Identity { key: key(player), was: UNNAMED, address: String::new(), character: None, file },
             Audio::silent(),
             Start::Made(1),
             1,
         );
-        // Not the player's own.
+        // Nor these.
         app.servers = std::env::temp_dir().join(format!("taiga-servers-{player}-{}.txt", std::process::id()));
         app
     }
@@ -1751,8 +1779,17 @@ mod tests {
         // They change their mind, which whoever loads it hears of, and then go after all.
         app.show(Page::Join, None);
         assert!(app.joining.is_none() && told.send(Joined::Waiting(Wait::Loads(50))).is_err());
-        app.join(address, None);
+        app.join(address.clone(), None);
+        // They have no name yet, so they're asked for one, and don't go without it.
+        app.join_from_menu();
+        assert_eq!(page(&app), Some((Page::Called { is_listed: false }, false)));
+        assert!(app.joining.is_none());
+        let hud::Screen::Menu(menu) = &mut app.mode else { panic!("it's gone") };
+        assert!(menu.address == address && menu.type_in("Ada"));
+        app.join_from_menu();
         pass_until(&mut app, is_played);
+        assert_eq!(app.client.character.name, "Ada");
+        std::fs::remove_dir_all(app.identity.file.parent().unwrap()).unwrap();
         drop(app);
         host.stopper()();
         host.wait().unwrap();
