@@ -595,8 +595,8 @@ impl Regions {
         self.steps += 1;
         if self.steps.is_multiple_of(STEPS) {
             self.day = (*time / DAY) as usize;
-            self.move_herds();
         }
+        self.move_some_herds(self.steps);
     }
 
     /// Which share of the honey on land around a chunk that isn't loaded was eaten in the last step.
@@ -606,7 +606,7 @@ impl Regions {
 
     fn end_day(&mut self) {
         self.day += 1;
-        self.move_herds();
+        self.move_herds(|_| true);
     }
 
     /// It's this late now, so some may hibernate.

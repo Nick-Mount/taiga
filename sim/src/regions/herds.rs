@@ -10,7 +10,7 @@
 //! Routes drift at random. Herds that get too big split, and small ones that meet become one.
 
 use super::kinds::{DEER, Food, GOOSE, layer_of};
-use super::{CHUNKS, KINDS, NONE_LEFT, Regions, SIDE, YEAR_DAYS, chunk, index, warmth};
+use super::{CHUNKS, KINDS, NONE_LEFT, Regions, SIDE, STEPS, YEAR_DAYS, chunk, index, warmth};
 use crate::Flat;
 use crate::chunk::SIZE;
 use crate::hash::HashMap;
@@ -321,11 +321,16 @@ impl Regions {
         }
     }
 
-    /// Once a day has passed: herds are as big as what's left of them, and move on.
-    pub(super) fn move_herds(&mut self) {
+    /// The herds that move in one of the `STEPS` of a day. Each does so once a day, but all at once would make a tick long.
+    pub(super) fn move_some_herds(&mut self, step: usize) {
+        self.move_herds(|herd| herd.tag as usize % STEPS == step % STEPS);
+    }
+
+    /// Herds are as big as what's left of them, and those that it's time for move on.
+    pub(super) fn move_herds(&mut self, is_time: impl Fn(&Herd) -> bool) {
         self.size_herds();
         let day = self.day % YEAR_DAYS;
-        for i in 0..self.herds.len() {
+        for i in (0..self.herds.len()).filter(|i| is_time(&self.herds[*i])).collect::<Vec<_>>() {
             let kind = self.herds[i].kind;
             let habits = habits(kind);
             if day == habits.leaves {
@@ -372,13 +377,19 @@ impl Regions {
     /// Which region beside this one is the best for a kind, if there'd be fewer of them each day here and it's better there.
     /// In `winter`, those that went to where it's warm stay where it is.
     fn better(&self, kind: usize, here: usize, winter: bool) -> Option<u32> {
-        let good = |r: u32| self.whole(r as usize).good(kind, self.winter);
+        let good = |r: u32| match self.loaded.contains_key(&(r as usize)) {
+            true => self.whole(r as usize).good(kind, self.winter),
+            false => self.all[r as usize].good(kind, self.winter),
+        };
         let stays_warm = winter && !self.is_cold(kind, here as u32);
         let near = self.all[here].ways(kind).iter().map(|b| b.0);
         let near = near.filter(|to| !(stays_warm && self.is_cold(kind, *to)));
-        let best = near.max_by(|a, b| good(*a).total_cmp(&good(*b)))?;
         let here = good(here as u32);
-        (here < 0.0 && good(best) > here).then_some(best)
+        if here >= 0.0 {
+            return None;
+        }
+        let best = near.map(|to| (to, good(to))).max_by(|a, b| a.1.total_cmp(&b.1))?;
+        (best.1 > here).then_some(best.0)
     }
 
     /// So many of a herd, and so many real ones, are another from now on, at another spot. It goes the same way for now.
@@ -537,6 +548,19 @@ mod tests {
     }
 
     #[test]
+    fn a_herd_moves_in_one_step_of_a_day() {
+        let mut world = strip(10.0);
+        world.day = habits(DEER).leaves;
+        let mut went = Vec::new();
+        for step in 0..STEPS {
+            let before = world.herds[0].along;
+            world.move_some_herds(step);
+            went.extend(Some(world.herds[0].along - before).filter(|far| *far > 0));
+        }
+        assert_eq!(went, [habits(DEER).a_day]);
+    }
+
+    #[test]
     fn geese_from_the_far_north_get_to_where_its_warm_before_winter_and_back() {
         let mut world = GOOD_LAND.clone();
         let warm = |world: &Regions| warmth(world.all[world.herds[0].at()].row());
@@ -545,15 +569,15 @@ mod tests {
         world.add_herd(GOOSE, north as u32, 100.0);
         world.count_herds();
         for day in 0..=habits(GOOSE).leaves {
-            (world.day = day, world.move_herds());
+            (world.day = day, world.move_herds(|_| true));
         }
         for day in habits(GOOSE).leaves + 1..YEAR_DAYS {
-            (world.day = day, world.move_herds());
+            (world.day = day, world.move_herds(|_| true));
             if (winter..habits(GOOSE).returns).contains(&day) {
                 assert!(warm(&world) >= habits(GOOSE).warm.unwrap(), "{day}: {}", warm(&world));
             }
         }
-        (world.day = 0, world.move_herds());
+        (world.day = 0, world.move_herds(|_| true));
         assert!(warm(&world) < -15.0);
     }
 
