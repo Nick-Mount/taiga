@@ -27,7 +27,7 @@ const HELD: f32 = 0.9;
 /// `t` (0 to 1) of the way from the last tick to this one.
 pub fn paint(sim: &Sim, lights: &Lights, eye: Point, t: f32) -> Vec<Vertex> {
     let mut out = Vec::new();
-    for (n, sled) in sim.sleds.iter().enumerate() {
+    for sled in &sim.sleds {
         let pos = sled.drawn(t).0;
         if pos.distance(eye) > SEEN {
             continue;
@@ -48,7 +48,7 @@ pub fn paint(sim: &Sim, lights: &Lights, eye: Point, t: f32) -> Vec<Vertex> {
             let on = |p: Vec3| place(sled.crate_at(i) + (p - Vec3::new(0.5, 0.0, 0.5)) * sled.crate_size());
             crate_or_chest(&mut out, loaded.block(), lit, on);
             if let Some(stored) = &loaded.stored {
-                crates::fill(&mut out, stored, IVec3::new(n as i32, 0, i as i32), lit, on);
+                crates::fill(&mut out, stored, lit, on);
             }
         }
         match sled.pulled {
