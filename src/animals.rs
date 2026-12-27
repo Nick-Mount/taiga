@@ -10,7 +10,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 use taiga_sim::animals::Kind;
 use taiga_sim::shape::Flap;
 use taiga_sim::sleds::Puller;
-use taiga_sim::{Animal, Sim, TICK};
+use taiga_sim::{Animal, Point, Sim, TICK};
 
 const HARE: u16 = FUR[0];
 const DEER: u16 = FUR[1];
@@ -784,6 +784,86 @@ pub fn standing(kind: Kind, young: Option<f32>) -> Vec<Vertex> {
     out
 }
 
+/// Where an animal's feet are drawn, and whether it's a goose that floats there, `t` (0 to 1) of the way from the last tick to
+/// this one.
+fn stands_at(sim: &Sim, animal: &Animal, t: f32) -> (Vec3, bool) {
+    let mut pos = animal.previous_pos.lerp(animal.pos, t).raw();
+    // Snow would hide it, and it's light enough to stay on top.
+    let stays_on_top =
+        matches!(animal.kind, Kind::Rat | Kind::Chipmunk | Kind::Squirrel | Kind::Beaver) || animal.kind.flies();
+    if animal.is_on_trunk() && !animal.is_dead() {
+        // Its feet are on the bark.
+        let half = animal.size().1 / 2.0;
+        pos += (Vec3::Y - animal.crawl.up) * half;
+    } else if (stays_on_top || animal.asleep) && !is_flying(animal) {
+        pos.y = sim.world.on_snow(pos.into());
+    }
+    let floats = animal.kind == Kind::Goose && !animal.is_dead() && sim.world.is_in_water(pos + Vec3::Y * 0.3);
+    if floats {
+        pos.y += (AFLOAT + DRAFT * (1.0 - animal.life.size(animal.kind))) / 16.0;
+    }
+    (pos, floats)
+}
+
+fn is_flying(animal: &Animal) -> bool {
+    animal.kind.flies() && animal.airborne > 0.15 && !animal.is_dead()
+}
+
+/// Whether a part of `shape` is there: fawns have no antlers, and the udder only shows with milk in it.
+fn is_shown(animal: &Animal, i: usize) -> bool {
+    match (animal.kind, i) {
+        (Kind::Deer, 7..=12) => !animal.is_young(),
+        (Kind::Deer, UDDER) => animal.life.milk > 0.0,
+        _ => true,
+    }
+}
+
+/// Where that part is, as the animal lies, flies or stands, if it's seen.
+fn placed(animal: &Animal, i: usize, parts: &[Part]) -> Option<([f32; 3], [f32; 3])> {
+    let (kind, part) = (animal.kind, &parts[i]);
+    let (lying, flying) = (animal.asleep && !animal.is_dead(), is_flying(animal));
+    let place = match lying {
+        true => asleep(kind, i, part)?,
+        false if flying => in_flight(kind, i, part),
+        false => (part.min, part.max),
+    };
+    // A goose's is elsewhere in flight.
+    let stretched = flying && kind == Kind::Goose;
+    let head = head(kind);
+    if !head.contains(&i) || lying || stretched {
+        return Some(place);
+    }
+    let young = if animal.is_young() { (1.0 - animal.life.size(kind)) / 0.55 } else { 0.0 };
+    Some(enlarge(&parts[*head.start()], place, 1.0 + (YOUNG_HEAD - 1.0) * young))
+}
+
+/// How much lower than standing an animal's body is, in blocks as big as it.
+fn lowered(animal: &Animal, floats: bool) -> f32 {
+    let sits = animal.asleep && !animal.is_dead() || animal.in_nest;
+    if sits && !floats { lies(animal.kind) / 16.0 } else { 0.0 }
+}
+
+/// How far a chick's body is over the ground, in sixteenths of a block as big as it.
+fn chick_up(animal: &Animal, floats: bool) -> f32 {
+    let sits = animal.asleep && !animal.is_dead() || animal.in_nest;
+    if sits || floats { 0.0 } else { shape(animal.kind).1.0 * 0.7 }
+}
+
+/// The highest point of an animal that can be tame, with its ears or antlers, over the middle of it. Leaping doesn't tilt
+/// that, nor do wings that beat move it.
+pub fn top(sim: &Sim, animal: &Animal, t: f32) -> Point {
+    let (pos, floats) = stands_at(sim, animal, t);
+    let highest = |tops: &mut dyn Iterator<Item = f32>| tops.fold(0.0, f32::max) / 16.0;
+    let up = if animal.is_chick() {
+        highest(&mut chick(animal.kind).iter().map(|part| part.max[1] + chick_up(animal, floats)))
+    } else {
+        let parts = shape(animal.kind).0;
+        let shown = (0..parts.len()).filter(|i| is_shown(animal, *i));
+        highest(&mut shown.filter_map(|i| Some(placed(animal, i, parts)?.1[1]))) - lowered(animal, floats)
+    };
+    (pos + Vec3::Y * up * animal.life.size(animal.kind)).into()
+}
+
 /// Where a sled is tied to a deer that pulls it, on its left and its right.
 pub fn strap(sim: &Sim, deer: &Animal, t: f32) -> [Vec3; 2] {
     let mut pos = deer.previous_pos.lerp(deer.pos, t).raw();
@@ -1120,24 +1200,10 @@ fn paint_one(out: &mut Vec<Vertex>, sim: &Sim, lights: &Lights, animal: &Animal,
         return walker::paint_one(out, lights, animal, t);
     }
     let start = out.len();
-    let mut pos = animal.previous_pos.lerp(animal.pos, t).raw();
-    let flying = animal.kind.flies() && animal.airborne > 0.15 && !animal.is_dead();
-    // Snow would hide it, and it's light enough to stay on top.
-    let stays_on_top =
-        matches!(animal.kind, Kind::Rat | Kind::Chipmunk | Kind::Squirrel | Kind::Beaver) || animal.kind.flies();
+    let flying = is_flying(animal);
     let on_trunk = animal.is_on_trunk() && !animal.is_dead();
-    let lit_at = lit_at(animal, pos);
-    if on_trunk {
-        // Its feet are on the bark.
-        let half = animal.size().1 / 2.0;
-        pos += (Vec3::Y - animal.crawl.up) * half;
-    } else if (stays_on_top || animal.asleep) && !flying {
-        pos.y = sim.world.on_snow(pos.into());
-    }
-    let floats = animal.kind == Kind::Goose && !animal.is_dead() && sim.world.is_in_water(pos + Vec3::Y * 0.3);
-    if floats {
-        pos.y += (AFLOAT + DRAFT * (1.0 - animal.life.size(animal.kind))) / 16.0;
-    }
+    let lit_at = lit_at(animal, animal.previous_pos.lerp(animal.pos, t).raw());
+    let (mut pos, floats) = stands_at(sim, animal, t);
     let dead_for = if animal.is_dead() { (animal.dead_for - TICK * (1.0 - t)).max(0.0) } else { 0.0 };
     // It tips over faster and faster.
     let fallen = (dead_for / FALLS).min(1.0).powi(2);
@@ -1194,7 +1260,7 @@ fn paint_one(out: &mut Vec<Vertex>, sim: &Sim, lights: &Lights, animal: &Animal,
     };
     let lying = animal.asleep && !animal.is_dead();
     let sits = lying || animal.in_nest;
-    let lower = if sits && !floats { Vec3::Y * lies(animal.kind) / 16.0 } else { Vec3::ZERO };
+    let lower = Vec3::Y * lowered(animal, floats);
     let bends = match animal.kind {
         Kind::Pike => PIKE_BENDS,
         Kind::Salmon => SALMON_BENDS,
@@ -1216,18 +1282,11 @@ fn paint_one(out: &mut Vec<Vertex>, sim: &Sim, lights: &Lights, animal: &Animal,
         true => 0.9 - flicks,
         false => wags * 0.06,
     });
-    // Fawns have no antlers, and the udder only shows with milk in it.
-    let shown = |i: &usize| match (animal.kind, i) {
-        (Kind::Deer, 7..=12) => !animal.is_young(),
-        (Kind::Deer, &UDDER) => animal.life.milk > 0.0,
-        _ => true,
-    };
     let head = head(animal.kind);
-    let big_head = 1.0 + (YOUNG_HEAD - 1.0) * if animal.is_young() { (1.0 - size) / 0.55 } else { 0.0 };
     let is_chick = animal.is_chick();
     let mut boxes = Boxes::default();
     if is_chick {
-        let up = if sits || floats { 0.0 } else { length * 0.7 };
+        let up = chick_up(animal, floats);
         for part in chick(animal.kind) {
             // With its eyes closed.
             if part.layer == DARK && lying {
@@ -1244,20 +1303,8 @@ fn paint_one(out: &mut Vec<Vertex>, sim: &Sim, lights: &Lights, animal: &Animal,
         }
     }
     let parts = if is_chick { &[] } else { parts };
-    for (i, part) in parts.iter().enumerate().filter(|(i, _)| shown(i)) {
-        let place = match lying {
-            true => asleep(animal.kind, i, part),
-            false if flying => Some(in_flight(animal.kind, i, part)),
-            false => Some((part.min, part.max)),
-        };
-        let Some(place) = place else { continue };
-        // A goose's is elsewhere in flight.
-        let stretched = flying && animal.kind == Kind::Goose;
-        let place = if head.contains(&i) && !lying && !stretched {
-            enlarge(&parts[*head.start()], place, big_head)
-        } else {
-            place
-        };
+    for (i, part) in parts.iter().enumerate().filter(|(i, _)| is_shown(animal, *i)) {
+        let Some(place) = placed(animal, i, parts) else { continue };
         let place = match &rears {
             Some(rears) if head.contains(&i) => {
                 let by = Vec3::new(0.0, chews * CHEWS - rears.head_down, 0.0);
@@ -1453,6 +1500,22 @@ mod tests {
                 let far = |v: &Vertex| (Vec3::from(v.pos) - animal.pos.raw()).abs().max_element();
                 let far = out.iter().map(far).fold(0.0, f32::max);
                 assert!(far < reach(&animal) - REACHES, "{kind:?}, {age} days old, reaches {far}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_top_of_a_tame_one_is_where_it_is_drawn() {
+        let sim = Sim::new(1, 1);
+        for kind in Kind::ALL.into_iter().filter(|kind| kind.is_tamable()) {
+            for (age, asleep) in [0.0, 10.0, 1000.0].into_iter().flat_map(|age| [(age, false), (age, true)]) {
+                let mut animal = Animal::at(kind, Vec3::Y * 100.0);
+                (animal.life.age, animal.life.tame, animal.asleep) = (age, true, asleep);
+                let mut out = Vec::new();
+                paint_one(&mut out, &sim, &Lights::default(), &animal, 1.0);
+                let drawn = out.iter().map(|v| v.pos[1]).fold(f32::MIN, f32::max);
+                let top = top(&sim, &animal, 1.0).raw().y;
+                assert!((top - drawn).abs() < 0.02, "{kind:?}, {age} days old, asleep: {asleep}: {top}, not {drawn}");
             }
         }
     }
