@@ -752,12 +752,12 @@ pub fn reach(animal: &Animal) -> f32 {
 }
 
 /// Where the animals are that may be seen, `t` (0 to 1) of the way from the last tick to this one.
-/// `pixel` is how much of something one block away is in a pixel, in blocks.
+/// `pixel` is how much of something one block ahead of the eye, the way it looks, is in a pixel, in blocks.
 pub fn paint(
     out: &mut Vec<Vertex>,
     sim: &Sim,
     lights: &Lights,
-    eye: Point,
+    (eye, direction): (Point, Vec3),
     pixel: f32,
     t: f32,
     is_seen: impl Fn(&Animal) -> bool,
@@ -765,13 +765,17 @@ pub fn paint(
     let flying = sim.animals.flocks.iter().flat_map(|f| &f.geese);
     let all = sim.animals.all.iter().chain(flying);
     for animal in all.filter(|a| is_seen(a) && !sim.world.is_under_snow(a)) {
-        paint_one(out, sim, lights, animal, pixel * animal.pos.distance(eye), t);
+        // Things look as big as they're far ahead, not as they're far away. The nearest of it counts.
+        let ahead = (animal.pos - eye).dot(direction) - reach(animal);
+        paint_one(out, sim, lights, animal, pixel * ahead.max(0.0), t);
     }
 }
 
-/// Whether a box is too thin to be seen, where a pixel is so many blocks. It's still seen if only its ends are that small.
-fn is_too_thin(size: Vec3, pixel: f32) -> bool {
-    size.cmplt(Vec3::splat(pixel)).bitmask().count_ones() >= 2
+/// Whether a box is too small to be seen, where a pixel is so many blocks: all of it is in one, or it's a line far thinner
+/// than that. Legs and antlers still show when they're a bit thinner, as edges are smoothed.
+fn is_too_small(size: Vec3, pixel: f32) -> bool {
+    let thinner_than = |much: f32| size.cmplt(Vec3::splat(much)).bitmask().count_ones();
+    thinner_than(pixel) == 3 || thinner_than(pixel / 4.0) >= 2
 }
 
 /// One that stands still, from its feet up, for a picture. A young one is this big, next to a grown one.
@@ -1191,7 +1195,7 @@ fn paint_one(out: &mut Vec<Vertex>, sim: &Sim, lights: &Lights, animal: &Animal,
         turn = level * Mat3::from_rotation_y(twist) * Mat3::from_rotation_z(twist * TILTS);
     }
     let add_box = |out: &mut Vec<Vertex>, min: Vec3, max: Vec3, layer, light, place: &dyn Fn(Vec3) -> Vec3| {
-        if !is_too_thin((max - min) * size, pixel) {
+        if !is_too_small((max - min) * size, pixel) {
             add_box(out, min, max, layer, light, place);
         }
     };
@@ -1455,11 +1459,13 @@ mod tests {
     }
 
     #[test]
-    fn what_is_thinner_than_a_pixel_is_left_out() {
+    fn what_is_too_small_to_be_seen_is_left_out() {
         let pixel = 0.1;
-        assert!(!is_too_thin(Vec3::splat(0.2), pixel));
-        assert!(!is_too_thin(Vec3::new(0.05, 0.2, 1.0), pixel), "a wing is seen from above");
-        assert!(is_too_thin(Vec3::new(0.05, 0.05, 1.0), pixel));
+        assert!(!is_too_small(Vec3::splat(0.2), pixel));
+        assert!(!is_too_small(Vec3::new(0.01, 0.2, 1.0), pixel), "a wing is seen from above");
+        assert!(!is_too_small(Vec3::new(0.05, 0.7, 0.05), pixel), "a leg is long");
+        assert!(is_too_small(Vec3::new(0.02, 0.7, 0.02), pixel));
+        assert!(is_too_small(Vec3::splat(0.09), pixel));
 
         let sim = Sim::new(1, 1);
         let hare = Animal::at(Kind::Hare, Vec3::Y * 100.0);

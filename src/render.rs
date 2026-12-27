@@ -861,7 +861,7 @@ impl Renderer {
             is_visible((min, max), &from_eye) && !camera.is_hidden((camera.eye + min, camera.eye + max))
         };
         let pixel = 2.0 * (field_of_view.to_radians() / 2.0).tan() / self.size.1 as f32;
-        animals::paint(&mut creatures, sim, &self.lights, eye, pixel, t, is_seen);
+        animals::paint(&mut creatures, sim, &self.lights, (eye, camera.from.direction), pixel, t, is_seen);
         camera.creatures = creatures;
         // Nor can names be read where snow hides who has them.
         let mut names = std::mem::take(&mut camera.names);
