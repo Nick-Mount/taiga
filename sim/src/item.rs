@@ -366,13 +366,13 @@ impl Item {
     pub fn durability(self) -> Option<u32> {
         match self {
             // In arrows.
-            Item::Bow => Some(60),
+            Item::Bow => Some(30),
             // In fish.
-            Item::FishingRod => Some(30),
+            Item::FishingRod => Some(15),
             // In hits.
             Item::Armor(_) => Some(self.armor_lasts()),
-            // In seconds in the cold: 2.5 days.
-            _ if self.worn_in().is_some() => Some(2400),
+            // In seconds in the cold: 5 days.
+            _ if self.worn_in().is_some() => Some(4800),
             // In seconds.
             _ if let Some((kind, _)) = self.torch() => Some(kind.lasts()),
             _ => self.tool_lasts(),
@@ -1511,6 +1511,8 @@ pub const RECIPES: &[Recipe] = &{
 const SIMPLE: &[Recipe] = &[
     Recipe { group: Group::Tools, makes: (Item::Stick, 2), needs: &[(Any(&PLANKS), 1)] },
     Recipe { group: Group::Tools, makes: (Item::Fiber, 1), needs: &[(One(Item::Reeds), 1)] },
+    // By scraping the hair off.
+    Recipe { group: Group::Tools, makes: (Item::Hide, 1), needs: &[(One(Item::Fur), 1)] },
     Recipe { group: Group::Tools, makes: (Item::Rock, 4), needs: &[(Any(&STONES), 1)] },
     Recipe { group: Group::Tools, makes: (Item::Rock, 1), needs: &[(One(Item::Block(Block::Gravel)), 1)] },
     Recipe {
@@ -1750,6 +1752,15 @@ mod tests {
             let wood = if wood == "dead" { "weathered" } else { wood };
             assert_eq!(made, [format!("{wood} planks")], "{log:?}");
         }
+    }
+
+    #[test]
+    fn fur_is_scraped_into_hide_for_good() {
+        let mut inventory = Inventory::default();
+        inventory.add(Item::Fur, 1);
+        assert!(inventory.craft(RECIPES.iter().find(|r| r.makes.0 == Item::Hide).unwrap()));
+        assert_eq!([Item::Fur, Item::Hide].map(|item| inventory.count(item)), [0, 1]);
+        assert!(RECIPES.iter().all(|r| r.makes.0 != Item::Fur));
     }
 
     #[test]

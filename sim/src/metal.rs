@@ -52,15 +52,15 @@ impl Tool {
     /// How often one of stone can be used, or for a sword, half of what a copper one can.
     fn lasts(self) -> u32 {
         match self {
-            // About five trees.
-            Tool::Axe => 90,
-            Tool::Pick => 40,
-            Tool::Shovel => 200,
-            Tool::Hoe => 60,
-            Tool::Spear => 30,
-            // Strokes: about ten deer.
-            Tool::Knife => 200,
-            Tool::Sword => 60,
+            // Two or three trees.
+            Tool::Axe => 45,
+            Tool::Pick => 20,
+            Tool::Shovel => 100,
+            Tool::Hoe => 30,
+            Tool::Spear => 15,
+            // Strokes: about five deer.
+            Tool::Knife => 100,
+            Tool::Sword => 30,
         }
     }
 }

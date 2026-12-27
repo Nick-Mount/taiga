@@ -128,6 +128,8 @@ pub struct Menu {
     /// Whether typing goes to its seed, rather than its name.
     types_seed: bool,
     pub settings: Settings,
+    /// What the main menu says if a faster graphics card isn't used.
+    pub slow_card: Vec<String>,
     pub character: Character,
     /// The slider that's being dragged.
     dragged: Option<Setting>,
@@ -331,6 +333,7 @@ impl Menu {
             rules: Rules::default(),
             types_seed: false,
             settings,
+            slow_card: Vec::new(),
             character: Character::default(),
             dragged: None,
             selected,
@@ -876,6 +879,16 @@ impl Menu {
         self.is_returning && left.is_zero()
     }
 
+    /// What it says over the buttons, if anything.
+    fn warned(&self) -> Vec<String> {
+        match (self.page, &self.died) {
+            (Page::Crashed, _) => CRASHED.map(String::from).to_vec(),
+            (_, Some(death)) => vec![death.clone(), come_back(self.back_in())],
+            (Page::Main, None) => self.slow_card.clone(),
+            (_, None) => self.asked.as_ref().map_or_else(Vec::new, warning),
+        }
+    }
+
     pub fn paint(&self, ui: &mut Painter) {
         let size = ui.size;
         if self.globe.is_none() {
@@ -895,13 +908,7 @@ impl Menu {
                 ui.text(x + CONTROLS_INDENT, y, does, WHITE);
             }
         }
-        let warning = match self.page {
-            Page::Crashed => CRASHED.map(String::from).to_vec(),
-            _ => match &self.died {
-                Some(death) => vec![death.clone(), come_back(self.back_in())],
-                None => self.asked.as_ref().map_or_else(Vec::new, warning),
-            },
-        };
+        let warning = self.warned();
         if !warning.is_empty() {
             top -= warning.len() as f32 * WARNING_ROW + 10.0;
         }
@@ -1137,6 +1144,15 @@ mod tests {
         assert_eq!((first.0.as_str(), later.0.as_str(), last.0.as_str()), ("10", "10", "1"));
         assert!(first.1 == later.1 && last.1 > 2.0 * first.1);
         assert!(first.2 == 1.0 && later.2 == 0.0);
+    }
+
+    #[test]
+    fn a_death_is_told_of_before_a_slow_card() {
+        let mut menu = Menu::new(Page::Main, Settings::default());
+        menu.slow_card = vec!["Slow".into()];
+        assert_eq!(menu.warned(), ["Slow"]);
+        menu.died = Some("You froze".into());
+        assert_eq!(menu.warned()[0], "You froze");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! What the launcher shows and does. All that takes a while happens in the background, and comes back as `News`.
 
+use crate::applications;
 use crate::look::{
     self, DARK, GLASS, GRAY, ICE, LIGHT_PINE, LIT, PAGE, PINE, POINTED_AT, RAISED, RED, TEXT, WHITE, dots, plain,
 };
@@ -26,6 +27,8 @@ const NOTES_WIDTH: f32 = 140.0;
 /// A version in the list, and its picture.
 const ROW: f32 = 70.0;
 const THUMB: Vec2 = Vec2::new(96.0, 54.0);
+/// What's under the versions. The button for the applications is only there where it can do something.
+const ABOUT: f32 = if applications::CAN { 124.0 } else { 88.0 };
 /// How wide the patch notes are at most.
 const COLUMN: f32 = 760.0;
 /// How long it takes to go over to another version's picture, in seconds.
@@ -82,6 +85,8 @@ pub struct App {
     settings: Settings,
     games: Vec<Game>,
     installed: Vec<Version>,
+    /// Whether the launcher is among the computer's applications.
+    is_application: bool,
     selected: Option<Version>,
     pictures: HashMap<String, Picture>,
     slides: HashMap<String, Slide>,
@@ -180,6 +185,7 @@ impl App {
             settings: store.settings(),
             games: releases::games(&store.releases(), SYSTEM),
             installed: store.installed(Kind::Game),
+            is_application: applications::is_there(&store),
             selected: None,
             pictures: HashMap::new(),
             slides: HashMap::new(),
@@ -241,6 +247,13 @@ impl App {
         if !self.is_up && is_surely_up(self.is_drawn && self.has_asked, self.opened.map(|at| at.elapsed())) {
             self.is_up = true;
             self.up.tell();
+            // One that isn't a release would never update itself.
+            if self.own.is_some() {
+                if let Err(error) = applications::add_first_time(&self.store) {
+                    eprintln!("{error}");
+                }
+                self.is_application = applications::is_there(&self.store);
+            }
         }
         has_news
     }
@@ -504,9 +517,9 @@ impl App {
         if !self.is_picking {
             return area;
         }
-        let most = area.top() - EDGE - 100.0;
+        let most = area.top() - EDGE - ABOUT - 12.0;
         let list = (shown.len() as f32 * ROW).min(most);
-        let size = vec2(400.0, list + 96.0);
+        let size = vec2(400.0, list + 8.0 + ABOUT);
         let place = Rect::from_min_size(pos2(area.left(), area.top() - 8.0 - size.y), size);
         let versions = egui::Area::new(egui::Id::unique("versions")).order(egui::Order::Foreground);
         versions.fixed_pos(place.min).show(ui.ctx(), |ui| {
@@ -521,7 +534,7 @@ impl App {
                         .for_each(|each| self.version(ui, each, game.is_some_and(|g| g.version == each.version)));
                 });
             });
-            self.about(ui, Rect::from_min_max(pos2(place.left(), rows.bottom() + 8.0), place.max));
+            self.about(ui, Rect::from_min_max(pos2(place.left(), place.bottom() - ABOUT + 8.0), place.max));
         });
         let is_elsewhere = ui.input(|input| {
             let at = input.pointer.interact_pos().filter(|_| input.pointer.any_pressed());
@@ -565,7 +578,8 @@ impl App {
         }
     }
 
-    /// Under the versions: whether release candidates are shown, and which launcher this is.
+    /// Under the versions: whether release candidates are shown, whether the launcher is among the applications, and which
+    /// launcher this is.
     fn about(&mut self, ui: &Ui, area: Rect) {
         let top = Rect::from_min_size(area.min, vec2(area.width(), 38.0));
         let row = button_at(ui, top, "candidates", true, [Color32::TRANSPARENT, RAISED]);
@@ -581,10 +595,24 @@ impl App {
             let kept = self.store.keep_settings(&self.settings);
             self.error = kept.err().map(|error| format!("Couldn't save that: {error}"));
         }
+        if applications::CAN {
+            self.application_button(ui, Rect::from_min_size(top.left_bottom() + vec2(12.0, 4.0), vec2(190.0, 30.0)));
+        }
         let own = self.own.map_or("dev".into(), |own| own.to_string());
         let next = self.next_launcher.map(|next| format!(". {next} starts next time")).unwrap_or_default();
         let at = pos2(area.left() + 13.0, area.bottom() - 22.0);
         line(ui.painter(), at, area.width() - 26.0, &format!("Launcher {own}{next}"), plain(13.0), GRAY);
+    }
+
+    fn application_button(&mut self, ui: &Ui, area: Rect) {
+        let button = button_at(ui, area, "applications", true, [RAISED, POINTED_AT]);
+        let text = if self.is_application { "Remove from applications" } else { "Add to applications" };
+        ui.painter().text(area.center(), Align2::CENTER_CENTER, text, plain(14.0), TEXT);
+        if button.clicked() {
+            let change = if self.is_application { applications::remove } else { applications::add };
+            self.error = change(&self.store).err();
+            self.is_application = applications::is_there(&self.store);
+        }
     }
 
     /// The patch notes, on a page of their own.

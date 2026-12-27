@@ -12,6 +12,7 @@ use crate::flames;
 use crate::flow::{self, Flow};
 use crate::friends;
 use crate::globe;
+use crate::graphics::Graphics;
 use crate::hud;
 use crate::light::{self, Lights};
 use crate::map::{self, Cartographer};
@@ -196,7 +197,7 @@ pub struct Camera {
 impl Camera {
     /// What the player sees, `t` (0 to 1) of the way from the last tick to this one. `playing` is whether they're
     /// in the world, rather than its being only the view behind a menu. `flow` is what's known of the water around, and
-    /// `from` is as of `Renderer::here`.
+    /// `from` is as of `Renderer::here`. The size of the window is in pixels.
     pub fn of_player(
         sim: &Sim,
         lights: &Lights,
@@ -206,10 +207,12 @@ impl Camera {
         perspective: Perspective,
         t: f32,
         playing: bool,
+        window: (u32, u32),
     ) -> Self {
         let wider = (field_of_view / 2.0).to_radians().tan() / (HANDS_FIELD_OF_VIEW / 2.0).to_radians().tan();
         let view = Viewpoint::new(sim, perspective, wider, t);
         let seen_from = view.eye;
+        let screen = needs::Screen::new(&view, field_of_view, window);
         let eye = going_on(from, seen_from);
         let mut cold = Cold::of_player(sim, t);
         if !view.is_first() {
@@ -255,7 +258,7 @@ impl Camera {
             creatures: [friends::paint(sim, lights, &view, t), dragons::bolts(sim, lights, t)].concat(),
             names: friends::names(sim, seen_from, t)
                 .into_iter()
-                .chain(if playing { needs::names(sim, seen_from, t) } else { Vec::new() })
+                .chain(if playing { needs::names(sim, &screen, t) } else { Vec::new() })
                 .map(|(from_eye, name)| (eye + from_eye, name))
                 .collect(),
             hitboxes: Vec::new(),
@@ -271,7 +274,7 @@ impl Camera {
                 flames::sparks(sim, seen_from, t),
                 falling::paint(sim, lights, seen_from, t),
                 bees::paint(sim, lights, seen_from, t),
-                if playing { needs::paint(sim, lights, seen_from, t) } else { Vec::new() },
+                if playing { needs::paint(sim, lights, &screen, t) } else { Vec::new() },
             ]
             .concat(),
             lids: boats::lids(sim, seen_from, t),
@@ -489,6 +492,7 @@ pub struct Renderer {
     pub sight: Sight,
     pub perspective: Perspective,
     pub debug: Debug,
+    pub graphics: Graphics,
     /// Whether to show who's on the server.
     pub lists_players: bool,
     thermal: Thermal,
@@ -571,6 +575,7 @@ impl Renderer {
             sight: Sight::default(),
             perspective: Perspective::default(),
             debug: Debug::default(),
+            graphics: Graphics::default(),
             lists_players: false,
             thermal,
             stress,
@@ -853,8 +858,9 @@ impl Renderer {
     /// What the player sees, `t` (0 to 1) of the way from the last tick to this one. `playing` as in `Camera::of_player`.
     pub fn camera(&self, sim: &Sim, t: f32, playing: bool) -> Camera {
         let field_of_view = self.settings.field_of_view();
+        let (lights, flow, perspective) = (&self.lights, &self.flow, self.perspective);
         let mut camera =
-            Camera::of_player(sim, &self.lights, &self.flow, self.here, field_of_view, self.perspective, t, playing);
+            Camera::of_player(sim, lights, flow, self.here, field_of_view, perspective, t, playing, self.size);
         camera.cold.glow = self.glow.shown;
         let View { from_eye, .. } = camera.view(field_of_view, self.aspect());
         let eye = camera.from.eye;
@@ -886,11 +892,11 @@ impl Renderer {
     ) {
         let told = self.told(sim);
         self.debug.frames.count(Instant::now());
-        let (debug, lists_players) = (self.debug, self.lists_players);
+        let (debug, lists_players, card) = (self.debug, self.lists_players, self.graphics.card.clone());
         self.draw(target, camera, |size, view| {
             let Some(screen) = screen else { return Vec::new() };
             // Under all else.
-            let mut out = debug::paint(debug, sim, screen, size, view, &camera.hitboxes);
+            let mut out = debug::paint(debug, &card, sim, screen, size, view, &camera.hitboxes);
             out.extend(hud::paint(sim, screen, size, view, &camera.from, &camera.names, told, chat));
             if lists_players {
                 let mut ui = hud::Painter::new(size);
