@@ -6,7 +6,7 @@ use super::Heat;
 use super::blocks::cells;
 use super::passing::material;
 use crate::chunk::SIZE;
-use crate::{ChunkPos, Sim, Weather, World};
+use crate::{ChunkPos, Sim, World};
 use glam::IVec3;
 
 /// How far off heat is from what it would be with nothing left out, in degrees.
@@ -16,7 +16,7 @@ pub struct Off {
     pub rooms: usize,
     pub air: f32,
     pub most_air: f32,
-    /// How far off the block is that's the farthest off, and how many are by half a degree or more.
+    /// How far off the extra heat of blocks is: of the one that's the farthest off, and how many are by half a degree or more.
     pub most_block: f32,
     pub blocks_off: usize,
     /// How many cubes are simulated, and how many with nothing left out.
@@ -32,7 +32,7 @@ impl Heat {
         full
     }
 
-    fn off_from(&self, full: &Self, world: &World, weather: &Weather) -> Off {
+    fn off_from(&self, full: &Self, world: &World) -> Off {
         let is_loaded = |s: &&IVec3| world.chunk(ChunkPos::new(s.x, s.z)).is_some();
         let count = |heat: &Self| heat.blocks.sections.keys().filter(is_loaded).count();
         let mut off = Off { cubes: count(self), all_cubes: count(full), ..Off::default() };
@@ -49,8 +49,8 @@ impl Heat {
                 if world.at(p).and_then(material).is_none() {
                     continue;
                 }
-                let [ours, theirs] = [self, full].map(|heat| heat.temperature(world, weather, p));
-                let by = (ours - theirs).abs();
+                // Not how warm they are: what isn't simulated doesn't get warm in the sun, wherever that is.
+                let by = (self.blocks.extra_at(p) - full.blocks.extra_at(p)).abs();
                 off.most_block = off.most_block.max(by);
                 off.blocks_off += usize::from(by >= 0.5);
             }
@@ -67,7 +67,7 @@ impl Sim {
 
     /// How far off heat is from that, if it's being worked out.
     pub fn heat_off(&self) -> Option<Off> {
-        self.full_heat.as_ref().map(|full| self.heat.off_from(full, &self.world, &self.weather()))
+        self.full_heat.as_ref().map(|full| self.heat.off_from(full, &self.world))
     }
 }
 
