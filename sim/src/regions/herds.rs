@@ -10,7 +10,8 @@
 //! Routes drift at random. Herds that get too big split, and small ones that meet become one.
 
 use super::kinds::{DEER, Food, GOOSE, layer_of};
-use super::{CHUNKS, KINDS, NONE_LEFT, Regions, SIDE, YEAR_DAYS, chunk, index, warmth};
+use super::{CHUNKS, KINDS, NONE_LEFT, Regions, SIDE, STEPS, YEAR_DAYS, chunk, index, warmth};
+use crate::DAY;
 use crate::Flat;
 use crate::chunk::SIZE;
 use crate::hash::HashMap;
@@ -42,8 +43,9 @@ const ALL_HABITS: [Habits; 2] = [
         a_day: 2,
         leaves: 5,
         returns: 19,
-        splits: 300.0,
-        merges: 50.0,
+        splits: 100.0,
+        // Well below half of that, or those that just split would become one again.
+        merges: 20.0,
         room: 5100,
     },
     Habits {
@@ -91,7 +93,7 @@ pub struct Herd {
     /// Where it is on that.
     pub(super) along: usize,
     /// The chunk that it's around, and the one that it was around before.
-    pub(super) spot: usize,
+    pub(crate) spot: usize,
     pub(super) from: usize,
     /// How many of it are real, so not in `size`.
     pub(super) here: u32,
@@ -107,6 +109,17 @@ impl Herd {
 pub(super) fn middle(i: usize) -> Flat {
     let pos = chunk(i);
     (Vec2::new(pos.x as f32 + 0.5, pos.z as f32 + 0.5) * SIZE as f32).into()
+}
+
+/// Whether a chunk is among those that a herd around a spot is in, if its kind can be there: see `gathers_in`.
+pub(super) fn reaches(spot: usize, i: usize) -> bool {
+    chunk(spot).distance_squared(chunk(i)) <= GATHERS * GATHERS
+}
+
+/// The day that herds move by after so many steps, at a time. Until all had their turn it stays the same, or some would miss
+/// the day that they leave on.
+pub(super) fn day_of(steps: usize, time: f64) -> usize {
+    (time / DAY - (steps % STEPS) as f64 / STEPS as f64) as usize
 }
 
 impl Regions {
@@ -156,13 +169,13 @@ impl Regions {
     /// Where in a region a herd goes: where the most is left to eat, of some chunks.
     pub(super) fn find_spot(&mut self, kind: usize, at: usize) -> usize {
         let corner = self.square_around(at).next().expect("squares have chunks");
-        self.other_spot(kind, at, None).unwrap_or(corner)
+        self.other_spot(kind, at, |_| true).unwrap_or(corner)
     }
 
-    /// The same, but for one chunk, if there's any other.
-    fn other_spot(&mut self, kind: usize, at: usize, but: Option<usize>) -> Option<usize> {
+    /// The same, but only of those that suit it, if there are any.
+    fn other_spot(&mut self, kind: usize, at: usize, suits: impl Fn(usize) -> bool) -> Option<usize> {
         let all = self.square_around(at);
-        let all = all.filter(|&i| self.land_of(kind, i) == Some(at) && Some(i) != but);
+        let all = all.filter(|&i| self.land_of(kind, i) == Some(at) && suits(i));
         let all: Vec<_> = all.map(|i| i as u32).collect();
         let some: Vec<_> = (0..LOOKS).filter_map(|_| self.pick(&all)).map(|i| i as usize).collect();
         let finds = some.into_iter().map(|i| (i, self.finds_around(kind, i)));
@@ -225,13 +238,19 @@ impl Regions {
     /// The herd with this tag goes to another spot in its region, if there's any. If it never `was_there`, at the last one, it
     /// still comes from where it did.
     pub(crate) fn move_on(&mut self, tag: u32, was_there: bool) {
-        let Some(i) = self.herds.iter().position(|h| h.tag == tag) else { return };
+        self.move_to(tag, was_there, |_| true);
+    }
+
+    /// The same, but only to a spot that suits it. Returns whether there's one.
+    pub(crate) fn move_to(&mut self, tag: u32, was_there: bool, suits: impl Fn(Flat) -> bool) -> bool {
+        let Some(i) = self.herds.iter().position(|h| h.tag == tag) else { return false };
         let (kind, at, last) = (self.herds[i].kind, self.herds[i].at(), self.herds[i].spot);
-        let Some(spot) = self.other_spot(kind, at, Some(last)) else { return };
+        let Some(spot) = self.other_spot(kind, at, |i| i != last && suits(middle(i))) else { return false };
         self.herds[i].spot = spot;
         if was_there {
             self.herds[i].from = last;
         }
+        true
     }
 
     /// How many of each herd are real, by its tag.
@@ -309,11 +328,13 @@ impl Regions {
         }
     }
 
-    /// Once a day has passed: herds are as big as what's left of them, and move on.
-    pub(super) fn move_herds(&mut self) {
+    /// Once a step has passed: herds are as big as what's left of them, and those whose turn it is move on. Each does so once
+    /// a day, but all at once would make a tick long.
+    pub(super) fn move_herds(&mut self, step: usize) {
+        let is_time = |herd: &Herd| herd.tag as usize % STEPS == step % STEPS;
         self.size_herds();
         let day = self.day % YEAR_DAYS;
-        for i in 0..self.herds.len() {
+        for i in (0..self.herds.len()).filter(|i| is_time(&self.herds[*i])).collect::<Vec<_>>() {
             let kind = self.herds[i].kind;
             let habits = habits(kind);
             if day == habits.leaves {
@@ -360,22 +381,58 @@ impl Regions {
     /// Which region beside this one is the best for a kind, if there'd be fewer of them each day here and it's better there.
     /// In `winter`, those that went to where it's warm stay where it is.
     fn better(&self, kind: usize, here: usize, winter: bool) -> Option<u32> {
-        let good = |r: u32| self.whole(r as usize).good(kind, self.winter);
+        let good = |r: u32| match self.loaded.contains_key(&(r as usize)) {
+            true => self.whole(r as usize).good(kind, self.winter),
+            false => self.all[r as usize].good(kind, self.winter),
+        };
         let stays_warm = winter && !self.is_cold(kind, here as u32);
         let near = self.all[here].ways(kind).iter().map(|b| b.0);
         let near = near.filter(|to| !(stays_warm && self.is_cold(kind, *to)));
-        let best = near.max_by(|a, b| good(*a).total_cmp(&good(*b)))?;
         let here = good(here as u32);
-        (here < 0.0 && good(best) > here).then_some(best)
+        if here >= 0.0 {
+            return None;
+        }
+        let best = near.map(|to| (to, good(to))).max_by(|a, b| a.1.total_cmp(&b.1))?;
+        (best.1 > here).then_some(best.0)
+    }
+
+    /// So many of a herd, and so many real ones, are another from now on, at another spot. It goes the same way for now.
+    /// Returns its tag.
+    fn split_off(&mut self, i: usize, size: f32, here: u32) -> u32 {
+        let herd = self.herds[i].clone();
+        let spot = self.other_spot(herd.kind, herd.at(), |i| i != herd.spot).unwrap_or(herd.spot);
+        // Its turn to move is the same, or it could move twice in a day, or not at all.
+        let turns = STEPS as u32;
+        let tag = self.next_tag + (herd.tag % turns + turns - self.next_tag % turns) % turns;
+        self.herds.push(Herd { tag, size, here, spot, from: herd.spot, ..herd });
+        self.next_tag = tag + 1;
+        tag
+    }
+
+    /// If so many real ones are too many for the herd with this tag, half of them are another from now on, with the tag
+    /// that's returned.
+    pub(crate) fn split_real(&mut self, tag: u32, real: u32) -> Option<u32> {
+        let i = self.herds.iter().position(|h| h.tag == tag)?;
+        if real as f32 <= habits(self.herds[i].kind).splits {
+            return None;
+        }
+        self.herds[i].here = real - real / 2;
+        Some(self.split_off(i, 0.0, real / 2))
     }
 
     fn split_herds(&mut self) {
         for i in 0..self.herds.len() {
-            if self.herds[i].size > habits(self.herds[i].kind).splits {
-                self.herds[i].size /= 2.0;
-                // It goes the same way for now.
-                self.herds.push(Herd { tag: self.next_tag, here: 0, ..self.herds[i].clone() });
-                self.next_tag += 1;
+            let Herd { kind, size, here, .. } = self.herds[i];
+            // Those that are real count too, but only the others leave here: see `split_real` for them.
+            let (here, all) = (here as f32, size + here as f32);
+            let parts = (all / habits(kind).splits).ceil();
+            if parts <= 1.0 || size <= 0.0 {
+                continue;
+            }
+            let stays = (all / parts - here).max(0.0);
+            self.herds[i].size = stays;
+            for _ in 1..parts as u32 {
+                self.split_off(i, (size - stays) / (parts - 1.0), 0);
             }
         }
     }
@@ -449,10 +506,22 @@ mod tests {
     const GRASS: usize = Food::Grass as usize;
     const TWIGS: usize = Food::Twigs as usize;
 
+    #[test]
+    fn a_herd_reaches_the_chunks_that_it_gathers_in() {
+        // Also around the edge of the world.
+        for spot in [chunk(0), ChunkPos::new(-1, 0), ChunkPos::new(40, -70)] {
+            let gathers: Vec<_> = spot.within(GATHERS).into_iter().map(|p| index(p.x, p.z)).collect();
+            let spot_at = index(spot.x, spot.z);
+            for i in spot.within(GATHERS + 3).into_iter().map(|p| index(p.x, p.z)) {
+                assert_eq!(reaches(spot_at, i), gathers.contains(&i), "{spot:?} {i}");
+            }
+        }
+    }
+
     /// A strip of good land, from the start's latitude south, with a herd at its northern end.
     fn strip(size: f32) -> Regions {
         let mut world = GOOD_LAND.clone();
-        world.all.truncate(20 * (CHUNKS / SIDE) as usize);
+        world.all = world.all.iter().take(20 * (CHUNKS / SIDE) as usize).cloned().collect();
         let is_gone = |region: &&mut u32| **region >= world.all.len() as u32;
         world.of_chunk[0].iter_mut().filter(is_gone).for_each(|region| *region = super::super::NONE);
         for (i, region) in world.all.iter_mut().enumerate() {
@@ -466,6 +535,10 @@ mod tests {
         world.add_herd(DEER, 0, size);
         world.count_herds();
         world
+    }
+
+    fn move_all(world: &mut Regions) {
+        (0..STEPS).for_each(|step| world.move_herds(step));
     }
 
     #[test]
@@ -485,6 +558,41 @@ mod tests {
     }
 
     #[test]
+    fn a_herd_moves_in_one_step_of_a_day() {
+        let mut world = strip(10.0);
+        world.day = habits(DEER).leaves;
+        let mut went = Vec::new();
+        for step in 0..STEPS {
+            let before = world.herds[0].along;
+            world.move_herds(step);
+            went.extend(Some(world.herds[0].along - before).filter(|far| *far > 0));
+        }
+        assert_eq!(went, [habits(DEER).a_day]);
+    }
+
+    #[test]
+    fn the_day_is_the_same_until_all_herds_had_their_turn() {
+        // Whatever time of day the first of them have it.
+        for start in [0.0, 0.3, 0.99] {
+            let days = (0..3 * STEPS).map(|steps| day_of(steps, (4.0 + start + steps as f64 / STEPS as f64) * DAY));
+            assert!(days.enumerate().all(|(steps, day)| day == 4 + steps / STEPS), "{start}");
+        }
+    }
+
+    #[test]
+    fn a_herd_that_splits_off_has_the_same_turn() {
+        let mut world = strip(2.5 * habits(DEER).splits);
+        world.split_herds();
+        world.next_tag += 3;
+        world.herds[0].size = 2.5 * habits(DEER).splits;
+        world.split_herds();
+        let turn = |herd: &Herd| herd.tag as usize % STEPS;
+        assert!(world.herds.len() > 4 && world.herds.iter().all(|herd| turn(herd) == turn(&world.herds[0])));
+        let tags: std::collections::HashSet<_> = world.herds.iter().map(|herd| herd.tag).collect();
+        assert_eq!(tags.len(), world.herds.len());
+    }
+
+    #[test]
     fn geese_from_the_far_north_get_to_where_its_warm_before_winter_and_back() {
         let mut world = GOOD_LAND.clone();
         let warm = |world: &Regions| warmth(world.all[world.herds[0].at()].row());
@@ -493,15 +601,15 @@ mod tests {
         world.add_herd(GOOSE, north as u32, 100.0);
         world.count_herds();
         for day in 0..=habits(GOOSE).leaves {
-            (world.day = day, world.move_herds());
+            (world.day = day, move_all(&mut world));
         }
         for day in habits(GOOSE).leaves + 1..YEAR_DAYS {
-            (world.day = day, world.move_herds());
+            (world.day = day, move_all(&mut world));
             if (winter..habits(GOOSE).returns).contains(&day) {
                 assert!(warm(&world) >= habits(GOOSE).warm.unwrap(), "{day}: {}", warm(&world));
             }
         }
-        (world.day = 0, world.move_herds());
+        (world.day = 0, move_all(&mut world));
         assert!(warm(&world) < -15.0);
     }
 
@@ -596,16 +704,24 @@ mod tests {
 
     #[test]
     fn big_herds_split_and_small_ones_that_meet_become_one() {
-        let mut world = strip(habits(DEER).splits + 100.0);
+        let mut world = strip(2.5 * habits(DEER).splits);
         world.split_herds();
-        assert_eq!(world.herds.iter().map(|h| h.size).collect::<Vec<_>>(), [200.0, 200.0]);
+        let third = |h: &Herd| (h.size - 250.0 / 3.0).abs() < 0.01;
+        assert!(world.herds.len() == 3 && world.herds.iter().all(third), "none is over the most");
+        assert!(world.herds[1..].iter().all(|h| h.spot != world.herds[0].spot), "they part");
+        // If some are real, only the others leave.
+        world.herds.truncate(1);
+        (world.herds[0].size, world.herds[0].here) = (60.0, 90);
+        world.split_herds();
+        assert_eq!(world.herds.iter().map(|h| (h.size, h.here)).collect::<Vec<_>>(), [(0.0, 90), (60.0, 0)]);
+        (world.herds[0].size, world.herds[0].here) = (60.0, 0);
         world.merge_herds();
         world.count_herds();
         assert_eq!(world.herds.len(), 2);
-        world.herds.iter_mut().for_each(|h| h.size = 20.0);
+        world.herds.iter_mut().for_each(|h| h.size = 15.0);
         world.merge_herds();
         world.count_herds();
-        assert_eq!(world.herds.iter().map(|h| h.size).collect::<Vec<_>>(), [40.0]);
+        assert_eq!(world.herds.iter().map(|h| h.size).collect::<Vec<_>>(), [30.0]);
     }
 
     #[test]

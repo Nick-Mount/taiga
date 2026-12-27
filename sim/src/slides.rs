@@ -9,7 +9,7 @@
 use crate::FLAT_SIDES;
 use crate::chunk::{ChunkPos, SIZE, nth_column};
 use crate::hash::{HashMap, HashSet};
-use crate::places::{Places, same};
+use crate::places::{PlaceSet, Places, same};
 use crate::snow::{DEEPEST, STEEPEST, lets_snow_by};
 use crate::{Block, World};
 use glam::IVec3;
@@ -43,8 +43,6 @@ struct Column {
     snow: i32,
     built: i32,
     room: i32,
-    /// Whether the wind keeps it open, in front of a cave or a house.
-    windswept: bool,
     /// Whether hardly any snow stays there, once that's known.
     steep: Option<bool>,
 }
@@ -59,6 +57,9 @@ pub(crate) struct Slopes {
     added: Places<IVec3, i32>,
     /// The chunks that some would go on from, once the next has its snow.
     waiting: HashSet<ChunkPos>,
+    /// The same as `World::windswept`, for chunks where it wasn't known, as no snow lay or fell there. There's none where
+    /// it can't be known yet.
+    windswept: HashMap<ChunkPos, Option<PlaceSet<IVec3>>>,
 }
 
 fn index(p: IVec3) -> usize {
@@ -101,6 +102,14 @@ impl Slopes {
         steep
     }
 
+    /// Whether the wind keeps the ground open there, in front of a cave or a house.
+    fn is_windswept(&mut self, world: &World, under: IVec3) -> bool {
+        let pos = ChunkPos::of_block(under.x, under.z);
+        let known = world.windswept.get(&pos);
+        let found = known.or_else(|| self.windswept.entry(pos).or_insert_with(|| world.find_windswept(pos)).as_ref());
+        found.is_some_and(|open| open.contains(&under))
+    }
+
     /// Change what's known of a column that was looked at.
     fn put(&mut self, p: IVec3, column: Column) {
         let columns = self.tops.get_mut(&ChunkPos::of_block(p.x, p.z)).expect("it was looked at");
@@ -129,7 +138,8 @@ impl Slopes {
         let height = |c: &Column| c.ground + c.snow;
         let lower = open.filter(|c| height(&here) - height(c) >= STEEPEST);
         // The wind keeps it out of openings, unless there's no other way.
-        let next = lower.min_by_key(|c| (c.windswept, height(c)))?;
+        let is_only = lower.clone().count() < 2;
+        let next = lower.min_by_key(|c| (!is_only && self.is_windswept(world, c.under), height(c)))?;
         let down = height(&here) - height(&next);
         // Where it isn't steep, it only goes to where there's less of it, or if it's a wall of snow itself.
         let goes = self.is_steep(world, p) || here.snow >= next.snow + STEEPEST || down.min(here.snow) > STEEP;
@@ -235,8 +245,8 @@ impl Slopes {
 
 impl World {
     /// How high the top of a block is, in layers.
-    fn ground_layers(&self, under: IVec3) -> i32 {
-        8 * under.y + if self.at(under).is_some_and(Block::is_low_slab) { 4 } else { 8 }
+    pub(crate) fn ground_layers(&self, under: IVec3) -> i32 {
+        8 * under.y + if self.has_step(under) && self.at(under).is_some_and(Block::is_low_slab) { 4 } else { 8 }
     }
 
     /// Whether hardly any snow stays on a block: on a slope, or on what's only a block wide. It does stay at the edge of
@@ -269,12 +279,14 @@ impl World {
 
     /// Whether snow gets through a cell, or lies in it.
     fn lets_snow_past(&self, p: IVec3) -> bool {
-        self.at(p).is_some_and(|b| lets_snow_by(b) || self.covering(p).is_some())
+        // Ice around a block doesn't.
+        self.at(p).is_some_and(|b| (lets_snow_by(b) || self.covering(p).is_some()) && !self.is_iced_with(p, b))
     }
 
     /// What it lands on from there, and what's under the snow that's there already.
-    fn floor_under(&self, mut p: IVec3) -> IVec3 {
-        while p.y > 0 && (self.lets_snow_past(p) || self.lets_fall_past(p)) {
+    pub(crate) fn floor_under(&self, mut p: IVec3) -> IVec3 {
+        let is_iced = |p: IVec3| self.at(p).is_some_and(|b| self.is_iced_with(p, b));
+        while p.y > 0 && !is_iced(p) && (self.lets_snow_past(p) || self.lets_fall_past(p)) {
             p.y -= 1;
         }
         p
@@ -285,7 +297,7 @@ impl World {
         let kind = match self.at(under) {
             _ if !self.is_snowed(pos) => Kind::Unknown,
             Some(b) if b.is_water() || b.is_spring() || b == Block::RockSalt => Kind::Melts,
-            Some(b) if b.is_solid() || b.is_ice() => Kind::Ground,
+            Some(b) if b.is_solid() || b.is_ice() || self.is_iced_with(under, b) => Kind::Ground,
             _ => Kind::Wall,
         };
         let cells = (1..=DEEPEST).map_while(|y| self.covering(under + IVec3::Y * y));
@@ -303,21 +315,21 @@ impl World {
             snow,
             built,
             room: self.room_for_snow(under),
-            windswept: self.windswept.get(&pos).is_some_and(|w| w.contains(&under)),
             steep: None,
         }
     }
 
     /// The most layers that fit on top of a block.
-    fn room_for_snow(&self, under: IVec3) -> i32 {
+    pub(crate) fn room_for_snow(&self, under: IVec3) -> i32 {
         let cells = (1..=DEEPEST).take_while(|&y| self.lets_snow_in(under + IVec3::Y * y)).count() as i32;
-        8 * cells + if self.at(under).is_some_and(Block::has_step) { 4 } else { 0 }
+        8 * cells + if self.has_step(under) { 4 } else { 0 }
     }
 
     /// Put the layers that slid where they ended up.
     pub(crate) fn put_slid(&mut self, slopes: Slopes) {
-        let Slopes { added, waiting, .. } = slopes;
+        let Slopes { added, waiting, windswept, .. } = slopes;
         self.unslid.extend(waiting);
+        self.windswept.extend(windswept.into_iter().filter_map(|(pos, open)| Some((pos, open?))));
         // In order, so that it's the same every time.
         let mut added: Vec<_> = added.into_iter().filter(|a| a.1 != 0).collect();
         added.sort_unstable_by_key(|(p, _)| (p.x, p.z, p.y));
@@ -355,10 +367,65 @@ mod tests {
     use super::*;
     use crate::DAY;
 
+    /// A chunk that's bare, and was left and came back to like that, with a house without walls. Returns where that is, on
+    /// the ground in the middle of a side.
+    fn bare_with_a_house() -> (World, ChunkPos, IVec3) {
+        let mut world = crate::made::world(1, 2);
+        let p = world.prepare(0, 0).floor().as_ivec3();
+        let pos = ChunkPos::of_block(p.x, p.z);
+        let corner = IVec3::new(pos.x * SIZE + 4, world.highest(pos.x * SIZE + 7, pos.z * SIZE + 7), pos.z * SIZE + 4);
+        for (x, z) in (-2..9).flat_map(|x| (-2..9).map(move |z| (x, z))) {
+            for y in -8..=8 {
+                let is_roof = y == 4 && (0..7).contains(&x) && (0..7).contains(&z);
+                let ground = if y <= 0 { Block::Stone } else { Block::Air };
+                world.set(corner + IVec3::new(x, y, z), if is_roof { Block::Planks } else { ground });
+            }
+        }
+        world.windswept.clear();
+        world.disturbed.clear();
+        world.fall_behind(pos);
+        world.time += DAY / 4.0;
+        world.catch_up(&[pos]);
+        assert!(world.chunk(pos).is_some_and(|c| c.filled().all(|(_, b)| b.lying_snow().is_none())), "it isn't bare");
+        (world, pos, corner + IVec3::new(-1, 0, 3))
+    }
+
+    #[test]
+    fn the_wind_keeps_openings_free_also_where_no_snow_lay() {
+        let (mut world, pos, before) = bare_with_a_house();
+        assert!(!world.windswept.contains_key(&pos), "it's not looked for before anything slides");
+        let mut slopes = Slopes::default();
+        assert!(slopes.is_windswept(&world, before));
+        assert!(!slopes.is_windswept(&world, before - IVec3::X * 4));
+        // It's only looked for once.
+        world.put_slid(slopes);
+        assert!(world.windswept[&pos].contains(&before));
+        // But again after something may have changed.
+        world.fall_behind(pos);
+        assert!(!world.windswept.contains_key(&pos));
+    }
+
+    #[test]
+    fn what_the_wind_keeps_open_is_not_known_before_what_is_around_is_loaded() {
+        let (mut world, pos, before) = bare_with_a_house();
+        let edge = world.chunks.loaded().copied().find(|&p| !world.is_surrounded(p)).expect("the land ends somewhere");
+        let mut slopes = Slopes::default();
+        slopes.is_windswept(&world, before);
+        slopes.is_windswept(&world, IVec3::new(edge.x * SIZE, before.y, edge.z * SIZE));
+        world.put_slid(slopes);
+        assert!(world.windswept.contains_key(&pos) && !world.windswept.contains_key(&edge));
+    }
+
+    #[test]
+    fn what_was_built_is_checked_again_also_where_no_snow_lay() {
+        let (world, pos, _) = bare_with_a_house();
+        assert!(world.disturbed.contains(&pos));
+    }
+
     /// Nor does it at the edge of a cliff, or on narrow ledges.
     #[test]
     fn snow_does_not_stand_in_towers_on_mountains() {
-        has_no_towers(&[(1, 0.5, 700, -620)]);
+        has_no_towers(&[(1, 0.5, 700, -1000)]);
     }
 
     #[test]

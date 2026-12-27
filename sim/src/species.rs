@@ -17,6 +17,8 @@ pub enum Food {
     /// Grass, shrubs and mushrooms: see `Plant`.
     Greens,
     Berries,
+    /// On trees, and what squirrels hoarded.
+    Cones,
     /// What's in the nests of bees, and in hives that players built.
     Honey,
     Moss,
@@ -73,6 +75,7 @@ impl Food {
         match plant {
             Plant::Grass | Plant::Shrubs | Plant::Mushrooms => Food::Greens,
             Plant::Berries => Food::Berries,
+            Plant::Cones => Food::Cones,
             Plant::Moss => Food::Moss,
             Plant::Fungi => Food::Fungi,
         }
@@ -238,7 +241,7 @@ const RAT: Species = Species {
 
 const DEER: Species = Species {
     eats: &[Food::Greens, Food::Moss, Food::Bark { below: 0.6 }, Food::Crops],
-    endures: 6.5,
+    endures: 13.0,
     young: Young { every: 11.0, ..BORN },
     lives: 12.0,
     stands: -35.0,
@@ -268,6 +271,15 @@ const CHIPMUNK: Species = Species {
     ..USUAL
 };
 
+const SQUIRREL: Species = Species {
+    eats: &[Food::Cones],
+    efficiency: 0.2,
+    young: Young { every: 3.0, ..BORN },
+    // In its thick winter coat.
+    stands: -35.0,
+    ..USUAL
+};
+
 const GROUSE: Species = Species {
     eats: &[Food::Greens, Food::Berries, Food::Crops, Food::Tidbits],
     efficiency: 0.36,
@@ -288,7 +300,16 @@ const JAY: Species = Species {
 
 const BEAR: Species = Species {
     // It doesn't bother with hares. Salmon it only gets at in shallow water.
-    eats: &[Food::Honey, Food::Berries, prey(Kind::Salmon), prey(Kind::Deer), Food::Greens, Food::Crops, Food::Player],
+    eats: &[
+        Food::Honey,
+        Food::Berries,
+        Food::Cones,
+        prey(Kind::Salmon),
+        prey(Kind::Deer),
+        Food::Greens,
+        Food::Crops,
+        Food::Player,
+    ],
     efficiency: 3.0,
     endures: 6.0,
     claws: digs_at(0.1),
@@ -358,6 +379,7 @@ const EAGLE: Species = Species {
         GROUSES,
         quick(Kind::Perch, 0.75),
         prey(Kind::Chipmunk),
+        quick(Kind::Squirrel, 0.5),
         JAYS,
         songbird(Kind::GreatTit),
         songbird(Kind::Warbler),
@@ -463,6 +485,7 @@ impl Kind {
             Kind::Deer => &DEER,
             Kind::Wolf => &WOLF,
             Kind::Chipmunk => &CHIPMUNK,
+            Kind::Squirrel => &SQUIRREL,
             Kind::Grouse => &GROUSE,
             Kind::Jay => &JAY,
             Kind::Bear => &BEAR,
@@ -511,9 +534,9 @@ impl Kind {
         matches!(self.favorite(), Some(Food::Bark { .. }))
     }
 
-    /// The berries and honey that it likes better than all else, the best first. It goes far for those.
+    /// The berries, honey and cones that it likes better than all else, the best first. It goes far for those.
     pub(crate) fn goes_far_for(self) -> impl Iterator<Item = Food> {
-        self.species().eats.iter().copied().take_while(|f| matches!(f, Food::Berries | Food::Honey))
+        self.species().eats.iter().copied().take_while(|f| matches!(f, Food::Berries | Food::Honey | Food::Cones))
     }
 
     /// Whether it can get fat on some food, and not just live on it.

@@ -128,6 +128,8 @@ pub enum Item {
     Bone,
     /// Any food that has gone bad.
     Rotten,
+    /// With seeds in it, off a tree or out of a squirrel's hoard.
+    Cone,
 }
 
 impl Item {
@@ -220,6 +222,7 @@ impl Item {
             Item::Fat => "fat",
             Item::Bone => "bone",
             Item::Rotten => "rotten food",
+            Item::Cone => "cone",
         }
     }
 
@@ -304,6 +307,7 @@ impl Item {
             Item::Fat,
             Item::Bone,
             Item::Rotten,
+            Item::Cone,
         ];
         items
             .into_iter()
@@ -378,7 +382,7 @@ impl Item {
     /// How many kcal a player gets from it.
     pub fn food(self) -> Option<f32> {
         match self {
-            Item::Berries(_) | Item::DriedBerries(_) => Some(90.0),
+            Item::Berries(_) | Item::DriedBerries(_) | Item::Cone => Some(90.0),
             Item::Turnip => Some(420.0),
             Item::RoastTurnip => Some(840.0),
             Item::Cabbage | Item::Sauerkraut => Some(1080.0),
@@ -1436,7 +1440,7 @@ macro_rules! of_each_wood {
     };
 }
 
-const WOODEN: [[Recipe; Wood::ALL.len()]; 15] = [
+const WOODEN: [[Recipe; Wood::ALL.len()]; 16] = [
     of_each_wood!(Building 4 [Stairs PineStairs LarchStairs BirchStairs DeadStairs]: planks 3),
     of_each_wood!(Building 2 [Slab PineSlab LarchSlab BirchSlab DeadSlab]: planks 1),
     of_each_wood!(Building 1 [Door PineDoor LarchDoor BirchDoor DeadDoor]: planks 3),
@@ -1452,6 +1456,7 @@ const WOODEN: [[Recipe; Wood::ALL.len()]; 15] = [
     of_each_wood!(Home 1 [Shelf PineShelf LarchShelf BirchShelf DeadShelf]: planks 2, Stick 2),
     of_each_wood!(Home 1 [Rack PineRack LarchRack BirchRack DeadRack]: planks 2, Fiber 2),
     of_each_wood!(Home 1 [Chair PineChair LarchChair BirchChair DeadChair]: planks 2, Stick 2),
+    of_each_wood!(Home 2 [Sign PineSign LarchSign BirchSign DeadSign]: planks 1, Stick 1),
 ];
 
 const OF_SHINGLES: [[Recipe; Wood::ALL.len()]; 2] = [

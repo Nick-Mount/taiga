@@ -5,7 +5,7 @@
 use crate::animals::{Animal, Kind};
 use crate::hands::stone_tool_time;
 use crate::sound::Material;
-use crate::{Block, Sim, Sound, TICK, World};
+use crate::{Block, Sim, Sound, World};
 use glam::IVec3;
 
 /// Ticks between the sounds of digging.
@@ -105,6 +105,11 @@ impl World {
     }
 }
 
+/// Whether digging is heard in this tick, or would have been in one of so many before it.
+fn sounds_in(ticks: u32, before: u32) -> bool {
+    ticks % SOUNDS <= before
+}
+
 impl Animal {
     /// Whether it has dug in this tick or the last.
     pub(crate) fn is_digging(&self, ticks: u32) -> bool {
@@ -120,7 +125,23 @@ impl Sim {
 
     /// The same, but `take` is what takes the block away once it's dug. Snow that buries it comes off first.
     pub(crate) fn dig_and(&mut self, animal: &mut Animal, p: IVec3, take: impl FnOnce(&mut Self, IVec3)) -> Dug {
-        let Some(block) = self.world.outermost(p) else { return Dug::NotYet };
+        self.dig_at(animal, p, World::outermost, take)
+    }
+
+    /// The same for the ice in a cell, and not the block that may be in that.
+    pub(crate) fn dig_ice(&mut self, animal: &mut Animal, p: IVec3) -> Dug {
+        self.dig_at(animal, p, World::ice_in, |sim, p| sim.world.break_ice(p))
+    }
+
+    /// `there` is what's still to be dug in a cell.
+    fn dig_at(
+        &mut self,
+        animal: &mut Animal,
+        p: IVec3,
+        there: fn(&World, IVec3) -> Option<Block>,
+        take: impl FnOnce(&mut Self, IVec3),
+    ) -> Dug {
+        let Some(block) = there(&self.world, p) else { return Dug::NotYet };
         if block.is_water() {
             return Dug::Never;
         }
@@ -130,12 +151,13 @@ impl Sim {
         let Some(time) = animal.kind.claws().time(block) else { return Dug::Never };
         // One that's big digs at several at once, which is only heard once.
         let is_heard = animal.dug_at != Some(self.ticks);
+        let is_time = sounds_in(self.ticks, animal.went_on());
         animal.dug_at = Some(self.ticks);
         let (what, progress) = self.animals.dug.entry(p).or_insert((block, 0.0));
         if *what != block {
             (*what, *progress) = (block, 0.0);
         }
-        *progress += TICK / time;
+        *progress += animal.since_it_decided() / time;
         let is_done = *progress >= 1.0;
         // Spiders don't mind this from each other, so it isn't `Sound::Dig`.
         let sounds: [fn(Material) -> Sound; 2] = match animal.kind {
@@ -143,7 +165,7 @@ impl Sim {
             _ => [Sound::Dig, Sound::Break],
         };
         if !is_done {
-            if is_heard && self.ticks.is_multiple_of(SOUNDS) {
+            if is_heard && is_time {
                 self.block_noise(sounds[0], block, p);
             }
             return Dug::NotYet;
@@ -155,9 +177,9 @@ impl Sim {
         } else {
             take(self, p);
         }
-        if self.world.outermost(p).is_some_and(Block::is_in_the_way) {
+        if there(&self.world, p).is_some_and(Block::is_in_the_way) {
             // There's more of the snow, which would rattle.
-            if is_heard && self.ticks.is_multiple_of(SOUNDS) {
+            if is_heard && is_time {
                 self.block_noise(sounds[0], block, p);
             }
             return Dug::NotYet;
@@ -171,20 +193,40 @@ impl Sim {
     /// Where a block has changed, what's there now is whole.
     pub(crate) fn forget_dug(&mut self) {
         let world = &self.world;
-        self.animals.dug.retain(|p, (block, _)| world.outermost(*p) == Some(*block));
+        self.animals.dug.retain(|p, (block, _)| [world.outermost(*p), world.ice_in(*p)].contains(&Some(*block)));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::animals::DECIDES;
     use crate::paths::center;
     use crate::places::PlaceSet;
-    use crate::{Item, made};
+    use crate::{Item, TICK, made};
     use glam::Vec3;
 
-    const WALKERS: [Kind; 8] =
-        [Kind::Hare, Kind::Rat, Kind::Chipmunk, Kind::Deer, Kind::Wolf, Kind::Bear, Kind::Beaver, Kind::Goose];
+    #[test]
+    fn digging_sounds_as_often_however_often_an_animal_decides() {
+        let ticks = 0..10 * SOUNDS;
+        let each = ticks.clone().filter(|&t| sounds_in(t, 0)).count();
+        for turn in 0..DECIDES {
+            let decides = ticks.clone().filter(|t| t % DECIDES == turn);
+            assert_eq!(decides.filter(|&t| sounds_in(t, DECIDES - 1)).count(), each);
+        }
+    }
+
+    const WALKERS: [Kind; 9] = [
+        Kind::Hare,
+        Kind::Rat,
+        Kind::Chipmunk,
+        Kind::Squirrel,
+        Kind::Deer,
+        Kind::Wolf,
+        Kind::Bear,
+        Kind::Beaver,
+        Kind::Goose,
+    ];
 
     /// A floor of stone with nothing over it, around the cell that's returned.
     fn bare() -> (Sim, IVec3) {
@@ -282,6 +324,26 @@ mod tests {
         (0..60 * 60).find(|_| sim.dig_through(&mut spider, p) == Dug::Through).expect("it gets through");
         let dropped = |item| sim.drops.iter().filter(|d| d.item == item).map(|d| d.batch.count).sum::<u32>();
         assert_eq!([Item::Rock, Item::Block(Block::Rails)].map(dropped), [7, 1]);
+    }
+
+    #[test]
+    fn ice_takes_as_long_to_dig_with_a_block_in_it() {
+        let took = |block: Block| {
+            let (mut sim, p) = bare();
+            sim.world.set_soaked(p, block, Some(14));
+            sim.world.freeze(p, Block::Ice);
+            let beaver = &mut Animal::at(Kind::Beaver, center(p - IVec3::X));
+            let ticks = (1..60 * 60).find(|_| {
+                sim.forget_dug();
+                sim.dig_ice(beaver, p) == Dug::Through
+            });
+            assert_eq!((sim.world.at(p), sim.world.ice_in(p)), (Some(block), None));
+            ticks.expect("it gets through") as f32 * TICK
+        };
+        let expected = Kind::Beaver.claws().time(Block::Ice).unwrap();
+        for block in [Block::Fence, Block::Ladder] {
+            assert!((took(block) - expected).abs() < 0.2, "{block:?}: {} s, and not {expected} s", took(block));
+        }
     }
 
     #[test]

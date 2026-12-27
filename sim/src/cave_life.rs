@@ -353,6 +353,7 @@ impl Sim {
 mod tests {
     use super::*;
     use crate::body::cells_between;
+    use crate::damage::{Harm, Victim};
     use crate::{DAY, Input, made};
 
     /// An empty hall in stone, 4 high, with the player in one corner of it. Returns the middle of its floor.
@@ -360,9 +361,7 @@ mod tests {
         let mut sim = made::sim(1, 3);
         sim.animals.spawning = false;
         (sim.collapses, sim.flows, sim.time) = (false, false, DAY / 2.0);
-        while !sim.world.is_settled() {
-            sim.tick(&Input::default());
-        }
+        made::settle(&mut sim);
         let middle = sim.player.pos.floor().as_ivec3().with_y(20);
         for p in cells_between(middle - reach - 3, middle + reach + 3) {
             let off = p - middle;
@@ -525,7 +524,7 @@ mod tests {
         sim.player.pos = center(middle - IVec3::X);
         sim.animals.all.push(Animal::at(Kind::Beetle, center(middle + IVec3::X)));
         assert!(!until(&mut sim, 5.0, |sim| sim.vitals.health < 100.0 || sim.animals.all[0].foe.is_some()));
-        sim.hurt_as_player(0, 5.0, Vec3::X);
+        sim.harm(Victim::Animal(0), Harm::weapon(5.0, sim.id, sim.player.pos, Vec3::X));
         assert!(until(&mut sim, 10.0, |sim| sim.vitals.health < 100.0));
     }
 
@@ -568,7 +567,7 @@ mod tests {
         assert!(until(&mut sim, 60.0, |sim| sim.animals.all[0].food > 0.35));
         sim.animals.all.clear();
         // It's so small that it leaves most of one.
-        sim.world.eat(at, false);
+        sim.world.lose_growth(at, false);
         assert_eq!(sim.world.at(at), Some(Block::Air));
         sim.world.let_grow(12.0);
         let others =

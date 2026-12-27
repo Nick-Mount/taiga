@@ -107,7 +107,8 @@ impl Life {
 }
 
 impl Animal {
-    /// Whether it has young now, or lays an egg: if it's fat enough, and hasn't had any for a while.
+    /// Whether it has young now, or lays an egg: if it's fat enough, and hasn't had any for a while. Tame ones need a bed for
+    /// it too.
     pub(crate) fn may_have_young(&self) -> bool {
         let young = &self.kind.species().young;
         let is_ready = self.food >= young.fat && self.life.rested >= young.every;
@@ -118,6 +119,11 @@ impl Animal {
     pub(crate) fn had_young(&mut self) {
         self.food = (self.food - self.kind.species().young.costs).max(0.0);
         self.life.rested = 0.0;
+    }
+
+    /// Whether it would have a tame young, not as an egg, if there's a bed for that. It needs one itself first.
+    pub(crate) fn expects_tame(&self) -> bool {
+        self.life.tame && self.bed.is_some() && self.kind.nests().is_none() && self.may_have_young()
     }
 
     pub fn is_young(&self) -> bool {
@@ -150,6 +156,16 @@ impl Animal {
     /// Whether it sleeps through winter in its mother's den.
     pub(crate) fn shares_den(&self) -> bool {
         self.kind == Kind::Bear && self.is_young()
+    }
+
+    /// Whether it needn't go to its mother, though it may be on its way closer to her.
+    pub(crate) fn is_near_mother(&self) -> bool {
+        self.is_within_of_mother(STAYS_CLOSE)
+    }
+
+    /// Whether its mother, if it has one, is at most so many blocks away.
+    pub(crate) fn is_within_of_mother(&self, far: f32) -> bool {
+        self.mother_at.is_none_or(|m| m.xz().distance(self.pos.xz()) <= far)
     }
 
     /// Where its mother is, if it's young and too far from her.

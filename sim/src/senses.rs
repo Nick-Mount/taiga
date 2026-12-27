@@ -4,8 +4,8 @@
 
 use crate::animals::{Animal, Kind};
 use crate::players::PlayerId;
-use crate::{Item, Point, Sim, Someone, TICK};
-use glam::Vec2;
+use crate::{Item, Point, Sim, Someone};
+use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// How far off those are heard who walk, who run, and who stand still, in blocks, and how much less far when they're
@@ -53,6 +53,13 @@ pub(crate) struct Creature {
     pub offers: Option<Item>,
 }
 
+impl Kind {
+    /// How far it keeps from players on its way somewhere: no one who walks there scares it.
+    pub(crate) fn keeps_off(self) -> f32 {
+        WALK_NOISE * self.wary() + 0.7
+    }
+}
+
 impl Creature {
     pub fn player(someone: Someone) -> Self {
         let Someone { id, player, input, .. } = someone;
@@ -60,9 +67,12 @@ impl Creature {
         let runs = walks && player.runs(&input);
         let noise = noise(walks, runs, player.crouched > 0.5);
         let offers = someone.inventory.held().filter(|_| !runs);
-        let (who, seen_at) = (Who::Player(id), player.eye(1.0));
+        let who = Who::Player(id);
+        // In bed, they're seen from over it.
+        let in_bed = someone.sleep.map(|sleep| sleep.halves()[0]);
+        let (pos, seen_at) = in_bed.map_or((player.pos, player.eye(1.0)), |bed| (bed, bed + Vec3::Y * 1.05));
         let moves = walks || input.jump;
-        Self { who, kind: None, index: None, pos: player.pos, seen_at, noise, moves, offers }
+        Self { who, kind: None, index: None, pos, seen_at, noise, moves, offers }
     }
 
     /// Which player it is, if it's one.
@@ -180,7 +190,7 @@ impl Sim {
     /// Keep an eye on whom it's angry at. Returns it if it's noticed.
     pub(crate) fn watch_foe(&self, animal: &mut Animal, others: &[Creature]) -> Option<Creature> {
         let mut foe = animal.foe?;
-        foe.left -= TICK;
+        foe.left -= animal.since_it_decided();
         let there = others.iter().find(|c| c.who == foe.who).copied();
         let Some(there) = there.filter(|_| foe.left > 0.0) else {
             animal.foe = None;
@@ -236,6 +246,10 @@ mod tests {
         assert!(wolf.notices(&deer) && !wolf.fears(&deer));
         wolf.asleep = true;
         assert!(!wolf.notices(&deer));
+        wolf.asleep = false;
+        let still = |at: glam::Vec3| Creature::animal(0, &Animal::at(Kind::Deer, Point::from(at)));
+        assert!(wolf.notices(&still(glam::Vec3::X * 9.0)));
+        assert!(!wolf.notices(&still(glam::Vec3::new(9.0, -20.0, 0.0))), "it's in a mine far below");
     }
 
     #[test]

@@ -97,6 +97,10 @@ struct Sweep {
     airs: HashMap<IVec3, Vec<(IVec3, f32)>>,
 }
 
+/// How many sections that nobody waits for begin to be simulated each time that heat goes on, every `HEAT_TICKS`. Working out
+/// how warm all of one is takes long.
+const NEW: usize = 2;
+
 /// A section, and the cells around it.
 const PADDED: i32 = SIZE + 2;
 
@@ -127,6 +131,12 @@ impl Grid {
     }
 }
 
+/// Those that are simulated for what's in these cells.
+fn sections_around<'a>(all: impl Iterator<Item = &'a IVec3>) -> HashSet<IVec3> {
+    let corners = all.flat_map(|&p| cells(0, 2).map(move |c| section_of(p + (c * 2 - 1) * MARGIN)));
+    corners.filter(|s| (0..HEIGHT / SIZE).contains(&s.y)).collect()
+}
+
 impl Blocks {
     pub(super) fn at(&self, p: IVec3) -> Option<f32> {
         self.sections.get(&section_of(p)).map(|s| unpack(s.temperatures[index(p)]))
@@ -142,17 +152,26 @@ impl Blocks {
         }
     }
 
-    /// Start simulating what's around rooms, and around fires and the like that aren't in one.
-    pub(super) fn cover(&mut self, world: &World, rooms: &[Room], open_fires: &[IVec3], weather: &Weather) {
-        let mut near = HashSet::default();
-        for &p in rooms.iter().flat_map(|r| &r.cells).chain(open_fires) {
-            let corners = cells(0, 2).map(|c| section_of(p + (c * 2 - 1) * MARGIN));
-            near.extend(corners.filter(|s| (0..HEIGHT / SIZE).contains(&s.y)));
-        }
-        for s in near {
+    /// Start simulating what's around rooms, and around fires and the like that aren't in one. That's at once for those and
+    /// the rooms with any of the cells `at_once` in them, and only some at a time for the rest, like burrows.
+    pub(super) fn cover(
+        &mut self,
+        world: &World,
+        rooms: &[Room],
+        open_fires: &[IVec3],
+        at_once: &[IVec3],
+        weather: &Weather,
+    ) {
+        let (first, rest): (Vec<_>, Vec<_>) = rooms.iter().partition(|r| at_once.iter().any(|p| r.cells.contains(p)));
+        let first = sections_around(first.iter().flat_map(|r| &r.cells).chain(open_fires));
+        let rest = sections_around(rest.iter().flat_map(|r| &r.cells));
+        let rest = rest.difference(&first).map(|s| (*s, false));
+        let mut new = 0;
+        for (s, is_first) in first.iter().map(|s| (*s, true)).chain(rest) {
             if let Some(section) = self.sections.get_mut(&s) {
                 section.unused = 0;
-            } else if world.chunk(ChunkPos::new(s.x, s.z)).is_some() {
+            } else if (is_first || new < NEW) && world.chunk(ChunkPos::new(s.x, s.z)).is_some() {
+                new += usize::from(!is_first);
                 let temperatures = cells(0, SIZE).map(|c| pack(world.unheated(weather, s * SIZE + c))).collect();
                 self.sections.insert(s, Section { temperatures, unused: 0 });
             }
@@ -267,7 +286,7 @@ impl Blocks {
             let chunk = world.chunk(ChunkPos::of_block(bottom.x, bottom.z));
             let blocks = chunk.map(|c| c.column(bottom.x, bottom.z));
             let section = self.sections.get(&section_of(bottom));
-            let ground = world.column(bottom.x, bottom.z);
+            let mut ground = world.ground_in(bottom.x, bottom.z);
             let first = index(bottom);
             for y in ys {
                 let p = bottom + IVec3::Y * y;
@@ -277,16 +296,18 @@ impl Blocks {
                     Err(_) => None,
                 };
                 let block = block.unwrap_or(Block::Stone);
+                let around = world.around(p, block);
+                let block = around.unwrap_or(block);
                 let outdoors = outdoors[(y + 1) as usize];
                 let Some(m) = material(block) else {
                     let snow = block.lying_snow().map_or(0.0, |(layers, _)| f32::from(layers));
                     let resistance = under_snow(snow);
-                    let underground = ground.is_some_and(|g| g.at(p.y).is_some());
+                    let underground = ground.as_ref().is_some_and(|g| p.y <= g.column.top);
                     let air = if underground { world.air_underground(p) } else { None }.unwrap_or(outdoors);
                     grid.set(IVec3::new(x, y, z), f32::INFINITY, resistance, air);
                     continue;
                 };
-                if block.is_water() {
+                if block.is_water() || around.is_some() {
                     // That's up to `water.rs`.
                     let temperature = world.unheated(weather, p);
                     grid.set(IVec3::new(x, y, z), f32::INFINITY, m.resistance(), temperature);
@@ -296,7 +317,7 @@ impl Blocks {
                     true => section.map(|s| unpack(s.temperatures[first + y as usize])),
                     false => self.at(p),
                 };
-                let temperature = stored.or_else(|| world.ground_at(p)).unwrap_or(outdoors);
+                let temperature = stored.or_else(|| ground.as_mut()?.at(p.y)).unwrap_or(outdoors);
                 let temperature = if block.is_any_ice() { temperature.min(0.0) } else { temperature };
                 grid.set(IVec3::new(x, y, z), m.mass, m.resistance(), temperature);
             }
@@ -308,6 +329,57 @@ impl Blocks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::places::PlaceSet;
+
+    #[test]
+    fn what_is_around_players_and_fires_is_there_at_once_and_the_rest_soon() {
+        let mut world = crate::made::world(1, 1);
+        world.prepare(8, 8);
+        let at = IVec3::new(8, crate::made::GROUND + 2, 8);
+        let room = |p: IVec3| Room {
+            cells: [p].into_iter().collect(),
+            holes: Vec::new(),
+            fires: Vec::new(),
+            makes_smoke: 0.0,
+            heat: 0.0,
+            temperature: 0.0,
+            smoke: 0.0,
+            smoky: PlaceSet::default(),
+        };
+        let burrows: Vec<_> = (0..4).map(|i| room(at + IVec3::Y * SIZE * i)).collect();
+        let weather = Weather::new(1, 0.0);
+        let begun = |at_once: &[IVec3], times: usize| {
+            let mut blocks = Blocks::default();
+            (0..times).for_each(|_| blocks.cover(&world, &burrows, &[], at_once, &weather));
+            blocks.sections.len()
+        };
+        let all = begun(&[], 100);
+        assert!(all >= 2 * NEW, "{all}");
+        assert_eq!((begun(&[], 1), begun(&[], 2)), (NEW, 2 * NEW));
+        let everywhere: Vec<_> = burrows.iter().flat_map(|r| r.cells.iter().copied()).collect();
+        assert_eq!(begun(&everywhere, 1), all);
+    }
+
+    #[test]
+    fn what_is_beside_water_with_a_block_in_it_touches_water() {
+        let mut world = crate::made::world(1, 1);
+        world.prepare(8, 8);
+        let weather = Weather::new(1, 0.0);
+        let p = IVec3::new(8, crate::made::GROUND + 20, 8);
+        let touches = |world: &World| {
+            let grid = Blocks::default().grid(world, &weather, section_of(p));
+            let i = padded(p - section_of(p) * SIZE);
+            (grid.mass[i], grid.resistance[i], grid.temperature[i])
+        };
+        world.set(p, Block::Water);
+        let water = touches(&world);
+        for block in [Block::Ladder, Block::Slab] {
+            world.set_soaked(p, block, None);
+            assert_ne!(touches(&world), water, "{block:?}");
+            world.wet(p);
+            assert_eq!(touches(&world), water, "{block:?}");
+        }
+    }
 
     #[test]
     fn temperatures_are_stored_as_they_are() {

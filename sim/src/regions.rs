@@ -37,9 +37,11 @@ mod parts;
 mod reading;
 pub mod real;
 pub mod record;
+mod shared;
 mod squares;
 
 pub use kinds::{FOODS, KINDS, Kind, Layer};
+pub use shared::Shared;
 
 use crate::animals::Random;
 use crate::background::spawn_in;
@@ -69,6 +71,8 @@ const STEP: f32 = 1.0 / STEPS as f32;
 /// How many days of summer it takes for most food sources to grow as much as there can be of them, and how many a year has,
 /// about: see `grows_back`.
 pub(crate) const GROWS_BACK: f32 = 8.0;
+/// The same for grass.
+const GRASS_GROWS_BACK: f32 = GROWS_BACK / 1.5;
 /// The same in caves, where it's always as warm. It takes long, so that few animals live there, but big ones.
 pub(crate) const GROWS_BACK_BELOW: f32 = 12.0;
 const SUMMER: f32 = 13.0;
@@ -128,7 +132,7 @@ pub struct Regions {
     pub ways: Ways,
     /// How much of each food source there can be in each chunk, of `most`: see `lie`.
     fits: Fits,
-    pub all: Vec<Region>,
+    pub all: Shared,
     /// Which region the land of each chunk is part of, and its water.
     of_chunk: [Vec<u32>; 2],
     /// The dark holes in chunks, and which region each is part of.
@@ -375,7 +379,7 @@ impl Regions {
     /// What only goes by the seed.
     fn set_seed(&mut self, seed: u32) {
         (self.random, self.seed) = (Random(seed.wrapping_mul(0x9E37_79B9)), seed);
-        self.frost = Arc::new(frost::Frost::of(seed, &self.grows));
+        self.frost = Arc::new(frost::Frost::of(seed, &self.grows, &self.fits.tall));
     }
 
     /// In a new world, salmon are only in some chunks of water. They get to others once those are joined.
@@ -406,7 +410,7 @@ impl Regions {
         Self {
             ways,
             fits,
-            all: Vec::new(),
+            all: Shared::default(),
             of_chunk: Default::default(),
             holes: caves::Holes::default(),
             in_cave: HashMap::default(),
@@ -451,7 +455,7 @@ impl Regions {
             }
             borders.into_iter().for_each(|((from, to), long)| self.all[from as usize].beside.push((to, long)));
             // Always in the same order.
-            self.all[first..].iter_mut().for_each(|r| r.beside.sort_unstable());
+            self.all.iter_mut().skip(first).for_each(|r| r.beside.sort_unstable());
         }
         (0..SQUARES).for_each(|square| self.find_around_of(square));
         (0..(CHUNKS * CHUNKS) as usize).for_each(|i| self.find_waters_by(i));
@@ -558,8 +562,9 @@ impl Regions {
         for step in 0..STEPS {
             let time = (self.day as f64 + step as f64 / STEPS as f64) * DAY;
             self.live(&Weather::new(self.seed, time));
+            self.day += (step + 1) / STEPS;
+            self.move_herds(step + 1);
         }
-        self.end_day();
     }
 
     /// What it takes to work out what happens in one of the `STEPS` of a day, in this weather. That takes a while, so it's
@@ -589,20 +594,13 @@ impl Regions {
             here.grow(self.all[region].grows(self.grows[self.all[region].row()][day]));
         }
         self.steps += 1;
-        if self.steps.is_multiple_of(STEPS) {
-            self.day = (*time / DAY) as usize;
-            self.move_herds();
-        }
+        self.day = herds::day_of(self.steps, *time);
+        self.move_herds(self.steps);
     }
 
     /// Which share of the honey on land around a chunk that isn't loaded was eaten in the last step.
     pub(crate) fn robbed(&self, pos: ChunkPos) -> f32 {
         self.region_of(Layer::Land, (index(pos.x, pos.z), 0)).map_or(0.0, |region| self.all[region].robbed)
-    }
-
-    fn end_day(&mut self) {
-        self.day += 1;
-        self.move_herds();
     }
 
     /// It's this late now, so some may hibernate.
@@ -623,7 +621,7 @@ impl Regions {
 pub(crate) struct Step {
     weather: Weather,
     /// As they are before it.
-    all: Vec<Region>,
+    all: Shared,
     grows: Vec<[f32; YEAR_DAYS]>,
     frost: Arc<frost::Frost>,
 }
@@ -659,12 +657,12 @@ impl Step {
 
 /// What happens in all regions in a step in this weather, given how well things grow. What each of some threads tallied is
 /// returned.
-fn live(all: &mut [Region], grows: &[[f32; YEAR_DAYS]], frost: &frost::Frost, weather: &Weather) -> Vec<Vec<Tally>> {
+fn live(all: &mut Shared, grows: &[[f32; YEAR_DAYS]], frost: &frost::Frost, weather: &Weather) -> Vec<Vec<Tally>> {
     let (day, winter) = (day_of_year(weather.time) as usize % YEAR_DAYS, is_winter(weather.time));
     fish_from_land(all, false);
     let threads = all.len().div_ceil(THREADS).max(1);
     let tallies: Vec<_> = std::thread::scope(|scope| {
-        let some = all.chunks_mut(threads).map(|some| {
+        let some = all.parts_mut(threads).map(|some| {
             spawn_in(scope, move || {
                 let mut tallies = vec![Tally::none(); BANDS];
                 for region in some {
@@ -698,7 +696,7 @@ fn live(all: &mut [Region], grows: &[[f32; YEAR_DAYS]], frost: &frost::Frost, we
 
 /// Those on land find the fish in the water that touches it, as if they were spread over both. Before they eat, that's
 /// counted, and `ate` is once they have.
-fn fish_from_land(all: &mut [Region], ate: bool) {
+fn fish_from_land(all: &mut Shared, ate: bool) {
     for i in 0..all.len() {
         if all[i].waters.is_empty() {
             continue;
@@ -721,13 +719,12 @@ fn fish_from_land(all: &mut [Region], ate: bool) {
 }
 
 /// Some of each kind go to better regions beside theirs.
-fn flow(all: &mut [Region], winter: bool) {
+fn flow(all: &mut Shared, winter: bool) {
     let threads = all.len().div_ceil(THREADS).max(1);
     let regions = &*all;
     let good: Vec<[f32; KINDS.len()]> = std::thread::scope(|scope| {
         let good = |r: &Region| std::array::from_fn(|k| if r.suits(k) { r.good(k, winter) } else { 0.0 });
-        let some =
-            regions.chunks(threads).map(|some| spawn_in(scope, move || some.iter().map(good).collect::<Vec<_>>()));
+        let some = regions.parts(threads).map(|some| spawn_in(scope, move || some.map(good).collect::<Vec<_>>()));
         some.collect::<Vec<_>>().into_iter().flat_map(|t| t.join().expect("it's only sums")).collect()
     });
     let go: Vec<_> = std::thread::scope(|scope| {
@@ -956,6 +953,7 @@ impl Region {
 fn grows_back(food: usize) -> f32 {
     match Food::ALL[food] {
         Food::Trees => TREE.days / 2.0,
+        Food::Grass => GRASS_GROWS_BACK,
         food if food.layer() == Layer::Caves => GROWS_BACK_BELOW,
         _ => GROWS_BACK,
     }
@@ -1157,7 +1155,7 @@ mod tests {
             bare.has[..FOOD].fill(0.0);
             bare.set_count(BEAR, 50.0);
             (bare.beside, rich.beside) = (vec![(1, 20)], vec![(0, 20)]);
-            world.all = vec![bare, rich];
+            world.all = [bare, rich].into_iter().collect();
             flow(&mut world.all, winter);
             assert_eq!(world.all[1].count(BEAR) > 0.0, goes);
         }
@@ -1197,12 +1195,12 @@ mod tests {
     fn those_that_eat_the_same_leave_less_for_each_other() {
         let deer = |hares: f32| {
             let mut here = region(Layer::Land);
-            here.set_count(DEER, 20.0);
+            here.set_count(DEER, 60.0);
             here.set_count(HARE, hares);
             (0..YEAR_DAYS * STEPS).for_each(|_| here.pass(0.5, false, &mut Tally::none()));
             here.count(DEER)
         };
-        assert!(deer(3000.0) < 0.9 * deer(0.0));
+        assert!(deer(6000.0) < 0.9 * deer(0.0));
     }
 
     #[test]
@@ -1235,7 +1233,7 @@ mod tests {
         bare.has[Food::Twigs as usize] *= 0.1;
         bare.set_count(HARE, 50.0);
         (bare.beside, rich.beside) = (vec![(1, 20)], vec![(0, 20)]);
-        world.all = vec![bare, rich];
+        world.all = [bare, rich].into_iter().collect();
         flow(&mut world.all, false);
         let there = world.all[1].count(HARE);
         assert!(there > 0.0 && (world.all[0].count(HARE) + there - 50.0).abs() < 0.01);
@@ -1289,7 +1287,9 @@ mod tests {
             };
             (1..100).find(grown).unwrap() as f32
         };
-        assert!((days(Food::Trees) - TREE.days / 2.0).abs() <= 1.0 && (days(Food::Grass) - GROWS_BACK).abs() <= 1.0);
+        assert!(
+            (days(Food::Trees) - TREE.days / 2.0).abs() <= 1.0 && (days(Food::Grass) - GRASS_GROWS_BACK).abs() <= 1.0
+        );
     }
 
     #[test]

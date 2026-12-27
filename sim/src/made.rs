@@ -10,13 +10,12 @@ use crate::chunk::{Chunk, ChunkPos, HEIGHT, SIZE, all_columns};
 use crate::chunk_manager::Trees;
 use crate::generate::{BERRIES_RICH, BERRIES_SPARSE, Species, TREE_CELL, Tree, WATER_LEVEL};
 use crate::hash::HashMap;
-use crate::lairs::Lair;
 use crate::land::Land;
 use crate::noise::{hash, hash01};
 use crate::rivers::{Run, Spring, Tier, half};
 use crate::terrain::Terrain;
 use crate::torus::{laps, wrap, wrap_chunk};
-use crate::{Berry, Block, Bush, Save, Sim, World};
+use crate::{Berry, Block, Bush, Input, Save, Sim, World};
 use glam::{IVec2, IVec3, Vec2, Vec3Swizzles};
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock, RwLock};
@@ -76,6 +75,18 @@ pub fn sim(seed: u32, load_radius: i32) -> Sim {
     let mut sim = Sim::on_land(land(seed), load_radius);
     sim.world.waits = true;
     sim
+}
+
+/// Let time pass until all land near the player is there.
+pub fn settle(sim: &mut Sim) {
+    while !sim.world.is_settled() {
+        sim.tick(&Input::default());
+    }
+}
+
+/// Beavers have a lodge in the square of land that a column is on, as if they had long lived there. Nobody may be near.
+pub fn lodge(sim: &mut Sim, near: IVec2, beavers: usize) {
+    sim.settle_beavers(near, beavers);
 }
 
 /// Load a save of a world on such land.
@@ -277,7 +288,7 @@ impl Terrain for Made {
         }
         // Those outside of it can reach into it.
         for tree in cells_of(pos).flat_map(|(x, z)| trees(x, z)) {
-            tree.put(SALT, &mut |x, y, z, block| {
+            tree.put_with_cones(SALT, &mut |x, y, z, block| {
                 let (x, z) = (x - ox, z - oz);
                 if inside(x, z) && (0..HEIGHT).contains(&y) {
                     let old = chunk.get(x, y, z);
@@ -387,10 +398,6 @@ impl Terrain for Made {
         if near(x, HILL.x) && near(z, HILL.y) { vec![Rc::new(cave())] } else { Vec::new() }
     }
 
-    fn lairs(&self, _: i32, _: i32) -> Arc<Vec<Lair>> {
-        Arc::default()
-    }
-
     fn runs_near(&self, _: i32, _: i32, _: i32) -> Vec<Run> {
         let at = |z: i32| Vec2::new(river_x(z) as f32 + 0.5, z as f32 + 0.5);
         let starts: Vec<i32> = (RIVER_END..SPRINGS[0].0 + 1).rev().step_by(STRETCH).collect();
@@ -467,10 +474,6 @@ impl Terrain for Around {
     fn caves(&self, x: i32, z: i32, width: i32) -> Vec<Rc<Cave>> {
         let by = laps(x, z);
         Made.caves(x - by.x, z - by.y, width).iter().map(|cave| Rc::new(cave.moved(by))).collect()
-    }
-
-    fn lairs(&self, _: i32, _: i32) -> Arc<Vec<Lair>> {
-        Arc::default()
     }
 
     fn runs_near(&self, x: i32, z: i32, far: i32) -> Vec<Run> {

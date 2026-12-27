@@ -4,6 +4,7 @@ use crate::{Block, heat};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
+use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Width of a chunk along x and z, in blocks.
@@ -85,12 +86,16 @@ impl ChunkPos {
 
     /// Every position within `radius`, nearest first.
     pub fn within(self, radius: i32) -> Vec<Self> {
-        let mut all: Vec<_> = (-radius..=radius)
-            .flat_map(|x| (-radius..=radius).map(move |z| Self::new(self.x + x, self.z + z)))
-            .filter(|p| p.distance_squared(self) <= radius * radius)
-            .collect();
+        let mut all: Vec<_> = self.around(radius).collect();
         all.sort_by_key(|p| p.distance_squared(self));
         all
+    }
+
+    /// The same in no particular order, which is quicker.
+    pub(crate) fn around(self, radius: i32) -> impl Iterator<Item = Self> {
+        (-radius..=radius)
+            .flat_map(move |x| (-radius..=radius).map(move |z| Self::new(self.x + x, self.z + z)))
+            .filter(move |p| p.distance_squared(self) <= radius * radius)
     }
 }
 
@@ -319,6 +324,40 @@ impl Chunk {
         before
     }
 
+    /// The same, for a chunk that's still being made: as nobody has seen it, nothing has to note what changed.
+    #[inline]
+    pub(crate) fn lay(&mut self, x: i32, y: i32, z: i32, block: Block) {
+        self.fill((x, z), y..=y, block);
+        if block.is_wet() && y > self.level(x, z) {
+            self.set_level(x, z, y);
+        }
+    }
+
+    /// Have some of a column of such a chunk be this, however high its water ever was.
+    #[inline]
+    pub(crate) fn fill(&mut self, (x, z): (i32, i32), ys: RangeInclusive<i32>, block: Block) {
+        let (low, high) = ys.into_inner();
+        if low > high {
+            return;
+        }
+        debug_assert!((0..SIZE).contains(&x) && low >= 0 && high < HEIGHT && (0..SIZE).contains(&z));
+        if high >= self.stored {
+            if block == Block::Air {
+                return self.fill((x, z), low..=self.stored - 1, block);
+            }
+            self.store_up_to(stored_for(high));
+        }
+        let column = ((x * SIZE + z) * self.stored) as usize;
+        self.blocks[column + low as usize..=column + high as usize].fill(block);
+    }
+
+    /// The blocks in a column of such a chunk, as in `column`.
+    pub(crate) fn column_mut(&mut self, x: i32, z: i32) -> &mut [Block] {
+        let stored = self.stored as usize;
+        let start = nth_column(x, z) * stored;
+        &mut self.blocks[start..start + stored]
+    }
+
     fn store_up_to(&mut self, stored: i32) {
         let sky = vec![Block::Air; (stored - self.stored) as usize];
         self.blocks = self.columns().flat_map(|column| [column, &sky]).flatten().copied().collect();
@@ -352,6 +391,13 @@ impl Chunk {
     pub fn water_top(&self, x: i32, z: i32) -> i32 {
         let top = self.under_sky(x, z).iter().rposition(|b| b.is_wet());
         top.map_or_else(|| self.level(x, z), |y| y as i32)
+    }
+
+    /// The same, if the topmost water around a block in the column is that high up.
+    pub(crate) fn water_top_with(&self, x: i32, z: i32, soaked: Option<i32>) -> i32 {
+        let top = self.water_top(x, z);
+        let (x, z) = in_chunk(x, z);
+        soaked.map_or(top, |y| if self.get(x, top, z).is_wet() { top.max(y) } else { y })
     }
 
     /// The highest there is.
@@ -400,6 +446,21 @@ impl Chunk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocks_that_are_laid_are_as_those_that_are_set() {
+        let (mut set, mut laid) = (Chunk::default(), Chunk::default());
+        let high = HEIGHT - 1;
+        for (y, block) in
+            [(3, Block::Stone), (high, Block::Air), (200, Block::Water), (high, Block::Stone), (3, Block::Air)]
+        {
+            set.set(5, y, 9, block);
+            laid.lay(5, y, 9, block);
+        }
+        (10..=20).for_each(|y| set.set(5, y, 9, Block::Granite));
+        laid.fill((5, 9), 10..=20, Block::Granite);
+        assert!(set.runs() == laid.runs() && set.levels() == laid.levels());
+    }
 
     #[test]
     fn only_what_is_needed_of_the_sky_is_stored() {

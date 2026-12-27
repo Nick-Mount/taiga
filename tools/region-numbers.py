@@ -6,7 +6,7 @@ Change the numbers here, never those there. To see what a change does: run this,
 
 A kind breaks even where how well it eats, times how much there is per chunk, is what one needs in a day: `dies` x `kcal` /
 `keeps`, and more in the cold: see `BURNS`. So how well it eats comes from how little there may be for it to break even, and how much grows comes from how many
-animals should live on it. Only for food that isn't really there, though: of grass, twigs, trees, berries, honey and fungi,
+animals should live on it. Only for food that isn't really there, though: of grass, twigs, trees, berries, honey, fungi and cones,
 there's as much as the plants and bees' nests are worth that world generation puts there, see `sim/src/regions/lie.rs`.
 
 In caves, a chunk is 256 blocks of dark floor, however many chunks those are in.
@@ -16,21 +16,21 @@ from pathlib import Path
 
 FILE = Path(__file__).parent.parent / "sim/src/regions/kinds.rs"
 # How much 1 kcal per square meter and year is at most in a chunk. A chunk is 256 square meters, a year is 13 days of summer
-# long, and what's eaten bare grows back in 8, but for what's in `SLOW`.
+# long, and what's eaten bare grows back in 8, but for what's in `LONGER`.
 AT_MOST = 256 * 8 / 13
 # How well things grow over a year, where they do best.
 SUMMER = 0.7
 # In caves, it's as warm all year.
 BELOW = {"Fungi", "Gnats"}
-# What's eaten there takes longer to grow back, by this many times, and so do trees.
-SLOWER = 1.5
-SLOW = BELOW | {"Trees"}
+# What's eaten there takes longer to grow back, by this many times, and so do trees. Grass takes less.
+LONGER = dict.fromkeys(BELOW | {"Trees"}, 1.5) | {"Grass": 1 / 1.5}
 
 # How well each food grows on good land, of how well it does where it's best. All caves are as good.
 GOOD = {
     "Grass": 0.3, "Twigs": 0.4, "Trees": 0.15, "ShorePlants": 0.4, "Buds": 0.4, "Berries": 0.2, "Honey": 0.2,
     "Nuts": 0.4, "Acorns": 0.4, "SmallSeeds": 0.3, "Worms": 0.4, "Caterpillars": 0.4, "Flies": 0.65, "Roots": 0.4,
     "Fungi": 1, "Gnats": 1, "WaterLife": 1, "Shrimp": 1,
+    "Cones": 0.4,
 }
 
 # How much of what those that eat it would need it feeds, for food that's poorer than that. They find it just as easily.
@@ -43,8 +43,8 @@ FEEDS = {"Berries": 0.25}
 #   Or it's that and how many kcal there are per chunk then, for what's in patches that it goes from one to the next of.
 # - `hunts`: the same, and how many of those there are per chunk then.
 KINDS = [
-    dict(name="deer", goes="Walks", kcal=140000.0, keeps=0.5, dies=0.02, grows=0.03, flows=0,
-         starts=130, supports=0.07, scarce=0.65,
+    dict(name="deer", goes="Walks", kcal=140000.0, keeps=0.5, dies=0.01, grows=0.03, flows=0,
+         starts=130, supports=0.07, scarce=0.325,
          eats={"Grass": 0.9, "Twigs": 0.1}),
     dict(name="hare", goes="Walks", kcal=3600, keeps=0.5, dies=0.04, grows=0.07, flows=1.5,
          starts=2.1, supports=1.0,
@@ -55,11 +55,11 @@ KINDS = [
     # Like brown bears in Sweden, which get about 45% of their energy from berries, 14-30% from moose, mostly calves and
     # carcasses, 14-22% from insects and 12-18% from greens (Dahle et al. 1998), but with salmon, as in Alaska. Honey stands
     # for insects, too. They find less of each than these parts say, so those add up to over 1: `taiga regions` tells what
-    # they eat in the end. One needs 10,000 kcal a day. It lives mostly on plants, so it keeps nearly as much of what it eats
+    # they eat in the end. Where there are pines, bears eat a lot of their seeds, mostly out of what squirrels stored. One needs 10,000 kcal a day. It lives mostly on plants, so it keeps nearly as much of what it eats
     # as those that only do.
     dict(name="bear", goes="Walks", kcal=300000.0, keeps=0.45, dies=0.015, grows=0.03, flows=5,
          starts=0.034, supports=0.015,
-         eats={"Berries": (0.45, 37), "Honey": 0.12, "Grass": 0.06},
+         eats={"Berries": (0.45, 37), "Honey": 0.12, "Cones": 0.15, "Grass": 0.06},
          hunts={"deer": (0.5, 0.05), "salmon": (0.6, 0.1)}),
     dict(name="beaver", goes="Walks", kcal=30000.0, keeps=0.5, dies=0.04, grows=0.05, flows=1.5,
          starts=0.34, supports=0.05,
@@ -95,7 +95,7 @@ KINDS = [
     dict(name="eagle", goes="Flies", kcal=7000, keeps=0.1, dies=0.02, grows=0.03, flows=4,
          starts=0.02,
          hunts={"perch": (0.45, 0.18), "salmon": (0.3, 0.1), "goose": (0.2, 0.05), "hare": (0.3, 0.2),
-                "grouse": (0.35, 0.11)}),
+                "grouse": (0.35, 0.11), "squirrel": (0.015, 0.1)}),
     dict(name="goose", goes="Flies", kcal=5000, keeps=0.5, dies=0.04, grows=0.05, flows=0,
          starts=86, supports=0.12,
          eats={"ShorePlants": 1}),
@@ -122,10 +122,14 @@ KINDS = [
     dict(name="cave spider", goes="Walks", kcal=24000, keeps=0.4, dies=0.0008, grows=0.01, flows=0,
          starts=0.3,
          hunts={"beetle": (1, 1.7), "bat": (0.02, 0.7), "salamander": (0.05, 0.35)}),
+    # Only bears eat cones too, or squirrels and chipmunks couldn't both live in the same woods.
+    dict(name="squirrel", goes="Walks", kcal=500, keeps=0.5, dies=0.06, grows=0.07, flows=1.5,
+         starts=0.6, supports=0.2,
+         eats={"Cones": 1}),
 ]
 SCARCE = 0.35
 # As `grows` has it for the others. Of these, there's as much as the plants are worth, so who eats them doesn't change that.
-COUNTED = {"Grass": 280.0, "Twigs": 110.0, "Trees": 56.0, "Berries": 17.0, "Honey": 11.0, "Fungi": 17.5}
+COUNTED = {"Grass": 420.0, "Twigs": 110.0, "Trees": 56.0, "Berries": 17.0, "Honey": 11.0, "Fungi": 17.5, "Cones": 13.0}
 # How many times as much food each needs as where it's warm, on average over a year and all that there are: see `burns` in
 # `sim/src/cold.rs`. `taiga regions FOLDER 1 2` measures it, in year 1 of `burns.csv`: copy it from there if the climate,
 # `SHIVERS`, what a kind stands or where it shelters changes. These are from before there was more food for the cold, and
@@ -134,7 +138,7 @@ BURNS = {
     "deer": 1.11, "hare": 1.18, "wolf": 1.1, "bear": 1.1, "beaver": 1.06, "rat": 1.22, "chipmunk": 1.23, "grouse": 1.18,
     "jay": 1.14, "great tit": 1.14, "warbler": 1.14, "chaffinch": 1.12, "robin": 1.12, "owl": 1.09, "eagle": 1.1,
     "goose": 1.08, "perch": 1.07, "pike": 1.05, "salmon": 1.02, "bat": 1.02, "beetle": 1.02, "salamander": 1.01,
-    "cave spider": 1.01,
+    "cave spider": 1.01, "squirrel": 1.14,
 }
 
 
@@ -166,7 +170,7 @@ def row(kind, foods):
     eats, hunts = [], []
     for food, part in kind.get("eats", {}).items():
         part, there = part if isinstance(part, tuple) else (part, None)
-        there = there or foods[food] / FEEDS.get(food, 1) * AT_MOST * (SLOWER if food in SLOW else 1) * GOOD[food] * kind.get("scarce", SCARCE)
+        there = there or foods[food] / FEEDS.get(food, 1) * AT_MOST * LONGER.get(food, 1) * GOOD[food] * kind.get("scarce", SCARCE)
         eats.append(f"(Food::{food}, {short(part * needs(kind) / there)})")
     for prey, (part, there) in kind.get("hunts", {}).items():
         hunts.append(f"({prey.upper().replace(' ', '_')}, {short(part * needs(kind) / (there * kcal[prey]))})")
