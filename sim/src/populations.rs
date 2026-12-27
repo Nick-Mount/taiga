@@ -1043,7 +1043,8 @@ mod tests {
         let grown = Life::default().age;
         sim.animals.all = vec![dragon(1, 0, grown), dragon(2, 0, grown)];
         // The mother of the last one isn't known.
-        sim.animals.ecology.dragons = vec![dragon(3, 0, grown), dragon(4, 0, grown), dragon(5, 4, 0.0), dragon(6, 9, 0.0)];
+        sim.animals.ecology.dragons =
+            vec![dragon(3, 0, grown), dragon(4, 0, grown), dragon(5, 4, 0.0), dragon(6, 9, 0.0)];
         let nest = |mother: u32| {
             let mut nest = crate::nests::Nest::new(Kind::IceDragon, mother, at.xz());
             nest.eggs = vec![crate::nests::Egg::of(false)];
