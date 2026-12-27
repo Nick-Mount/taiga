@@ -306,10 +306,30 @@ impl Filling {
         let (weather, wanted) = (year(skies, until), Arc::new(()));
         let still = Arc::downgrade(&wanted);
         let work = move || fill(&weather, until, &still);
-        #[cfg(test)]
-        let work = tests::remembered(skies, until, work, wanted.clone());
+        #[cfg(debug_assertions)]
+        let work = remembered(skies, until, work, wanted.clone());
         Self { thread: background::lead("snow cover", work), _wanted: wanted }
     }
+}
+
+/// Most tests that play in a world start the same new one, and its map takes over a second of work. This one is never given up,
+/// as others may wait for it. A released game does without.
+#[cfg(debug_assertions)]
+fn remembered(
+    skies: &Skies,
+    until: i64,
+    work: impl FnOnce() -> Vec<Row> + Send + 'static,
+    wanted: Arc<()>,
+) -> Box<dyn FnOnce() -> Vec<Row> + Send> {
+    use crate::by_seed::BySeed;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    static KNOWN: BySeed<Vec<Row>, (i64, u64)> = BySeed::new(4);
+    let mut air = DefaultHasher::new();
+    skies.kept().expect("only a server's is kept up").frames().for_each(|frame| frame.hash(&mut air));
+    Box::new(move || {
+        let _wanted = wanted;
+        KNOWN.get((until, air.finish()), work)
+    })
 }
 
 impl Kept {
@@ -392,26 +412,7 @@ impl Kept {
 mod tests {
     use super::*;
     use crate::DAY;
-    use crate::by_seed::BySeed;
     use crate::climate::{AUTUMN, SPRING, WINTER};
-    use std::hash::{DefaultHasher, Hash, Hasher};
-
-    /// Most tests that play in a world start the same new one, and its map takes over a second of work. This one is never given
-    /// up, as others may wait for it.
-    pub(super) fn remembered(
-        skies: &Skies,
-        until: i64,
-        work: impl FnOnce() -> Vec<Row> + Send + 'static,
-        wanted: Arc<()>,
-    ) -> Box<dyn FnOnce() -> Vec<Row> + Send> {
-        static KNOWN: BySeed<Vec<Row>, (i64, u64)> = BySeed::new(4);
-        let mut air = DefaultHasher::new();
-        skies.kept().expect("only a server's is kept up").frames().for_each(|frame| frame.hash(&mut air));
-        Box::new(move || {
-            let _wanted = wanted;
-            KNOWN.get((until, air.finish()), work)
-        })
-    }
 
     fn spots(weather: &[Weather], at: IVec2) -> Spot {
         let mut spot = Spot::default();

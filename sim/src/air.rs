@@ -209,14 +209,14 @@ impl Air {
 /// How the air was in the past year and is at the start of `step` and the next, if nothing ever changed it. The oldest is
 /// first. Also returns what those last two carry along.
 pub(crate) fn past_year(seed: u32, step: i64) -> (Vec<Arc<Frame>>, [State; 2]) {
-    // Tests play in the same new worlds again and again. In a game, it'd only take memory.
-    #[cfg(test)]
+    // Tests play in the same new worlds again and again. In a released game, it'd only take memory.
+    #[cfg(debug_assertions)]
     {
         static KNOWN: crate::by_seed::BySeed<(Vec<Arc<Frame>>, [State; 2]), (u32, i64)> =
             crate::by_seed::BySeed::new(4);
         KNOWN.get((seed, step), || find_past_year(seed, step))
     }
-    #[cfg(not(test))]
+    #[cfg(not(debug_assertions))]
     find_past_year(seed, step)
 }
 
