@@ -124,6 +124,7 @@ pub struct App {
 const FIRST: &str = "";
 
 /// The games to show, newest first, with those that are installed but that GitHub hasn't told of.
+/// Release candidates only if asked for, or while there's nothing else.
 fn shown(games: &[Game], installed: &[Version], candidates: bool) -> Vec<Game> {
     let mut all = games.to_vec();
     for &version in installed.iter().filter(|version| games.iter().all(|game| game.version != **version)) {
@@ -136,6 +137,7 @@ fn shown(games: &[Game], installed: &[Version], candidates: bool) -> Vec<Game> {
             asset: None,
         });
     }
+    let candidates = candidates || all.iter().all(|game| game.version.candidate.is_some());
     all.retain(|game| candidates || game.version.candidate.is_none());
     all.sort_by_key(|game| std::cmp::Reverse(game.version));
     all
@@ -924,6 +926,13 @@ mod tests {
         // What's installed is there also if GitHub doesn't tell of it.
         assert_eq!(versions(false), ["0.8.0", "0.7.9"]);
         assert_eq!(versions(true), ["0.9.0-rc.1", "0.8.0", "0.8.0-rc.3", "0.7.9"]);
+    }
+
+    #[test]
+    fn candidates_are_shown_while_there_is_nothing_else() {
+        let versions = shown(&[game("0.9.0-rc.2", true), game("0.9.0-rc.1", true)], &[], false);
+        assert_eq!(versions.len(), 2);
+        assert_eq!(newest(&versions, &[]), Some(v("0.9.0-rc.2")));
     }
 
     #[test]
