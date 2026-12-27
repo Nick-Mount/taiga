@@ -1,6 +1,7 @@
 //! What the player marks on the map.
 
 use crate::Sim;
+use crate::chat::called;
 use crate::players::Person;
 use glam::IVec2;
 use serde::{Deserialize, Serialize};
@@ -108,7 +109,7 @@ impl Sim {
         // They come and go.
         all.sort_unstable_by_key(|p| p.id.0);
         let most = self.most_public;
-        let seen = |p: &'a Person| seen_by_all(&p.waypoints, most).map(|w| (p.character.name.as_str(), w));
+        let seen = |p: &'a Person| seen_by_all(&p.waypoints, most).map(|w| (called(&p.character), w));
         all.into_iter().flat_map(seen).collect()
     }
 }
@@ -134,6 +135,23 @@ mod tests {
             waypoint.rename(name);
             assert_eq!(waypoint.name.chars().count(), kept);
         }
+    }
+
+    #[test]
+    fn others_see_who_placed_a_public_one_also_without_a_name() {
+        let mut sim = crate::made::sim(1, 1);
+        for (id, name) in [(7, "Ida"), (8, "")] {
+            let mut person = Person::new(crate::PlayerId(id), sim.player.pos);
+            person.character.name = name.into();
+            let public = Waypoint { public: true, ..Waypoint::new(IVec2::ZERO) };
+            person.waypoints = vec![public, Waypoint::new(IVec2::ONE)];
+            sim.away.push(person);
+        }
+        let seen = sim.waypoints_of_others();
+        assert_eq!(
+            seen.iter().map(|(by, w)| (*by, w.at)).collect::<Vec<_>>(),
+            [("Ida", IVec2::ZERO), ("Someone", IVec2::ZERO)]
+        );
     }
 
     #[test]
