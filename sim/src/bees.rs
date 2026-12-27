@@ -110,6 +110,8 @@ pub struct Hive {
     pub angry: f32,
     /// Whether its block is in the world.
     pub(crate) shown: bool,
+    /// Whether its flowers were counted since its land was loaded.
+    pub(crate) counted: bool,
 }
 
 /// What so many combs give.
@@ -130,6 +132,7 @@ impl Hive {
             out: false,
             angry: 0.0,
             shown: false,
+            counted: false,
         }
     }
 
@@ -306,10 +309,10 @@ impl World {
     }
 }
 
-/// Whether the flowers near a hive are counted now: when it's first seen, and then every `COUNT` turns, also if there were none.
+/// Whether the flowers near a hive are counted now: once its land is loaded, and then every `COUNT` turns, also if there were none.
 /// That takes long. While animals live `alone`, more time than that goes by from one step to the next, so it's in each.
-fn counts_flowers(turn: u32, was_shown: bool, alone: bool) -> bool {
-    alone || !was_shown || turn.is_multiple_of(COUNT)
+fn counts_flowers(turn: u32, was_counted: bool, alone: bool) -> bool {
+    alone || !was_counted || turn.is_multiple_of(COUNT)
 }
 
 impl Sim {
@@ -423,7 +426,7 @@ impl Sim {
     fn tick_hive(&mut self, hive: &mut Hive, turn: u32) {
         let p = hive.place;
         let (Some(block), Some(trunk)) = (self.world.at(p), self.world.at(p + hive.side)) else {
-            hive.shown = false;
+            (hive.shown, hive.counted) = (false, false);
             if !hive.is_built() {
                 // As far as the numbers know. The last that were seen may have been those of a winter.
                 hive.flowers = ENOUGH;
@@ -456,8 +459,11 @@ impl Sim {
         if block != looks {
             self.world.show_hive(p, looks);
         }
-        let was_shown = std::mem::replace(&mut hive.shown, true);
-        if counts_flowers(turn, was_shown, self.animals.alone) {
+        hive.shown = true;
+        // Until all that's in reach is there, what was counted before is closer.
+        let is_there = self.world.is_surrounded(ChunkPos::of_block(p.x, p.z));
+        if is_there && counts_flowers(turn, hive.counted, self.animals.alone) {
+            hive.counted = true;
             let mut flowers = self.world.flowers_near(p);
             hive.flowers = flowers.len() as f32;
             let every = flowers.len().div_ceil(SEEN_AT).max(1);
@@ -685,10 +691,28 @@ mod tests {
     }
 
     #[test]
-    fn flowers_are_counted_when_a_hive_is_first_seen_and_then_only_in_turn() {
+    fn flowers_are_counted_once_a_hive_is_loaded_and_then_only_in_turn() {
         assert!(counts_flowers(1, false, false) && counts_flowers(1, true, true));
         let counted = (0..2 * COUNT).filter(|&turn| counts_flowers(turn, true, false)).count();
         assert_eq!(counted, 2);
+    }
+
+    #[test]
+    fn flowers_are_only_counted_once_all_land_in_reach_is_loaded() {
+        let (mut sim, _, p) = bear_by_a_hive(0, 1.0);
+        let mut hive = Hive { flowers: 60.0, ..Hive::built(p) };
+        let count = |sim: &mut Sim, hive: &mut Hive| {
+            sim.tick_hive(hive, 1);
+            (hive.counted, hive.flowers == 60.0)
+        };
+        let here = ChunkPos::of_block(p.x, p.z);
+        assert!(sim.world.is_surrounded(here));
+        let (mut far, edge) = (hive.clone(), IVec3::new(p.x + crate::chunk::SIZE, p.y, p.z));
+        sim.world.set(edge, Block::Beehive.with_combs(0));
+        far.place = edge;
+        assert!(!sim.world.is_surrounded(ChunkPos::of_block(edge.x, edge.z)));
+        assert_eq!(count(&mut sim, &mut far), (false, true), "land in reach isn't there");
+        assert_eq!(count(&mut sim, &mut hive), (true, false));
     }
 
     #[test]
