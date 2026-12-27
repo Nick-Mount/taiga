@@ -2,6 +2,7 @@
 //!
 //! Some of it, the client does to what it knows too, so that it shows at once: see `foresee`.
 
+use crate::blows::{Blow, Told};
 use crate::hands::Use;
 use crate::places::same;
 use crate::players::{Motion, Step};
@@ -19,6 +20,8 @@ pub enum Action {
         moves: u64,
         /// What they placed then, if anything.
         used: Option<Use>,
+        /// Whom they hit then, or what they threw or shot, if they did.
+        blow: Option<Blow>,
     },
     /// Turn the head, in radians.
     Look {
@@ -129,6 +132,11 @@ impl Move {
 impl Sim {
     /// Do what a client asks for.
     pub fn act(&mut self, action: &Action) {
+        self.act_seeing(action, 0);
+    }
+
+    /// The same, for whoever saw the world as it was so many ticks ago.
+    pub(crate) fn act_seeing(&mut self, action: &Action, ago: u32) {
         // Someone else may have just broken it.
         self.tick_chest();
         match *action {
@@ -142,7 +150,6 @@ impl Sim {
             }
             Action::NameAnimal(tag, ref name) => self.name_animal(tag, name),
             Action::PickBlock => self.pick_block(),
-            Action::LowerHands => self.hands.lower(),
             Action::CloseInventory => {
                 self.clear_cursor();
                 self.open_chest = None;
@@ -169,8 +176,9 @@ impl Sim {
                 }
             }
             // For the next tick.
-            Action::Step { input, went, moves, used } if input.walk.is_finite() => {
-                self.steps.push(Step { input, went: Some((went, moves)), used });
+            Action::Step { input, went, moves, used, blow } if input.walk.is_finite() => {
+                let blow = blow.map(|blow| Told { blow, from: went, ago });
+                self.steps.push(Step { input, went: Some((went, moves)), used, blow });
             }
             Action::Step { .. } => {}
             _ => self.foresee(action),
@@ -189,6 +197,7 @@ impl Sim {
         match *action {
             Action::Step { ref input, .. } if self.walks() => self.walk(input),
             Action::Look { right, up } => self.player.look(right, up),
+            Action::LowerHands => self.hands.lower(),
             Action::Spectate if self.rules.cheats && self.walks() => self.player.spectate(),
             Action::Move(ref step) if step.is_possible(self.open_chest.is_some()) => {
                 self.with_chest(|sim| step.make(&mut sim.inventory));

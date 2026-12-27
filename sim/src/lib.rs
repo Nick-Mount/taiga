@@ -2,6 +2,7 @@
 //! graphics; the renderer reads it.
 
 pub mod action;
+mod ahead;
 mod air;
 pub mod alone;
 pub mod animals;
@@ -16,6 +17,7 @@ pub mod bees;
 pub mod bellows;
 mod birds;
 pub mod block;
+mod blows;
 pub mod boats;
 mod body;
 mod boulders;
@@ -76,6 +78,7 @@ pub mod heading;
 pub mod hearing;
 pub mod heat;
 mod herding;
+mod hindsight;
 pub mod hitboxes;
 pub mod ice;
 pub mod iron;
@@ -372,7 +375,11 @@ pub struct Sim {
     doing: Input,
     /// What was placed in those, and from where.
     uses: Vec<(hands::Use, players::Motion)>,
-    /// Whether the player's client says what they place, so it's not for the server to find out.
+    /// Whom they hit in those, and what they threw or shot.
+    blows: Vec<blows::Told>,
+    /// Where everyone was in the last ticks.
+    past: hindsight::Hindsight,
+    /// Whether the player's client says what they place and hit, so it's not for the server to find out.
     told_uses: bool,
     /// How fast they fell before this tick.
     falling: f32,
@@ -474,6 +481,7 @@ impl Sim {
             times_died,
             steps,
             uses,
+            blows,
             told_uses,
             held,
             doing,
@@ -544,6 +552,8 @@ impl Sim {
             times_died,
             steps,
             uses,
+            blows,
+            past: hindsight::Hindsight::default(),
             told_uses,
             held,
             doing,
@@ -571,7 +581,7 @@ impl Sim {
 
     /// Advance by one `TICK`, in which the player does this.
     pub fn tick(&mut self, input: &Input) {
-        self.steps = vec![players::Step { input: *input, went: None, used: None }];
+        self.steps = vec![players::Step { input: *input, went: None, used: None, blow: None }];
         self.pass();
     }
 
@@ -685,6 +695,7 @@ impl Sim {
         });
         self.each(Self::notice_move);
         self.bring_back();
+        self.remember();
     }
 
     /// What the world does to the player. `wears` is whether clothes wear now, if they're of use.
