@@ -127,6 +127,6 @@ mod tests {
             sim.animals.all[0].pos += Vec3::Z * 0.2;
         }
         sim.player.look_at(start + Vec3::Y);
-        assert_eq!([0, 19].map(|ago| sim.victim_seen(ago)), [None, Some(Victim::Animal(0))]);
+        assert_eq!([0, MOST].map(|ago| sim.victim_seen(ago)), [None, Some(Victim::Animal(0))]);
     }
 }
