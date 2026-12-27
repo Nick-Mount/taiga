@@ -12,6 +12,16 @@ cargo run --release -p taiga-sim --example ticks -- SAVE [ROUNDS] [HOUR]
 - Leave out the first rounds: chunks still load then. What was warm in the save takes about 80 seconds to be let go of.
 - It varies a lot with what else the computer does. Build both versions first, then run them in turns.
 
+# Checking heat
+
+Only land with noticeable extra heat in it is simulated. How far off that is from simulating all land around rooms and fires, in a saved world:
+
+```
+cargo run --release -p taiga-sim --example heat -- SAVE [ROUNDS]
+```
+
+Both are worked out from the same world, side by side, so it takes much longer than playing it.
+
 # Timing new land
 
 How fast land is made, as far as so many chunks around a few places, and how long ticks take while someone flies:

@@ -289,6 +289,8 @@ pub struct Sim {
     pub(crate) killer: Option<String>,
     pub inventory: Inventory,
     pub heat: Heat,
+    /// The same with nothing left out, while that's checked against it.
+    pub(crate) full_heat: Option<Box<Heat>>,
     pub hands: Hands,
     pub animals: Animals,
     /// What players call tame ones, by their `Life::id`.
@@ -509,6 +511,7 @@ impl Sim {
             killer,
             inventory,
             heat: Heat::default(),
+            full_heat: None,
             hands,
             animals,
             names: BTreeMap::new(),
