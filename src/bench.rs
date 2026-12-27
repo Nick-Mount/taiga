@@ -2,6 +2,7 @@
 //! them come too late.
 
 use crate::chat::Chat;
+use crate::gpu_times::{GpuTimes, PARTS};
 use crate::hud::Screen;
 use crate::render::{Renderer, open_gpu};
 use crate::settings::{Setting, Settings};
@@ -100,6 +101,8 @@ impl Options {
 struct Took {
     client: Duration,
     update: Duration,
+    /// Finding out what there is to see, like animals.
+    camera: Duration,
     draw: Duration,
     wait: Duration,
     whole: Duration,
@@ -166,11 +169,13 @@ pub fn run(options: &Options) {
     let (width, height) = options.size;
     let mut renderer = Renderer::new(device.clone(), queue, &client.world.land, screenshot::FORMAT, width, height);
     renderer.settings = options.settings;
+    renderer.gpu_times = GpuTimes::new(&device, renderer.queue());
     let view = screenshot::picture(&device, options.size).create_view(&Default::default());
     println!("on {}, with {} threads at once", adapter.get_info().name, cores());
 
     let mut submitted = std::collections::VecDeque::new();
     let mut frames: Vec<Took> = Vec::new();
+    let mut gpu: Vec<[f32; PARTS.len()]> = Vec::new();
     let (mut settled, mut went) = (None, 0.0);
     let (mut spectates, mut there) = (false, Vec::new());
     // Loading a new world takes far longer than the warm-up.
@@ -188,6 +193,7 @@ pub fn run(options: &Options) {
             counted_from = Some(begun);
             busy = busy_threads();
             frames.clear();
+            gpu.clear();
             went = 0.0;
         }
         if counted_from.is_some_and(|from| (begun - from).as_secs_f32() > options.seconds) {
@@ -227,6 +233,9 @@ pub fn run(options: &Options) {
 
         let at = Instant::now();
         let camera = renderer.camera(&client, client.between(), true);
+        took.camera = at.elapsed();
+
+        let at = Instant::now();
         renderer.show(&view, &camera, &client, Some(&Screen::Playing), &Chat::default());
         submitted.push_back(renderer.queue().submit([]));
         took.draw = at.elapsed();
@@ -239,6 +248,7 @@ pub fn run(options: &Options) {
             device.poll(wait).expect("the GPU failed");
         }
         took.wait = at.elapsed();
+        gpu.extend(renderer.gpu_times.iter().flat_map(GpuTimes::take));
         took.whole = begun.elapsed();
 
         let now = Instant::now();
@@ -268,6 +278,7 @@ pub fn run(options: &Options) {
     println!("{} animals are near: {}", client.animals.all.len(), kinds.join(", "));
     report(&frames, options.seconds);
     report_worst(&frames);
+    report_gpu(&gpu);
     There::report(&there);
     println!("everything was there {settled:.1?} s after the first frame; the player went {went:.0} blocks");
     println!("memory: {} now, {} at most", status("VmRSS"), status("VmHWM"));
@@ -321,19 +332,37 @@ fn report(frames: &[Took], seconds: f32) {
         late as f32 / frames.len() as f32 * 100.0
     );
     println!("{:>8} {:>7} {:>7} {:>7} {:>7}  ms", "", "median", "95%", "99%", "most");
-    let parts: [(&str, fn(&Took) -> Duration); 5] = [
+    let parts: [(&str, fn(&Took) -> Duration); 6] = [
         ("client", |f| f.client),
         ("update", |f| f.update),
+        ("camera", |f| f.camera),
         ("draw", |f| f.draw),
         ("GPU wait", |f| f.wait),
         ("whole", |f| f.whole),
     ];
     for (name, part) in parts {
-        let mut times: Vec<_> = frames.iter().map(part).collect();
-        times.sort();
-        let at = |share: f32| times[((times.len() - 1) as f32 * share) as usize].as_secs_f32() * 1000.0;
-        println!("{name:>8} {:>7.1} {:>7.1} {:>7.1} {:>7.1}", at(0.5), at(0.95), at(0.99), at(1.0));
+        let times = frames.iter().map(|f| part(f).as_secs_f32() * 1000.0).collect();
+        println!("{name:>8} {}", spread(times));
     }
+}
+
+/// The median of some times, 95% of them, 99%, and the most.
+fn spread(mut times: Vec<f32>) -> String {
+    times.sort_by(f32::total_cmp);
+    let at = |share: f32| times[((times.len() - 1) as f32 * share) as usize];
+    format!("{:>7.1} {:>7.1} {:>7.1} {:>7.1}", at(0.5), at(0.95), at(0.99), at(1.0))
+}
+
+/// What the GPU spent its time on, whether or not anything waited for it.
+fn report_gpu(frames: &[[f32; PARTS.len()]]) {
+    if frames.is_empty() {
+        return println!("the GPU can't tell how long it takes");
+    }
+    println!("{:>20} {:>7} {:>7} {:>7} {:>7}  ms", "on the GPU", "median", "95%", "99%", "most");
+    for (i, name) in PARTS.iter().enumerate() {
+        println!("{name:>20} {}", spread(frames.iter().map(|f| f[i]).collect()));
+    }
+    println!("{:>20} {}", "all", spread(frames.iter().map(|f| f.iter().sum()).collect()));
 }
 
 /// Tell of the frames that took the longest.
@@ -341,8 +370,11 @@ fn report_worst(frames: &[Took]) {
     let mut worst: Vec<_> = frames.iter().enumerate().collect();
     worst.sort_by_key(|(_, f)| std::cmp::Reverse(f.whole));
     for (i, f) in worst.into_iter().take(8) {
-        let [client, update, draw, wait] = [f.client, f.update, f.draw, f.wait].map(|part| part.as_secs_f32() * 1000.0);
-        println!("frame {i}: client {client:.1}, update {update:.1}, draw {draw:.1}, GPU wait {wait:.1} ms");
+        let [client, update, camera, draw, wait] =
+            [f.client, f.update, f.camera, f.draw, f.wait].map(|part| part.as_secs_f32() * 1000.0);
+        println!(
+            "frame {i}: client {client:.1}, update {update:.1}, camera {camera:.1}, draw {draw:.1}, GPU wait {wait:.1} ms"
+        );
     }
 }
 
