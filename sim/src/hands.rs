@@ -369,6 +369,8 @@ impl Click {
             }
             Click::MakeDough | Click::Pump(_) | Click::UseStored(..) | Click::PickUp(_) | Click::Pick(..) => true,
             Click::Salt | Click::Till(..) | Click::Sow(..) | Click::Place(..) => true,
+            // They see to it by themselves that some of it takes a press.
+            Click::OfAnimal(_) | Click::UseSled(..) | Click::UseBoat(..) => true,
             _ => false,
         }
     }
@@ -1277,16 +1279,15 @@ impl Sim {
         if pressed {
             self.hands.peeled = matches!(click, Some(Click::Peel(_)));
         }
-        let Some(click) = click else { return };
+        let Some(click) = click.filter(|click| pressed || click.goes_on()) else { return };
         match click {
-            // These go on for as long as the button is held, or some of what they do does.
             Click::OfAnimal(click) => self.use_animal(click, pressed),
             Click::UseSled(i, part) => self.use_sled(i, part, pressed),
             Click::UseBoat(i, part) => self.use_boat(i, part, pressed),
             Click::MakeDough => self.make_dough(None),
             Click::Pump(pos) => self.pump(pos),
             Click::UseStored(pos, block) => self.use_stored(Holder::Block(pos), block, pos, pressed),
-            Click::Tend(slot, pos, block, how) => self.tend(slot, pos, block, how, pressed),
+            Click::Tend(slot, pos, block, how) => self.tend(slot, pos, block, how),
             Click::PickUp(pos) => {
                 self.hands.picking = true;
                 self.pick_up(pos);
@@ -1319,8 +1320,6 @@ impl Sim {
                 }
             }
             Click::Place(block, target) => self.place(block, target),
-            // The rest takes a click for each.
-            _ if !pressed => {}
             Click::Toggle(pos, block, to) => self.toggle(pos, block, to),
             Click::OpenChest(pos, block) => {
                 self.open_chest = Some(OpenChest::At(pos));
@@ -1397,7 +1396,7 @@ impl Sim {
     }
 
     /// Do this with what's in a slot, and the block that's looked at.
-    fn tend(&mut self, slot: usize, pos: IVec3, block: Block, how: Tending, pressed: bool) {
+    fn tend(&mut self, slot: usize, pos: IVec3, block: Block, how: Tending) {
         let Some((item, _)) = self.inventory.slots()[slot] else { return };
         match how {
             Tending::Roast(roast) => self.inventory.roast(item, roast),
@@ -1416,7 +1415,6 @@ impl Sim {
                 }
             }
             Tending::MakeDough => self.make_dough(Some(Item::Block(Block::Snow1))),
-            _ if !pressed => {}
             Tending::Fuel(fuel) => {
                 let left = self.fires.get(&pos).map_or(0.0, |left| left.max(0.0));
                 if left + fuel <= MAX_FUEL && self.inventory.take(item, 1) {

@@ -41,6 +41,7 @@ const EATS: f32 = 1.2;
 /// Seconds that pulling it out takes.
 const PULL: f32 = 0.45;
 /// For how many ticks at most the player's client has already shown it cast or pulled when the server hears of that.
+/// It's more than for spears, as it's cheap, nobody is hit by it, and it would be seen to jump back.
 const LATE: u32 = 90;
 /// How far under the float a fish hangs then, in blocks.
 const HOOKED: f32 = 0.2;
