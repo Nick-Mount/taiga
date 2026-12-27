@@ -374,8 +374,9 @@ impl<'a> Ground<'a> {
     }
 
     /// Whether something this wide gets straight on this way for so many blocks, and if so, whether it goes
-    /// into water there, or doesn't get out if it's in some. It doesn't run into a fire, only out of one.
-    fn runs_on(&self, body: &Body, way: Vec3, far: f32) -> Option<bool> {
+    /// into water there, or doesn't get out if it's in some. It doesn't run into a fire, only out of one,
+    /// unless it may burn.
+    fn runs_on(&self, body: &Body, way: Vec3, far: f32, may_burn: bool) -> Option<bool> {
         let Body { pos, width, .. } = *body;
         let start = self.treads.at(self.start(pos, width)?)?;
         let aside = aside(way, width);
@@ -401,7 +402,7 @@ impl<'a> Ground<'a> {
                 let fire = self.world.fire_at(&Body { pos: there, ..*body });
                 fire.is_some_and(|fire| starts_in.is_none_or(|p| !same(p, fire)))
             };
-            if (0..FIRE_CHECKS).any(burns) {
+            if !may_burn && (0..FIRE_CHECKS).any(burns) {
                 return None;
             }
             meets_water |= here.is_wet() || sides.into_iter().any(Spot::is_wet);
@@ -1003,12 +1004,14 @@ impl Animal {
         let away = (self.pos - from).with_y(0.0).try_normalize().unwrap_or(heading::ahead(self.heading));
         let (gait, body, width) = (self.gait(), self.body(), self.size().0);
         let ground = Ground::new(world, &gait);
-        let find = |wet: bool| {
-            let is_open = |way: Vec3, far| ground.runs_on(&body, way, far) == Some(wet);
+        let find = |wet: bool, may_burn: bool| {
+            let is_open = |way: Vec3, far| ground.runs_on(&body, way, far, may_burn) == Some(wet);
             CLEAR_AHEAD.into_iter().find_map(|far| ways_off(away, self.velocity).find(|way| is_open(*way, far)))
         };
         // Only into water if there's nowhere else to go.
-        let way = find(false).or_else(|| find(true));
+        let way = find(false, false).or_else(|| find(true, false));
+        // And through more fires only if it burns already: it's worse to stay.
+        let way = way.or_else(|| world.fire_at(&body).and_then(|_| find(false, true)));
         let Some(way) = way else { return Vec3::ZERO };
         // As in `walk`: what's in its way over the snow may not be on the ground.
         if self.blocked
@@ -1497,6 +1500,19 @@ mod tests {
         }
         let (_, x) = meets_fire(0, 0.0);
         assert!(x > 10.0, "it doesn't stay in one: {x}");
+    }
+
+    #[test]
+    fn a_deer_runs_through_more_fires_only_if_it_burns() {
+        let (mut sim, middle) = bare();
+        let from = center(middle - IVec3::new(5, 0, 5));
+        let around = (-1..=1).flat_map(|x| (-1..=1).map(move |z| IVec3::new(x, 0, z)));
+        around.filter(|p| *p != IVec3::ZERO).for_each(|p| sim.world.put(middle + p, Block::LitCampfire));
+        let mut deer = Animal::at(Kind::Deer, center(middle));
+        assert!(sim.world.fire_at(&deer.body()).is_none());
+        assert_eq!(deer.run_from(&sim.world, from, 6.0), Vec3::ZERO, "it doesn't run into one");
+        sim.world.put(middle, Block::LitCampfire);
+        assert!(deer.run_from(&sim.world, from, 6.0).length() > 5.9, "it doesn't stay in one");
     }
 
     #[test]
