@@ -56,7 +56,7 @@ const ENOUGH_TREES: usize = 6;
 /// How many blocks of branches a beaver stores for the winter, which is enough if its lodge is as cold as outdoors; how
 /// many a log makes, how many a tree that nobody sees them fell does, the twigs they gather in a step, and how many kcal
 /// are in one.
-const STORES: f32 = 4.6;
+const STORES: f32 = 2.3;
 const LOG_GIVES: f32 = 0.75;
 const TREE_GIVES: f32 = TREE_LOGS as f32 * LOG_GIVES;
 /// How likely they fell one in a step while nobody sees it, if they need more branches.
@@ -71,7 +71,7 @@ const TREE_LOGS: usize = 8;
 const LOG_BUILDS: usize = 16;
 /// How close to a block that they add nothing that moves may be, in blocks.
 const BUILDS_FROM: f32 = 2.0;
-const BRANCHES_FEED: f32 = 7300.0;
+const BRANCHES_FEED: f32 = 14600.0;
 /// The most blocks that a pile is.
 const BIGGEST_PILE: usize = 14;
 /// How far out the way into a lodge starts.
@@ -1663,7 +1663,7 @@ mod tests {
         let needs = Kind::Beaver.must_eat() * Kind::Beaver.burns(crate::cold::USUAL_WINTER) * days;
         let stores = STORES * BRANCHES_FEED;
         assert!((needs..needs * 1.1).contains(&stores), "{stores} for {needs}");
-        assert!(3.0 * STORES < BIGGEST_PILE as f32);
+        assert!(4.0 * STORES < BIGGEST_PILE as f32);
     }
 
     #[test]

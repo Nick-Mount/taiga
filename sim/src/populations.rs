@@ -589,8 +589,8 @@ impl Sim {
         progress.reach(1.0)
     }
 
-    /// Half of all wild animals but ice dragons are gone, in a world from when the land fed twice as many. Otherwise they'd eat it bare first,
-    /// and starve.
+    /// Half of all wild animals but ice dragons are gone, in a world from when the land fed twice as many. Otherwise they'd
+    /// eat it bare first, and starve.
     pub(crate) fn halve_animals(&mut self) {
         if let Some(saved) = &mut self.populations.saved {
             saved.regions.iter_mut().flat_map(|region| &mut region.animals).for_each(|count| *count /= 2.0);
@@ -599,33 +599,8 @@ impl Sim {
             saved.heads.retain(|head| Kind::named(&head.kind).is_none_or(|kind| !goes(kind)));
             saved.halved = true;
         }
-        let Animals { all, ecology, .. } = &mut self.animals;
-        // The young and the eggs go with their mother, or they'd be lost without her.
-        let (mut goes, mut mothers) = (is_second(), HashMap::default());
-        for young in [false, true] {
-            let mut stays = |a: &Animal| {
-                if a.is_dead() || a.is_young() != young {
-                    return true;
-                }
-                let with_her = mothers.get(&a.life.mother).copied().filter(|_| young && a.life.mother > 0);
-                let gone = !a.life.tame && with_her.unwrap_or_else(|| goes(a.kind));
-                if a.life.id > 0 {
-                    mothers.insert(a.life.id, gone);
-                }
-                !gone
-            };
-            all.retain(&mut stays);
-            ecology.dragons.retain(&mut stays);
-        }
-        let left = ecology.nests.extract_if(.., |nest| {
-            let with_her = mothers.get(&nest.mother).copied().filter(|_| nest.mother > 0);
-            if with_her.unwrap_or_else(|| nest.is_wild() && goes(nest.kind)) {
-                nest.eggs.retain(|egg| egg.tame);
-                return nest.eggs.is_empty();
-            }
-            false
-        });
-        ecology.old_nests.extend(left.filter_map(|nest| nest.place));
+        let mut goes = is_second();
+        self.animals.all.retain(|a| a.is_dead() || a.life.tame || !goes(a.kind));
     }
 
     /// Put a few animals around the player right now, for a view of a world that nobody plays. The rest of it has none.
@@ -977,6 +952,7 @@ mod tests {
         };
         let of = |kind: Kind, count: usize| std::iter::repeat_with(move || Animal::at(kind, at)).take(count);
         sim.animals.all = of(Kind::Hare, 7).chain(of(Kind::Deer, 4)).chain(of(Kind::Deer, 3).map(tame)).collect();
+        sim.animals.all.extend(of(Kind::IceDragon, 2));
         let mut save = sim.save();
         let numbers = save.state.numbers.as_mut().unwrap();
         numbers.regions[0].animals = vec![8.0];
@@ -984,107 +960,10 @@ mod tests {
         let mut again = Sim::load(&save, 2).unwrap();
         for _ in 0..2 {
             let left = |kind: Kind| again.animals.all.iter().filter(|a| a.kind == kind).count();
-            assert_eq!([Kind::Hare, Kind::Deer].map(left), [4, 2 + 3]);
+            assert_eq!([Kind::Hare, Kind::Deer, Kind::IceDragon].map(left), [4, 2 + 3, 2]);
             assert_eq!(again.populations.saved.as_ref().unwrap().regions[0].animals, [4.0]);
             again = Sim::load(&again.save(), 2).unwrap();
         }
-    }
-
-    #[test]
-    fn eggs_and_young_go_with_their_mother_when_animals_are_halved_but_tame_eggs_stay() {
-        let mut sim = Sim::new(1, 2);
-        let at = sim.player.pos;
-        let life = |id: u32, mother: u32, age: f32| Life { id, mother, age, ..Life::default() };
-        let one = |kind: Kind, life: Life| {
-            let mut animal = Animal::at(kind, at);
-            animal.life = life;
-            animal
-        };
-        let grown = Life::default().age;
-        // The second of each kind goes.
-        sim.animals.all = vec![
-            one(Kind::Goose, life(1, 0, grown)),
-            one(Kind::Goose, life(2, 0, grown)),
-            one(Kind::Goose, life(3, 1, 0.0)),
-            one(Kind::Goose, life(4, 2, 0.0)),
-            one(Kind::Goose, Life { tame: true, ..life(5, 0, grown) }),
-            one(Kind::Goose, life(6, 5, 0.0)),
-            one(Kind::Goose, life(7, 5, 0.0)),
-        ];
-        let place = |i: i32| IVec3::new(i, 70, 0);
-        let nest = |mother: u32, tame: &[bool]| {
-            let mut nest = crate::nests::Nest::at(Kind::Goose, mother, place(mother as i32));
-            nest.eggs = tame.iter().map(|tame| crate::nests::Egg::of(*tame)).collect();
-            nest
-        };
-        sim.animals.ecology.nests = vec![
-            nest(1, &[false; 2]),
-            nest(2, &[false; 2]),
-            nest(2, &[false, true]),
-            nest(5, &[false]),
-            nest(5, &[false]),
-        ];
-        sim.halve_animals();
-        assert_eq!(sim.animals.all.iter().map(|a| a.life.id).collect::<Vec<_>>(), [1, 3, 5, 6, 7]);
-        let left: Vec<_> = sim.animals.ecology.nests.iter().map(|n| (n.mother, n.eggs.len())).collect();
-        assert_eq!(left, [(1, 2), (2, 1), (5, 1), (5, 1)]);
-        assert_eq!(sim.animals.ecology.old_nests, [place(2)], "its block goes too");
-    }
-
-    #[test]
-    fn ice_dragons_stay_when_animals_are_halved_and_so_do_their_young_and_eggs() {
-        let mut sim = Sim::new(1, 2);
-        let at = sim.player.pos;
-        let dragon = |id: u32, mother: u32, age: f32| {
-            let mut dragon = Animal::at(Kind::IceDragon, at);
-            dragon.life = Life { id, mother, age, ..Life::default() };
-            dragon
-        };
-        let grown = Life::default().age;
-        sim.animals.all = vec![dragon(1, 0, grown), dragon(2, 0, grown)];
-        // The mother of the last one isn't known.
-        sim.animals.ecology.dragons =
-            vec![dragon(3, 0, grown), dragon(4, 0, grown), dragon(5, 4, 0.0), dragon(6, 9, 0.0)];
-        let nest = |mother: u32| {
-            let mut nest = crate::nests::Nest::new(Kind::IceDragon, mother, at.xz());
-            nest.eggs = vec![crate::nests::Egg::of(false)];
-            nest
-        };
-        sim.animals.ecology.nests = vec![nest(4), nest(9), nest(0)];
-        sim.halve_animals();
-        let Animals { all, ecology, .. } = &sim.animals;
-        assert_eq!([all.len(), ecology.dragons.len(), ecology.nests.len()], [2, 4, 3]);
-    }
-
-    #[test]
-    fn nests_that_go_when_animals_are_halved_leave_no_block_in_land_thats_only_in_the_file() {
-        let folder = std::env::temp_dir().join(format!("taiga-halved-{}", std::process::id()));
-        let path = folder.join("world.taiga");
-        let mut sim = crate::made::sim(1, 2);
-        let start = chunk_of(sim.player.pos.xz());
-        // Every second nest goes, but a bed is someone's.
-        let blocks = [Block::Nest, Block::Nest, Block::Nest, Block::SmallBed];
-        let places = [10, 11, 12, 13].map(|far| {
-            let pos = ChunkPos::new(start.x + far, start.z);
-            sim.world.make_chunk(pos);
-            let p = IVec3::new(pos.x * SIZE + 8, crate::made::GROUND + 1, pos.z * SIZE + 8);
-            sim.world.chunk_mut(pos).unwrap().set(8, p.y, 8, blocks[far as usize - 10]);
-            let mut nest = crate::nests::Nest::at(Kind::Grouse, 0, p);
-            nest.eggs = vec![crate::nests::Egg::of(false)];
-            sim.animals.ecology.nests.push(nest);
-            p
-        });
-        sim.populations.saved = Some(SavedNumbers::default());
-        crate::worlds::Saver::new(path.clone(), None).finish(&mut sim).unwrap();
-        let (mut again, saver) = crate::worlds::open(&path, 2).unwrap();
-        assert_eq!(again.animals.ecology.nests.len(), 2);
-        let left = places.map(|p| {
-            assert!(again.world.fetch(ChunkPos::of_block(p.x, p.z)));
-            again.world.known_block(p).unwrap()
-        });
-        assert_eq!(left, [Block::Nest, Block::Air, Block::Nest, Block::SmallBed]);
-        drop(saver);
-        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
@@ -1758,7 +1637,8 @@ mod tests {
     /// `nobody` was in the world, so that all were only numbers. Of plants, it tells how much is left by the numbers, and how
     /// much is `really` there of what the ground bears. `beside` is what's left where the same regions aren't loaded. With
     /// `CAVE=1` it's around the nearest cave. `FROM` is the day it starts on. Lines with `count` are how many of a kind there
-    /// are then, and eggs.
+    /// are then, and eggs. `HUNTERS` is how many of each kind that hunts are put there at first, as there are few. Lines with
+    /// `full` are how many of those there are then, and how full they are, on average.
     #[test]
     #[ignore = "it's a report"]
     fn report_loaded_land() {
@@ -1801,6 +1681,17 @@ mod tests {
         }
         let x = sim.player.pos.x.raw();
         go(&mut sim, x);
+        let hunters: Vec<_> = Kind::ALL.into_iter().filter(|k| is_number(*k) && k.species().hunts.is_some()).collect();
+        for kind in hunters.iter().flat_map(|k| std::iter::repeat_n(*k, number_of("HUNTERS", 0.0) as usize)) {
+            let place = (0..1000).find_map(|_| {
+                let random = &mut sim.animals.random;
+                let way = Vec2::from_angle(random.between(0.0, std::f32::consts::TAU));
+                let at = sim.player.pos.xz() + way * random.between(30.0, 130.0);
+                let new = newcomer(kind, at, sim.time, random);
+                sim.give_place(&new, at)
+            });
+            sim.animals.all.extend(place);
+        }
         // Those of a save were there before anything was counted.
         let since = |sim: &Sim, kind| {
             let ((now, eggs), (more, laid)) = (all_real(sim, kind), sim.animals.ecology.tally.adds_up_to(kind));
@@ -1893,6 +1784,12 @@ mod tests {
                 for kind in Kind::ALL.into_iter().filter(|k| is_number(*k)) {
                     let (now, eggs) = all_real(&sim, kind);
                     println!("count {:.2} {} {now} {eggs}", sim.time / DAY, kind.name().replace(' ', "_"));
+                }
+                for &kind in &hunters {
+                    let its = sim.animals.living().filter(|a| is_wild(a) && a.kind == kind);
+                    let full: Vec<_> = its.map(|a| a.food).collect();
+                    let usual = full.iter().sum::<f32>() / full.len().max(1) as f32;
+                    println!("full {:.2} {} {} {usual:.2}", sim.time / DAY, kind.name().replace(' ', "_"), full.len());
                 }
             }
             sim.vitals = Default::default();

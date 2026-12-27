@@ -402,7 +402,8 @@ impl World {
         self.chunks.all().find(is)
     }
 
-    /// The same, if there's a chunk, loaded or not: see `known_chunk`.
+    /// The same, if there's a chunk, loaded or not.
+    #[cfg(test)]
     pub(crate) fn known_block(&self, p: IVec3) -> Option<Block> {
         self.at(p).or_else(|| Some(self.known_chunk(ChunkPos::of_block(p.x, p.z))?.at(p)))
     }
