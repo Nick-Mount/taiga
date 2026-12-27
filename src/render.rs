@@ -669,6 +669,7 @@ impl Renderer {
     /// Catch up with the world, so many seconds after the last time: which chunks there are to draw. Doesn't block.
     pub fn update(&mut self, sim: &Sim, passed: f32) {
         let (world, player) = (&sim.world, &sim.player);
+        let before = ChunkPos::containing(self.here);
         self.here = going_on(self.here, player.pos);
         let here = ChunkPos::containing(self.here);
         // Others are loaded for what's in them, not to be seen.
@@ -724,7 +725,9 @@ impl Renderer {
         }
         self.stale.retain(|pos, _| self.chunks.contains_key(pos) || self.meshing.contains(pos));
         self.drawn_anew.retain(|_, at| at.elapsed().as_secs_f32() < ADD_UP);
-        hurry(&mut self.stale, now, is_near);
+        if here != before {
+            hurry(&mut self.stale, now, here);
+        }
         // Nearest first, so that what the player does shows right away.
         let mut stale: Vec<_> = self.stale.iter().filter(|(_, due)| **due <= now).map(|(&pos, _)| pos).collect();
         stale.sort_by_key(|pos| pos.distance_squared(here));
@@ -1286,15 +1289,12 @@ fn outdate(stale: &mut HashMap<ChunkPos, Instant>, pos: ChunkPos, due: Instant) 
     stale.entry(pos).and_modify(|other| *other = due.min(*other)).or_insert(due);
 }
 
-/// Those that the player came near to don't wait any longer, nor do those beside them, so that they still meet.
-fn hurry(stale: &mut HashMap<ChunkPos, Instant>, now: Instant, is_near: impl Fn(ChunkPos) -> bool) {
-    let waiting: Vec<_> =
-        stale.iter().filter(|(pos, due)| is_near(**pos) && **due > now).map(|(&pos, _)| pos).collect();
-    for pos in waiting {
-        for beside in (-1..=1).flat_map(|x| (-1..=1).map(move |z| ChunkPos::new(pos.x + x, pos.z + z))) {
-            stale.entry(beside).and_modify(|due| *due = now.min(*due));
-        }
-    }
+/// The player got to another chunk. Those near that one don't wait any longer, nor do those beside them, so that they
+/// still meet, also if the near ones were already drawn anew.
+fn hurry(stale: &mut HashMap<ChunkPos, Instant>, now: Instant, here: ChunkPos) {
+    // Up to two chunks away, also at the corners.
+    let hurried = stale.iter_mut().filter(|(pos, _)| pos.distance_squared(here) <= 8);
+    hurried.for_each(|(_, due)| *due = now.min(*due));
 }
 
 /// Start the threads that turn chunks into meshes.
@@ -1797,13 +1797,11 @@ mod tests {
     #[test]
     fn what_the_player_comes_near_to_is_drawn_along_with_what_is_beside_it() {
         let (now, later) = (Instant::now(), Instant::now() + GRADUAL);
-        let mut stale: HashMap<_, _> = (0..5).map(|x| (ChunkPos::new(x, 0), later)).collect();
-        hurry(&mut stale, now, |pos| pos.x <= 1);
-        assert_eq!([0, 1, 2, 3, 4].map(|x| stale[&ChunkPos::new(x, 0)] <= now), [true, true, true, false, false]);
-        // Those beside them don't hurry others in turn.
-        hurry(&mut stale, now, |pos| pos.x <= 1);
-        assert_eq!(stale[&ChunkPos::new(3, 0)], later);
-        assert_eq!(stale.len(), 5, "nothing else becomes stale");
+        // Where the player is and next to that, it's drawn already.
+        let mut stale: HashMap<_, _> = (2..5).map(|x| (ChunkPos::new(x, 2), later)).collect();
+        hurry(&mut stale, now, ChunkPos::new(0, 0));
+        assert_eq!([2, 3, 4].map(|x| stale[&ChunkPos::new(x, 2)] <= now), [true, false, false]);
+        assert_eq!(stale.len(), 3, "nothing else becomes stale");
     }
 
     #[test]
