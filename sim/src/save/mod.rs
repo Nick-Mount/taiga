@@ -18,6 +18,7 @@ pub use format::*;
 use crate::air::{self, Frame};
 use crate::animals::{Animal, Kind};
 use crate::boats::{Dragged, Hull, WIDEST};
+use crate::character::checked_name;
 use crate::chests::CHEST_SLOTS;
 use crate::chunk::{HEIGHT, SIZE, in_chunk};
 use crate::chunk_manager::{Packed, Stored as Kept};
@@ -605,7 +606,8 @@ impl Sim {
         }
         let mut sim = Self::empty(World::on_land(land, load_radius), Player::at(state.pos));
         if let Some(shelf) = shelf {
-            sim.world.chunks.keep_on(shelf);
+            sim.world.chunks.keep_on(shelf.clone());
+            sim.world.chunks.atlas.read(shelf);
         }
         let mut unclear = Vec::new();
         sim.load_state(state, &mut unclear);
@@ -821,6 +823,9 @@ impl Sim {
         }
         (ecology.time, ecology.has_dragons) = (state.ecology_time, state.all_dragons);
         self.populations.restore(state.numbers.clone());
+        if state.numbers.as_ref().is_some_and(|numbers| !numbers.halved) {
+            self.halve_animals();
+        }
         // Those that were built aren't on anything.
         for h in state.hives.iter().filter(|h| h.side.length_squared() <= 1) {
             let Hive { bees, gone, flowers, .. } = *h;
@@ -1124,11 +1129,18 @@ fn fill(inventory: &mut Inventory, saved: &Slots, size: usize, unclear: &mut Vec
 }
 
 fn waypoints(all: &[crate::Waypoint]) -> Vec<Waypoint> {
-    all.iter().map(|w| Waypoint { at: w.at, sign: w.sign.name().into(), name: w.name.trim().into() }).collect()
+    let saved = |w: &crate::Waypoint| Waypoint {
+        at: w.at,
+        sign: w.sign.name().into(),
+        name: w.name.trim().into(),
+        public: w.public,
+    };
+    all.iter().map(saved).collect()
 }
 
 fn waypoint(w: &Waypoint) -> crate::Waypoint {
-    crate::Waypoint { at: w.at, sign: crate::Sign::named(&w.sign).unwrap_or_default(), name: w.name.clone() }
+    let sign = crate::Sign::named(&w.sign).unwrap_or_default();
+    crate::Waypoint { at: w.at, sign, name: w.name.clone(), public: w.public }
 }
 
 /// As if the fishing line were taken in.
@@ -1157,8 +1169,8 @@ macro_rules! shared {
 }
 
 shared! {
-    pos yaw pitch falling health warmth food death killer died_at winters won bed inventory selected waypoints deaths
-    times_died
+    pos yaw pitch falling health warmth food death killer died_at winters won bed inventory selected called waypoints
+    deaths times_died
 }
 
 /// What's saved of any player. Also returns all that they have. There may have been no room for some of it.
@@ -1182,6 +1194,7 @@ fn guest(p: &Person) -> (Guest, Inventory) {
         bed: p.bed,
         inventory: slots(&inventory),
         selected: p.inventory.selected() as u32,
+        called: p.character.name.clone(),
         waypoints: waypoints(&p.waypoints),
         deaths: p.deaths.clone(),
         times_died: Some(p.times_died),
@@ -1208,6 +1221,8 @@ fn unguest(g: &Guest, unclear: &mut Vec<String>) -> Person {
     fill(&mut p.inventory, &g.inventory, usize::MAX, unclear);
     p.inventory.clear_cursor();
     p.inventory.select(g.selected as usize);
+    // The rest of how they look is told when they're back.
+    p.character.name = checked_name(&g.called);
     p.waypoints = g.waypoints.iter().map(waypoint).collect();
     p.deaths = g.deaths.clone();
     p.times_died = times_died(g);
@@ -1318,7 +1333,13 @@ mod tests {
             selected: 2,
             start: None,
             ecology_time: Some(12_300.0),
-            waypoints: vec![Waypoint { at: at.truncate(), sign: n("house"), name: "home sweet home".into() }],
+            called: "Zoë".into(),
+            waypoints: vec![Waypoint {
+                at: at.truncate(),
+                sign: n("house"),
+                name: "home sweet home".into(),
+                public: true,
+            }],
             deaths: vec![at.truncate()],
             times_died: Some(3),
             fires: vec![Fire { at, fuel: 100.0 }],

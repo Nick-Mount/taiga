@@ -17,9 +17,9 @@ use crate::{DAY, Flat, Land};
 use std::sync::Arc;
 
 /// How much of what it flies over it sees, 0 to 1: most hides under trees.
-const FINDS: f32 = 0.1;
+const FINDS: f32 = 0.2;
 /// How many blocks of land there are for each large animal that's real, as far as it knows: it doesn't know where they are.
-const LONE: f32 = 320.0 * 320.0;
+const LONE: f32 = 450.0 * 450.0;
 /// How close to where it hunts it starts to look around, in blocks, and how far from there it finds something.
 const THERE: f32 = 30.0;
 pub(super) const LOOKS: f32 = 300.0;

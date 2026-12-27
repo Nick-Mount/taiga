@@ -6,6 +6,7 @@ use crate::book::Book;
 use crate::chat::Chat;
 use crate::clicks::Button;
 use crate::command::Command;
+use crate::graphics::Graphics;
 use crate::hud;
 use crate::keys;
 use crate::map::Map;
@@ -188,6 +189,8 @@ struct App {
     is_playing: bool,
     /// What was said in it.
     chat: Chat,
+    /// Whether it was told there which graphics card is used, if there's a faster one.
+    has_told_card: bool,
     audio: Audio,
     screen: Option<Screen>,
     /// What's held down, and what each was when it was pressed: the keyboard's layout may change before it's released.
@@ -228,7 +231,8 @@ impl Screen {
         config.format = formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(config.format);
         config.present_mode = wgpu::PresentMode::AutoVsync;
         surface.configure(&device, &config);
-        let renderer = Renderer::new(device, queue, land, config.format, config.width, config.height);
+        let mut renderer = Renderer::new(device, queue, land, config.format, config.width, config.height);
+        renderer.graphics = Graphics::of(&instance, &adapter);
         Self { window, surface, config, renderer }
     }
 
@@ -309,6 +313,7 @@ impl App {
             client: Client::start(behind, load_radius, UNNAMED).expect("couldn't start a world"),
             is_playing: false,
             chat: Chat::default(),
+            has_told_card: false,
             audio,
             screen: None,
             keys: HashMap::new(),
@@ -379,7 +384,7 @@ impl App {
         if page == Page::Play {
             menu.list_servers(servers);
         }
-        if let Page::Character { .. } = page {
+        if let Page::Character { .. } | Page::Called { .. } = page {
             menu.character = self.identity.character.clone().unwrap_or_else(|| {
                 let mut new = Character::default();
                 settings::new_look(&mut new);
@@ -387,8 +392,15 @@ impl App {
             });
         }
         // On the way to one, it still knows what that's called.
-        let is_on_the_way =
-            matches!(page, Page::Join | Page::Password | Page::Opening | Page::Out | Page::Loading { here: false });
+        let is_on_the_way = matches!(
+            page,
+            Page::Join
+                | Page::Called { .. }
+                | Page::Password
+                | Page::Opening
+                | Page::Out
+                | Page::Loading { here: false }
+        );
         self.lookout = self.lookout.take().filter(|_| page == Page::Play || is_on_the_way);
         if page == Page::Play && self.lookout.is_none() {
             // Without it, they can still type an address.
@@ -439,6 +451,7 @@ impl App {
     fn tell_menu(&mut self, menu: &mut Menu) {
         (menu.is_guest, menu.is_paused) = (self.client.is_guest(), self.client.can_pause());
         menu.is_joining = self.joining.is_some();
+        menu.slow_card = self.screen.as_ref().map_or_else(Vec::new, |screen| screen.renderer.graphics.warning());
         menu.opens_in = self.opens.map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now()));
         menu.joins = self.joining.as_ref().and_then(|joining| Some(joining.to.as_ref()?.address.clone()));
         if let Some(lookout) = &mut self.lookout {
@@ -567,21 +580,7 @@ impl App {
                     }
                 }
             }
-            menu::Action::Join => {
-                if let hud::Screen::Menu(menu) = &self.mode
-                    && !menu.is_joining
-                    && !menu.address.is_empty()
-                {
-                    let address = servers::plain(&menu.address);
-                    if menu.page() != Page::Password {
-                        self.identity.address = address.clone();
-                        self.join(address, None);
-                    } else if !menu.password.is_empty() {
-                        let password = menu.password.clone();
-                        self.join(address, Some(password));
-                    }
-                }
-            }
+            menu::Action::Join => self.join_from_menu(),
             menu::Action::CopyId => {
                 let id = self.identity.id_to_share();
                 let copied = match &id {
@@ -654,11 +653,45 @@ impl App {
         self.show(Page::Main, error);
     }
 
+    /// Go to the world whose address was typed, or its password, or what others are to call the player there.
+    fn join_from_menu(&mut self) {
+        let hud::Screen::Menu(menu) = &self.mode else { return };
+        if menu.is_joining || menu.address.is_empty() {
+            return;
+        }
+        let address = servers::plain(&menu.address);
+        match menu.page() {
+            Page::Password if menu.password.is_empty() => {}
+            Page::Password => {
+                let password = menu.password.clone();
+                self.join(address, Some(password));
+            }
+            Page::Called { .. } if !menu.character.is_named() => {}
+            Page::Called { .. } => {
+                self.identity.character = Some(menu.character.clone());
+                self.join(address, None);
+            }
+            _ => {
+                self.identity.address = address.clone();
+                self.join(address, None);
+            }
+        }
+    }
+
     /// Go to the world at this address, with the password that was typed, or else the one that's saved. That takes a while,
-    /// and goes on in the background.
+    /// and goes on in the background. Who has no name is asked for one first.
     fn join(&mut self, address: String, typed: Option<String>) {
         let hud::Screen::Menu(menu) = &mut self.mode else { return };
         if menu.is_joining {
+            return;
+        }
+        let is_listed = matches!(menu.page(), Page::Play | Page::Called { is_listed: true });
+        // Or nobody there would know who came.
+        if !self.identity.character.as_ref().is_some_and(Character::is_named) {
+            self.show(Page::Called { is_listed }, None);
+            if let hud::Screen::Menu(menu) = &mut self.mode {
+                menu.address = address;
+            }
             return;
         }
         (menu.is_joining, menu.error) = (true, None);
@@ -667,7 +700,6 @@ impl App {
             (menu.is_joining, menu.error) = (false, Some(format!("Couldn't save who you are: {error}")));
             return;
         }
-        let is_listed = menu.page() == Page::Play;
         let (to, is_known) = self.destination(address, typed);
         // Back to where it can be tried again.
         let from = if is_known || is_listed { Page::Play } else { Page::Join };
@@ -844,7 +876,7 @@ impl App {
 
     fn open_map(&mut self) {
         let cursor = self.let_go();
-        self.set_mode(hud::Screen::Map(Map::new(self.client.player.pos.raw(), cursor)));
+        self.set_mode(hud::Screen::Map(Map::new(self.client.player.pos.raw(), cursor, self.settings)));
     }
 
     /// Name the tame animal that's looked at, if the right button is for that now. Returns whether it is.
@@ -1136,6 +1168,14 @@ impl App {
     fn click_map(&mut self, pressed: bool) {
         let layout = self.layout();
         let (hud::Screen::Map(map), Some(layout)) = (&mut self.mode, layout) else { return };
+        if pressed && let Some(switch) = map.press_switch(&layout) {
+            self.settings = map.settings;
+            self.settings.switch(switch);
+            map.settings = self.settings;
+            self.apply_settings();
+            self.save_settings();
+            return;
+        }
         let action = if pressed {
             map.press_editor(&layout, &self.client).unwrap_or_else(|| {
                 map.press();
@@ -1295,6 +1335,15 @@ impl App {
             self.open_writing(at);
         }
         self.chat.hear(self.client.said());
+        // Not behind a menu, or it could fade before it's seen.
+        if let Some(screen) = self
+            .screen
+            .as_ref()
+            .filter(|_| self.is_playing && !self.has_told_card && matches!(self.mode, hud::Screen::Playing))
+        {
+            self.has_told_card = true;
+            self.chat.hear(screen.renderer.graphics.told().into_iter().collect());
+        }
         self.watch_friends();
         let mut mode = std::mem::replace(&mut self.mode, hud::Screen::Playing);
         if let hud::Screen::Menu(menu) = &mut mode {
@@ -1569,14 +1618,16 @@ mod tests {
     }
 
     fn new_app(player: u8) -> App {
+        // Not the player's own.
+        let file = std::env::temp_dir().join(format!("taiga-app-{player}-{}/player.txt", std::process::id()));
         let mut app = App::new(
             Settings::default(),
-            Identity { key: key(player), was: UNNAMED, address: String::new(), character: None },
+            Identity { key: key(player), was: UNNAMED, address: String::new(), character: None, file },
             Audio::silent(),
             Start::Made(1),
             1,
         );
-        // Not the player's own.
+        // Nor these.
         app.servers = std::env::temp_dir().join(format!("taiga-servers-{player}-{}.txt", std::process::id()));
         app
     }
@@ -1636,7 +1687,7 @@ mod tests {
     /// A world elsewhere, and its address.
     fn elsewhere(password: Option<&str>) -> (Host, String) {
         let guard = Guard { password: password.map(String::from), ..Guard::default() };
-        let host = Host::start(Start::Made(1), 1, 0, guard, None).unwrap();
+        let host = Host::start(Start::Made(1), 1, 0, guard, taiga_sim::MOST_PUBLIC, None).unwrap();
         host.ready().unwrap();
         let address = format!("127.0.0.1:{}", host.address.rsplit_once(':').unwrap().1);
         (host, address)
@@ -1728,8 +1779,17 @@ mod tests {
         // They change their mind, which whoever loads it hears of, and then go after all.
         app.show(Page::Join, None);
         assert!(app.joining.is_none() && told.send(Joined::Waiting(Wait::Loads(50))).is_err());
-        app.join(address, None);
+        app.join(address.clone(), None);
+        // They have no name yet, so they're asked for one, and don't go without it.
+        app.join_from_menu();
+        assert_eq!(page(&app), Some((Page::Called { is_listed: false }, false)));
+        assert!(app.joining.is_none());
+        let hud::Screen::Menu(menu) = &mut app.mode else { panic!("it's gone") };
+        assert!(menu.address == address && menu.type_in("Ada"));
+        app.join_from_menu();
         pass_until(&mut app, is_played);
+        assert_eq!(app.client.character.name, "Ada");
+        std::fs::remove_dir_all(app.identity.file.parent().unwrap()).unwrap();
         drop(app);
         host.stopper()();
         host.wait().unwrap();

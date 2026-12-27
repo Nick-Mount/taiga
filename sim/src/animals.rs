@@ -19,6 +19,7 @@ use crate::geese::{Flock, Plan, Raft};
 use crate::hands::march;
 use crate::hash::{HashMap, HashSet};
 use crate::herding::{Gathering, Headway};
+use crate::hindsight::flown_since;
 use crate::item::Item;
 use crate::kills::{Grip, Kill};
 use crate::lairs::Lair;
@@ -1694,10 +1695,10 @@ impl Animals {
         self.flocks.iter_mut().for_each(Flock::hold_still);
     }
 
-    /// Take a goose that's between two points out of its flock, to be hit like any other.
-    pub(crate) fn single_out(&mut self, from: Point, to: Point) {
+    /// Take a goose that was between two points so many ticks ago out of its flock, to be hit like any other.
+    pub(crate) fn single_out(&mut self, from: Point, to: Point, ago: u32) {
         let (direction, far) = ((to - from).normalize_or_zero(), from.distance(to));
-        let is_hit = |g: &Animal| g.hit(from, direction).is_some_and(|d| d <= far);
+        let is_hit = |g: &Animal| g.hit(from + flown_since(g.velocity, ago), direction).is_some_and(|d| d <= far);
         for flock in &mut self.flocks {
             if let Some(i) = flock.geese.iter().position(is_hit) {
                 self.all.push(flock.geese.remove(i));
@@ -2942,7 +2943,6 @@ impl Sim {
         if let Some(weapon) = weapon {
             self.wear_tool(weapon, 1);
         }
-        self.hands.both_swing = second.is_some();
         if let Some(knife) = second {
             damage += second_hurts(knife);
             // What's worn is the one in the main hand, if they're the same.
