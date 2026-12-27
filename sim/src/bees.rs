@@ -315,6 +315,16 @@ fn counts_flowers(turn: u32, was_counted: bool, alone: bool) -> bool {
     alone || !was_counted || turn.is_multiple_of(COUNT)
 }
 
+/// How many flowers a hive has near, as far as that's known, if so many were counted. If not all land in reach `is_there`, there
+/// may be more: a nest has enough then, as when it isn't loaded, and one that was built at least as many as were known.
+fn flowers_known(counted: f32, is_there: bool, hive: &Hive) -> f32 {
+    match (is_there, hive.is_built()) {
+        (true, _) => counted,
+        (false, true) => counted.max(hive.flowers),
+        (false, false) => ENOUGH,
+    }
+}
+
 impl Sim {
     /// Whether smoke gets to a place.
     pub(crate) fn is_smoked(&self, p: IVec3) -> bool {
@@ -460,12 +470,12 @@ impl Sim {
             self.world.show_hive(p, looks);
         }
         hive.shown = true;
-        // Until all that's in reach is there, what was counted before is closer.
         let is_there = self.world.is_surrounded(ChunkPos::of_block(p.x, p.z));
-        if is_there && counts_flowers(turn, hive.counted, self.animals.alone) {
-            hive.counted = true;
+        // While not all that's in reach is there, there's no hurry.
+        if counts_flowers(turn, hive.counted || !is_there, self.animals.alone) {
+            hive.counted |= is_there;
             let mut flowers = self.world.flowers_near(p);
-            hive.flowers = flowers.len() as f32;
+            hive.flowers = flowers_known(flowers.len() as f32, is_there, hive);
             let every = flowers.len().div_ceil(SEEN_AT).max(1);
             flowers = flowers.into_iter().step_by(every).collect();
             hive.blossoms = flowers;
@@ -698,7 +708,18 @@ mod tests {
     }
 
     #[test]
-    fn flowers_are_only_counted_once_all_land_in_reach_is_loaded() {
+    fn at_the_edge_of_the_land_a_hive_forgets_no_flowers_but_notices_new_ones() {
+        let known = |hive: Hive, is_there: bool, counted: f32| {
+            flowers_known(counted, is_there, &Hive { flowers: 10.0, ..hive })
+        };
+        let (built, wild) = (Hive::built(IVec3::ZERO), Hive::new(IVec3::ZERO, IVec3::X, 1.0));
+        assert_eq!([0.0, 15.0].map(|counted| known(built.clone(), false, counted)), [10.0, 15.0]);
+        assert_eq!([0.0, 15.0].map(|counted| known(wild.clone(), false, counted)), [ENOUGH; 2]);
+        assert_eq!([built, wild].map(|hive| known(hive, true, 0.0)), [0.0; 2]);
+    }
+
+    #[test]
+    fn a_partial_count_replaces_none_when_a_hive_is_loaded() {
         let (mut sim, _, p) = bear_by_a_hive(0, 1.0);
         let mut hive = Hive { flowers: 60.0, ..Hive::built(p) };
         let count = |sim: &mut Sim, hive: &mut Hive| {
