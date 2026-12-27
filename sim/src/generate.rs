@@ -1139,7 +1139,15 @@ impl Species {
     }
 }
 
+/// Trees that are shorter than this don't show from very far away, nor on the map.
+const FULL_GROWN: i32 = 8;
+
 impl Tree {
+    /// Whether it shows from very far away, and on the map.
+    pub fn shows_afar(&self) -> bool {
+        self.height >= FULL_GROWN && self.species.leaves().is_some()
+    }
+
     /// The same one, as seen from elsewhere around the world.
     pub(crate) fn moved(self, by: glam::IVec2) -> Self {
         Self { x: self.x + by.x, z: self.z + by.y, ..self }
