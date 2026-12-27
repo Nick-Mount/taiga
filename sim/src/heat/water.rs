@@ -461,6 +461,33 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_put_or_hunted_under_ice_around_a_block() {
+        let (mut sim, p, becomes) = around(Block::Fence);
+        let under = p - IVec3::Y;
+        sim.world.set(under, Block::Water);
+        let fish = crate::Point::from(under.as_vec3() + Vec3::new(0.5, 0.9, 0.5));
+        becomes(&mut sim.world, 5.0, 0.0);
+        assert!(sim.world.is_in_shallows(fish));
+        becomes(&mut sim.world, 0.0, 1.5);
+        assert!(!sim.world.is_in_shallows(fish) && sim.world.place_to_float(fish.xz()).is_none());
+        // Without that, there's open water.
+        sim.world.break_ice(p);
+        sim.world.set(p, Block::Air);
+        assert!(sim.world.place_to_float(fish.xz()).is_some());
+    }
+
+    #[test]
+    fn snow_lies_as_high_on_ice_around_a_slab_as_on_other_ice() {
+        let (mut sim, p, becomes) = around(Block::Slab);
+        let on = |world: &World| (world.ground_layers(p), world.room_for_snow(p));
+        becomes(&mut sim.world, 0.0, 1.5);
+        assert!(sim.world.ice_in(p).is_some());
+        let iced = on(&sim.world);
+        sim.world.set(p, Block::Air);
+        assert_eq!((sim.world.at(p).map(Block::is_ice), on(&sim.world)), (Some(true), iced));
+    }
+
+    #[test]
     fn ice_around_a_ladder_holds_what_is_built_on_it_and_stops_what_falls() {
         let (mut sim, p, becomes) = around(Block::Ladder);
         let mut on_it = |top: f32, ice: f32| {

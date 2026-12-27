@@ -245,8 +245,8 @@ impl Slopes {
 
 impl World {
     /// How high the top of a block is, in layers.
-    fn ground_layers(&self, under: IVec3) -> i32 {
-        8 * under.y + if self.at(under).is_some_and(Block::is_low_slab) { 4 } else { 8 }
+    pub(crate) fn ground_layers(&self, under: IVec3) -> i32 {
+        8 * under.y + if self.has_step(under) && self.at(under).is_some_and(Block::is_low_slab) { 4 } else { 8 }
     }
 
     /// Whether hardly any snow stays on a block: on a slope, or on what's only a block wide. It does stay at the edge of
@@ -320,9 +320,9 @@ impl World {
     }
 
     /// The most layers that fit on top of a block.
-    fn room_for_snow(&self, under: IVec3) -> i32 {
+    pub(crate) fn room_for_snow(&self, under: IVec3) -> i32 {
         let cells = (1..=DEEPEST).take_while(|&y| self.lets_snow_in(under + IVec3::Y * y)).count() as i32;
-        8 * cells + if self.at(under).is_some_and(Block::has_step) { 4 } else { 0 }
+        8 * cells + if self.has_step(under) { 4 } else { 0 }
     }
 
     /// Put the layers that slid where they ended up.

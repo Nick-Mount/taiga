@@ -507,8 +507,9 @@ impl World {
         self.floats_at(p, 0).is_some_and(|height| height >= 1.0)
     }
 
-    fn has_step(&self, p: IVec3) -> bool {
-        self.at(p).is_some_and(Block::has_step)
+    /// Whether snow lies on a step in a cell, and not on top of the ice around that.
+    pub(crate) fn has_step(&self, p: IVec3) -> bool {
+        self.at(p).is_some_and(|block| block.has_step() && !self.is_iced_with(p, block))
     }
 
     /// The same as `snow_at`, without counting the step of what has one.
