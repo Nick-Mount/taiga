@@ -366,13 +366,13 @@ impl Item {
     pub fn durability(self) -> Option<u32> {
         match self {
             // In arrows.
-            Item::Bow => Some(60),
+            Item::Bow => Some(30),
             // In fish.
-            Item::FishingRod => Some(30),
+            Item::FishingRod => Some(15),
             // In hits.
             Item::Armor(_) => Some(self.armor_lasts()),
-            // In seconds in the cold: 2.5 days.
-            _ if self.worn_in().is_some() => Some(2400),
+            // In seconds in the cold: 5 days.
+            _ if self.worn_in().is_some() => Some(4800),
             // In seconds.
             _ if let Some((kind, _)) = self.torch() => Some(kind.lasts()),
             _ => self.tool_lasts(),
