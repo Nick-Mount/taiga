@@ -1301,7 +1301,12 @@ impl App {
             self.open_writing(at);
         }
         self.chat.hear(self.client.said());
-        if let Some(screen) = self.screen.as_ref().filter(|_| self.is_playing && !self.has_told_card) {
+        // Not behind a menu, or it could fade before it's seen.
+        if let Some(screen) = self
+            .screen
+            .as_ref()
+            .filter(|_| self.is_playing && !self.has_told_card && matches!(self.mode, hud::Screen::Playing))
+        {
             self.has_told_card = true;
             self.chat.hear(screen.renderer.graphics.told().into_iter().collect());
         }

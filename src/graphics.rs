@@ -107,14 +107,29 @@ fn plugged_in() -> Vec<Card> {
                 |file| Some(read_to_string(device.path().join(file)).ok()?.trim().trim_start_matches("0x").into());
             let (class, vendor, id): (String, String, String) = (read("class")?, read("vendor")?, read("device")?);
             // Displays.
-            if class.starts_with("03") { card(&ids, &vendor, &id) } else { None }
+            if !class.starts_with("03") {
+                return None;
+            }
+            let driver = std::fs::read_link(device.path().join("driver")).ok();
+            let why = why(driver.as_deref().and_then(|driver| driver.file_name()?.to_str()))?;
+            card(&ids, &vendor, &id, why)
         })
         .collect()
 }
 
+/// Why a card with this driver in Linux isn't listed, or nothing if it's kept for a virtual machine.
+#[cfg(any(target_os = "linux", test))]
+fn why(driver: Option<&str>) -> Option<&'static str> {
+    match driver {
+        Some("vfio-pci" | "pci-stub") => None,
+        Some(_) => Some("It has a driver, but the game can't find it through that."),
+        None => Some("It has no driver."),
+    }
+}
+
 /// By the numbers of who made it and what it is. `ids` is what those are called.
 #[cfg(any(target_os = "linux", test))]
-fn card(ids: &str, vendor: &str, id: &str) -> Option<Card> {
+fn card(ids: &str, vendor: &str, id: &str, why: &'static str) -> Option<Card> {
     // Of the others, it isn't known if they're fast. They share a driver with the slow ones, so they're rarely missed.
     let (maker, kind) = match vendor {
         "10de" if is_recent(u16::from_str_radix(id, 16).ok()?) => ("NVIDIA", DeviceType::DiscreteGpu),
@@ -131,7 +146,7 @@ fn card(ids: &str, vendor: &str, id: &str) -> Option<Card> {
         .map_or("graphics card", str::trim);
     // The chip, and then what it's sold as.
     let model = model.split_once('[').map_or(model, |(_, sold_as)| sold_as.trim_end_matches(']'));
-    Some(Card { name: format!("{maker} {model}"), kind, why: "Its driver is missing or doesn't work." })
+    Some(Card { name: format!("{maker} {model}"), kind, why })
 }
 
 /// Whether an NVIDIA card is of 2012 or later, by its number. The game can't use those before, whatever the driver: they
@@ -183,6 +198,12 @@ mod tests {
     }
 
     #[test]
+    fn a_card_that_is_kept_for_a_virtual_machine_is_not_missed() {
+        assert_eq!(why(Some("vfio-pci")), None);
+        assert!(why(None).is_some() && why(Some("nvidia")).is_some() && why(None) != why(Some("nvidia")));
+    }
+
+    #[test]
     fn the_warning_fits() {
         let missed = Missed { name: "N".repeat(100), why: "" };
         let warning = Graphics { card: "C".repeat(100), missed: Some(missed) }.warning();
@@ -192,7 +213,7 @@ mod tests {
 
     #[test]
     fn cards_without_a_driver_have_names() {
-        let named = |ids, vendor, id| card(ids, vendor, id).map(|card| card.name);
+        let named = |ids, vendor, id| card(ids, vendor, id, "").map(|card| card.name);
         assert_eq!(named(IDS, "10de", "25ac"), Some("NVIDIA GeForce RTX 3050 6GB Laptop GPU".into()));
         assert_eq!(named(IDS, "8086", "a7a0"), Some("Intel Iris Xe Graphics".into()));
         assert_eq!(named(IDS, "10de", "ffff"), Some("NVIDIA graphics card".into()));

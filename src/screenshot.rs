@@ -455,7 +455,7 @@ impl Options {
                 // Like `Iris Xe,RTX 3050`.
                 "--missed-card" => {
                     let (used, faster) = value.split_once(',')?;
-                    let missed = Missed { name: faster.into(), why: "Its driver is missing or doesn't work." };
+                    let missed = Missed { name: faster.into(), why: "It has no driver." };
                     options.graphics = Some(Graphics { card: used.into(), missed: Some(missed) });
                 }
                 // Like `text,hitboxes,chunks,ticks=60`. With `--time`, it knows how many frames there are in a second. There's
