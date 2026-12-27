@@ -27,6 +27,11 @@ pub enum Page {
     Release,
     /// Where the address of a world elsewhere is typed.
     Join,
+    /// Where a player without a name says what others are to call them, before they join a world elsewhere.
+    Called {
+        /// Whether they picked that world from the list, and didn't type its address.
+        is_listed: bool,
+    },
     /// Where the password of that world is typed, if it has one.
     Password,
     /// Until that world opens, if they're early.
@@ -315,7 +320,7 @@ impl Menu {
         // Creating a world doesn't take naming it or picking a seed.
         let selected = match page {
             Page::New => CREATE,
-            Page::Join | Page::Password => JOIN,
+            Page::Join | Page::Called { .. } | Page::Password => JOIN,
             Page::Release => GO_BACK,
             Page::Character { .. } => DONE,
             _ => 0,
@@ -424,6 +429,11 @@ impl Menu {
                 button(join, Action::Join),
                 button(&self.copy_id(), Action::CopyId),
                 button("Back", Action::Show(Page::Play)),
+            ],
+            Page::Called { is_listed } => vec![
+                Button { label: "Name".into(), note: self.character.name.clone(), action: Action::Called },
+                button(join, Action::Join),
+                button("Back", Action::Show(Self::before_called(is_listed))),
             ],
             Page::Opening | Page::Out => vec![button("Cancel", Action::Show(Page::Play))],
             Page::Loading { here } => vec![button("Cancel", Action::Show(Self::before_loading(here)))],
@@ -579,6 +589,11 @@ impl Menu {
         if paused { Page::Paused } else { Page::Settings { paused } }
     }
 
+    /// Where they were when they were asked for their name.
+    fn before_called(is_listed: bool) -> Page {
+        if is_listed { Page::Play } else { Page::Join }
+    }
+
     /// Where to go if a world isn't waited for.
     fn before_loading(here: bool) -> Page {
         if here { Page::Main } else { Page::Play }
@@ -592,6 +607,7 @@ impl Menu {
             Page::New | Page::Join | Page::Release | Page::Password | Page::Opening | Page::Out => {
                 Some(Action::Show(Page::Play))
             }
+            Page::Called { is_listed } => Some(Action::Show(Self::before_called(is_listed))),
             Page::Loading { here } => Some(Action::Show(Self::before_loading(here))),
             Page::Controls { paused } => Some(Action::Show(Self::before_controls(paused))),
             Page::Settings { paused } | Page::Character { paused } => Some(Action::Show(Self::before_settings(paused))),
@@ -724,6 +740,17 @@ impl Menu {
             }
             return true;
         }
+        if let Page::Called { .. } = self.page {
+            if text.is_empty() || text.contains(char::is_control) {
+                return false;
+            }
+            if !self.is_joining {
+                self.character.type_in(text);
+                self.error = None;
+                self.selected = JOIN;
+            }
+            return true;
+        }
         if self.page == Page::Password {
             if text.is_empty() || text.contains(char::is_control) {
                 return false;
@@ -766,6 +793,13 @@ impl Menu {
         if self.page == Page::Join {
             if !self.is_joining {
                 self.address.pop();
+            }
+            return true;
+        }
+        if let Page::Called { .. } = self.page {
+            if !self.is_joining {
+                self.character.name.pop();
+                self.error = None;
             }
             return true;
         }
@@ -941,7 +975,7 @@ impl Menu {
             Page::New => ("New world", 2.0),
             Page::Play => ("Play", 2.0),
             Page::Release => ("Another version", 2.0),
-            Page::Join | Page::Password => ("Join a server", 2.0),
+            Page::Join | Page::Called { .. } | Page::Password => ("Join a server", 2.0),
             Page::Opening | Page::Out if self.is_late() => ("Waiting for the server", 2.0),
             Page::Opening => ("Opens in", 2.0),
             Page::Out => ("You can come back in", 2.0),
@@ -973,6 +1007,9 @@ impl Menu {
         }
         if self.page == Page::Join {
             ui.centered(top - 18.0, "Once you've joined it, it's in the list", GRAY);
+        }
+        if let Page::Called { .. } = self.page {
+            ui.centered(top - 18.0, "What should others call you?", GRAY);
         }
         if let Page::Loading { .. } = self.page {
             let x = ((size.x - WIDTH) / 2.0).round();
@@ -1363,6 +1400,21 @@ mod tests {
             let menu = Menu::new(Page::Loading { here }, Settings::default());
             assert_eq!((menu.selected(), menu.back()), (Action::Show(before), Some(Action::Show(before))));
             assert_eq!(menu.buttons().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_name_is_typed_before_joining() {
+        for (is_listed, before) in [(true, Page::Play), (false, Page::Join)] {
+            let mut menu = Menu::new(Page::Called { is_listed }, Settings::default());
+            assert!("Ada w".chars().all(|c| menu.type_in(&c.to_string())) && menu.erase() && menu.erase());
+            assert_eq!((menu.character.name.as_str(), menu.selected()), ("Ada", Action::Join));
+            assert!(!menu.type_in("\r"), "Enter joins");
+            assert_eq!(menu.back(), Some(Action::Show(before)));
+            // It's what they're on the way with.
+            menu.is_joining = true;
+            assert!(menu.type_in("m") && menu.erase());
+            assert_eq!(menu.character.name, "Ada");
         }
     }
 
