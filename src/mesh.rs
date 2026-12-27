@@ -2030,90 +2030,127 @@ mod tests {
         assert!(failed.is_empty(), "{} {}", failed.len(), failed.join("\n"));
     }
 
-    /// What flickers, of one part of all blocks.
-    fn flickering(part: usize) -> Vec<String> {
-        let (x, z, y) = ([IVec3::X, IVec3::NEG_X], [IVec3::Z, IVec3::NEG_Z], [IVec3::Y, IVec3::NEG_Y]);
-        let places: [&[IVec3]; 9] = [&[], &x, &z, &y, &x[..1], &z[..1], &y[..1], &y[1..], &[IVec3::X, IVec3::Z]];
-        let mut failed = Vec::new();
-        for block in shapes().skip(part).step_by(FLICKER_PARTS) {
-            // Whole blocks can't.
-            let is_whole = shape::parts(block, P, |_| Block::Air) == [Part::CELL];
-            if block == Block::Air || block.is_water() || (is_whole && block != Block::Stone) {
-                continue;
-            }
-            let others = [Block::Stone, Block::Fence, Block::Gate, Block::Snow3, block];
-            let across = block.stairs().map(|s| block.up_to(s.way.cross(IVec3::Y)));
-            for other in others.into_iter().chain(across).filter(|b| b.to_other_half().is_none()) {
-                // By itself, it's the same whatever else there is.
-                for places in places.into_iter().filter(|places| !places.is_empty() || other == Block::Stone) {
-                    let most = if block.stands_in_snow() { 8 } else { 0 };
-                    // Not all that there are, which would take long.
-                    for layers in [0, 1, 3, 4, 8].into_iter().filter(|&n| n <= most) {
-                        // What's random is different elsewhere.
-                        let is_random = block.is_dug_out() || block.is_campfire();
-                        for p in [P, IVec3::new(5, 8, 10)].into_iter().take(if is_random { 2 } else { 1 }) {
-                            let mut chunk = Chunk::default();
-                            chunk.set(p.x, p.y, p.z, block);
-                            // The ground hides what's under it.
-                            let below = p.as_vec3() - Vec3::Y;
-                            let mut solids = vec![flicker::Solid::new(below - 2.0, below + Vec3::new(3.0, 1.0, 3.0))];
-                            let mut buried = Vec::new();
-                            let mut bury = |q: IVec3| {
-                                if layers > 0 {
-                                    let top = Vec3::new(1.0, f32::from(layers) / 8.0, 1.0);
-                                    solids.push(flicker::Solid::new(q.as_vec3(), q.as_vec3() + top));
-                                    buried.push(q);
-                                }
-                            };
-                            bury(p);
-                            // There's never half a bed.
-                            let rest = block.bed().map(|bed| {
-                                let is_rest =
-                                    |b: &&Block| b.bed().is_some_and(|b| b.way == bed.way && b.is_head != bed.is_head);
-                                (bed.to_other, *Block::ALL.iter().find(is_rest).unwrap())
-                            });
-                            let rest = rest.or(block.large_bed().map(|to| (to, Block::of_large_bed(-to))));
-                            let beside =
-                                places.iter().map(|&to| (to, other)).filter(|b| rest.is_none_or(|r| r.0 != b.0));
-                            for (q, other) in beside.chain(rest).map(|(to, other)| (p + to, other)) {
-                                chunk.set(q.x, q.y, q.z, other);
-                                if other.stands_in_snow() {
-                                    bury(q);
-                                }
-                            }
-                            for q in places.iter().map(|&to| p + to) {
-                                if other == Block::Stone {
-                                    solids.push(flicker::Solid::new(q.as_vec3(), q.as_vec3() + 1.0));
-                                }
-                            }
-                            let air = &*AIR;
-                            let mut chunks: [_; 9] = std::array::from_fn(|_| air.clone());
-                            chunks[4] = Arc::new(chunk);
-                            let around = Neighborhood {
-                                pos: ChunkPos::new(0, 0),
-                                chunks,
-                                buried: buried.into_iter().map(|p| (p, layers)).collect(),
-                                fills: Places::default(),
-                                stripped: PlaceSet::default(),
-                            };
-                            for (at, way, textures) in
-                                flicker::find(&around.mesh_in(Light::unlit(&around.chunks)).solid, solids)
-                            {
-                                // What's on the ground isn't seen from below.
-                                if way.y < -0.9 && (at.y + 0.5).fract() > 0.48 && (at.y + 0.5).fract() < 0.52 {
-                                    continue;
-                                }
-                                let at = at - p.as_vec3();
-                                failed.push(format!(
-                                    "{block:?} next to {other:?} at {places:?} in {layers} snow: {at}, facing {way}, {textures:?}"
-                                ));
-                            }
+    /// A block with others beside it, and so many layers of snow around those that stand in it.
+    #[derive(Debug)]
+    struct Setting {
+        block: Block,
+        other: Block,
+        places: &'static [IVec3],
+        layers: u8,
+    }
+
+    impl Setting {
+        /// Every one of a part of all blocks.
+        fn all(part: usize) -> Vec<Self> {
+            const X: [IVec3; 2] = [IVec3::X, IVec3::NEG_X];
+            const Y: [IVec3; 2] = [IVec3::Y, IVec3::NEG_Y];
+            const Z: [IVec3; 2] = [IVec3::Z, IVec3::NEG_Z];
+            const PLACES: [&[IVec3]; 9] = [&[], &X, &Z, &Y, &[X[0]], &[Z[0]], &[Y[0]], &[Y[1]], &[IVec3::X, IVec3::Z]];
+            let mut all = Vec::new();
+            for block in shapes().skip(part).step_by(FLICKER_PARTS) {
+                // Whole blocks can't.
+                let is_whole = shape::parts(block, P, |_| Block::Air) == [Part::CELL];
+                if block == Block::Air || block.is_water() || (is_whole && block != Block::Stone) {
+                    continue;
+                }
+                let others = [Block::Stone, Block::Fence, Block::Gate, Block::Snow3, block];
+                let across = block.stairs().map(|s| block.up_to(s.way.cross(IVec3::Y)));
+                for other in others.into_iter().chain(across).filter(|b| b.to_other_half().is_none()) {
+                    // By itself, it's the same whatever else there is.
+                    for places in PLACES.into_iter().filter(|places| !places.is_empty() || other == Block::Stone) {
+                        let most = if block.stands_in_snow() { 8 } else { 0 };
+                        // Not all that there are, which would take long.
+                        for layers in [0, 1, 3, 4, 8].into_iter().filter(|&n| n <= most) {
+                            all.push(Self { block, other, places, layers });
                         }
                     }
                 }
             }
+            all
+        }
+
+        /// Where to put it by itself, if what it looks like is random by where it is.
+        fn alone_at(&self) -> Option<[IVec3; 2]> {
+            let is_random = self.block.is_dug_out() || self.block.is_campfire();
+            is_random.then_some([P, IVec3::new(5, 8, 10)])
+        }
+
+        /// Put it there. The ground under it isn't drawn, but hides what's there, like whole blocks and snow do.
+        fn put(&self, p: IVec3, chunk: &mut Chunk, buried: &mut Places<IVec3, u8>, solids: &mut Vec<flicker::Solid>) {
+            let &Self { block, other, places, layers } = self;
+            chunk.set(p.x, p.y, p.z, block);
+            let below = p.as_vec3() - Vec3::Y;
+            solids.push(flicker::Solid::new(below - 2.0, below + Vec3::new(3.0, 1.0, 3.0)));
+            let mut bury = |q: IVec3| {
+                if layers > 0 {
+                    let top = Vec3::new(1.0, f32::from(layers) / 8.0, 1.0);
+                    solids.push(flicker::Solid::new(q.as_vec3(), q.as_vec3() + top));
+                    buried.insert(q, layers);
+                }
+            };
+            bury(p);
+            // There's never half a bed.
+            let rest = block.bed().map(|bed| {
+                let is_rest = |b: &&Block| b.bed().is_some_and(|b| b.way == bed.way && b.is_head != bed.is_head);
+                (bed.to_other, *Block::ALL.iter().find(is_rest).unwrap())
+            });
+            let rest = rest.or(block.large_bed().map(|to| (to, Block::of_large_bed(-to))));
+            let beside = places.iter().map(|&to| (to, other)).filter(|b| rest.is_none_or(|r| r.0 != b.0));
+            for (q, other) in beside.chain(rest).map(|(to, other)| (p + to, other)) {
+                chunk.set(q.x, q.y, q.z, other);
+                if other.stands_in_snow() {
+                    bury(q);
+                }
+            }
+            if other == Block::Stone {
+                let whole = places.iter().map(|&to| (p + to).as_vec3());
+                solids.extend(whole.map(|q| flicker::Solid::new(q, q + 1.0)));
+            }
+        }
+    }
+
+    /// What flickers, of one part of all blocks. As many as fit are in the same chunk, too far apart to change each other: to
+    /// draw one takes about as long as to draw all of them.
+    fn flickering(part: usize) -> Vec<String> {
+        const APART: i32 = 4;
+        const ACROSS: i32 = SIZE / APART;
+        let place = |i: usize| IVec3::new(i as i32 % ACROSS * APART + 2, P.y, i as i32 / ACROSS * APART + 2);
+        let (random, same): (Vec<_>, Vec<_>) = Setting::all(part).into_iter().partition(|s| s.alone_at().is_some());
+        let mut failed = Vec::new();
+        for settings in same.chunks((ACROSS * ACROSS) as usize) {
+            failed.extend(flickering_in(settings.iter().enumerate().map(|(i, s)| (place(i), s)).collect()));
+        }
+        for setting in &random {
+            failed.extend(setting.alone_at().into_iter().flatten().flat_map(|p| flickering_in(vec![(p, setting)])));
         }
         failed
+    }
+
+    /// The same in a chunk with these in it.
+    fn flickering_in(settings: Vec<(IVec3, &Setting)>) -> Vec<String> {
+        let (mut chunk, mut buried, mut solids) = (Chunk::default(), Places::default(), Vec::new());
+        for (p, setting) in &settings {
+            setting.put(*p, &mut chunk, &mut buried, &mut solids);
+        }
+        let air = &*AIR;
+        let mut chunks: [_; 9] = std::array::from_fn(|_| air.clone());
+        chunks[4] = Arc::new(chunk);
+        let around = Neighborhood {
+            pos: ChunkPos::new(0, 0),
+            chunks,
+            buried,
+            fills: Places::default(),
+            stripped: PlaceSet::default(),
+        };
+        let mut found = flicker::find(&around.mesh_in(Light::unlit(&around.chunks)).solid, solids);
+        // What's on the ground isn't seen from below.
+        found.retain(|(at, way, _)| way.y >= -0.9 || !(0.48..0.52).contains(&(at.y + 0.5).fract()));
+        let tell = |(at, way, textures): (Vec3, Vec3, [u16; 2])| {
+            let far = |p: IVec3| (p.as_vec3() + 0.5).distance(at);
+            let (p, setting) = settings.iter().min_by(|a, b| far(a.0).total_cmp(&far(b.0))).expect("it's of one");
+            format!("{setting:?}: {}, facing {way}, {textures:?}", at - p.as_vec3())
+        };
+        found.into_iter().map(tell).collect()
     }
 
     /// Up to where water could be, everything is drawn anyway.

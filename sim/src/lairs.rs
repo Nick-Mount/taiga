@@ -5,6 +5,7 @@
 //! long and much memory. From then on the world keeps them, and corrects them by the real ground wherever that's loaded: see
 //! `corrected`.
 
+use crate::by_seed::BySeed;
 use crate::chunk::{ChunkPos, SIZE, in_chunk};
 use crate::climate::latitude;
 use crate::dragons;
@@ -82,6 +83,11 @@ fn site(pos: ChunkPos, ground: Grounds) -> Option<IVec3> {
 
 /// Pick all that there are in a new world: as many as fit, row by row, as that packs them closely.
 pub(crate) fn pick(seed: u32) -> Vec<Lair> {
+    static KNOWN: BySeed<Vec<Lair>> = BySeed::new(100);
+    KNOWN.get(seed, || pick_anew(seed))
+}
+
+fn pick_anew(seed: u32) -> Vec<Lair> {
     let rough = |pos: ChunkPos, x: i32, z: i32| generate::rough_height(seed, pos.x * SIZE + x, pos.z * SIZE + z) as i32;
     let (half, step) = (AROUND / SIZE / 2, LOOKS as usize);
     let rows: Vec<i32> = (-half..half).step_by(step).collect();

@@ -3,6 +3,7 @@
 //! Rivers go around them, so whether there's water in one comes of where it is: it's flooded if its floor is lower than the
 //! big lakes.
 
+use crate::by_seed::BySeed;
 use crate::generate::{self, WATER_LEVEL};
 use crate::noise::{fractal, hash, hash01, place_hash01, smoothstep};
 use crate::plan::{bend, plan, short};
@@ -11,7 +12,7 @@ use glam::{Vec2, Vec3};
 use std::cell::RefCell;
 use std::f32::consts::TAU;
 use std::ops::RangeInclusive;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 /// How many there are in the world.
 const COUNT: RangeInclusive<u32> = 5..=10;
@@ -60,9 +61,7 @@ pub struct Crater {
 
 /// All that there are in the world.
 pub fn all(seed: u32) -> Arc<Vec<Crater>> {
-    /// Whoever needs those of one world doesn't wait for those of another.
-    type Known = Vec<(u32, Arc<OnceLock<Arc<Vec<Crater>>>>)>;
-    static KNOWN: Mutex<Known> = Mutex::new(Vec::new());
+    static KNOWN: BySeed<Arc<Vec<Crater>>> = BySeed::new(100);
     thread_local! {
         static LAST: RefCell<Option<(u32, Arc<Vec<Crater>>)>> = const { RefCell::new(None) };
     }
@@ -70,15 +69,7 @@ pub fn all(seed: u32) -> Arc<Vec<Crater>> {
         if let Some((_, craters)) = last.as_ref().filter(|l| l.0 == seed) {
             return craters.clone();
         }
-        let slot = {
-            let mut known = KNOWN.lock().unwrap();
-            let found = known.iter().find(|k| k.0 == seed).map(|k| k.1.clone());
-            found.unwrap_or_else(|| {
-                known.push((seed, Arc::default()));
-                known[known.len() - 1].1.clone()
-            })
-        };
-        let craters = slot.get_or_init(|| Arc::new(scatter(seed))).clone();
+        let craters = KNOWN.get(seed, || Arc::new(scatter(seed)));
         *last = Some((seed, craters.clone()));
         craters
     })
