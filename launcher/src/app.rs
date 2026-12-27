@@ -27,8 +27,8 @@ const NOTES_WIDTH: f32 = 140.0;
 /// A version in the list, and its picture.
 const ROW: f32 = 70.0;
 const THUMB: Vec2 = Vec2::new(96.0, 54.0);
-/// What's under the versions. The button for the applications is only there where it can do something.
-const ABOUT: f32 = if applications::CAN { 124.0 } else { 88.0 };
+/// What's under the versions.
+const ABOUT: f32 = 124.0;
 /// How wide the patch notes are at most.
 const COLUMN: f32 = 760.0;
 /// How long it takes to go over to another version's picture, in seconds.
@@ -595,9 +595,7 @@ impl App {
             let kept = self.store.keep_settings(&self.settings);
             self.error = kept.err().map(|error| format!("Couldn't save that: {error}"));
         }
-        if applications::CAN {
-            self.application_button(ui, Rect::from_min_size(top.left_bottom() + vec2(12.0, 4.0), vec2(190.0, 30.0)));
-        }
+        self.application_button(ui, Rect::from_min_size(top.left_bottom() + vec2(12.0, 4.0), vec2(190.0, 30.0)));
         let own = self.own.map_or("dev".into(), |own| own.to_string());
         let next = self.next_launcher.map(|next| format!(". {next} starts next time")).unwrap_or_default();
         let at = pos2(area.left() + 13.0, area.bottom() - 22.0);
