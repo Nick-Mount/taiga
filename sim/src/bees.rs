@@ -306,6 +306,12 @@ impl World {
     }
 }
 
+/// Whether the flowers near a hive are counted now: when it's first seen, and then every `COUNT` turns, also if there were none.
+/// That takes long.
+fn counts_flowers(turn: u32, was_shown: bool) -> bool {
+    !was_shown || turn.is_multiple_of(COUNT)
+}
+
 impl Sim {
     /// Whether smoke gets to a place.
     pub(crate) fn is_smoked(&self, p: IVec3) -> bool {
@@ -450,8 +456,8 @@ impl Sim {
         if block != looks {
             self.world.show_hive(p, looks);
         }
-        hive.shown = true;
-        if turn.is_multiple_of(COUNT) || hive.blossoms.is_empty() {
+        let was_shown = std::mem::replace(&mut hive.shown, true);
+        if counts_flowers(turn, was_shown) {
             let mut flowers = self.world.flowers_near(p);
             hive.flowers = flowers.len() as f32;
             let every = flowers.len().div_ceil(SEEN_AT).max(1);
@@ -676,6 +682,13 @@ mod tests {
         assert_eq!(sim.hives[0].angry, 0.0, "players nearby didn't do it");
         let fed = 0.5 + 2.0 * Kind::Bear.filled_by(Item::Honey.feeds());
         assert!((bear.food - fed).abs() < 1e-4, "{}", bear.food);
+    }
+
+    #[test]
+    fn flowers_are_counted_when_a_hive_is_first_seen_and_then_only_in_turn() {
+        assert!(counts_flowers(1, false));
+        let counted = (0..2 * COUNT).filter(|&turn| counts_flowers(turn, true)).count();
+        assert_eq!(counted, 2);
     }
 
     #[test]
