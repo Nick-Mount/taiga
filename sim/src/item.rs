@@ -369,7 +369,7 @@ impl Item {
             Item::Bow => Some(30),
             // In fish.
             Item::FishingRod => Some(15),
-            // In damage.
+            // In tenths of damage.
             Item::Armor(_) => Some(self.armor_lasts()),
             // In seconds in the cold: 5 days.
             _ if self.worn_in().is_some() => Some(4800),
@@ -1091,7 +1091,7 @@ impl Inventory {
     /// that was its last.
     pub(crate) fn take_hit(&mut self, damage: f32) -> (f32, bool) {
         let Some((armor, _)) = self.slots[ARMOR] else { return (damage, false) };
-        (damage * armor.lets_through(), self.wear_in(ARMOR, (damage.round() as u32).max(1)))
+        (damage * armor.lets_through(), self.wear_in(ARMOR, (damage * 10.0).round() as u32))
     }
 
     /// Wear what's worn in a slot by this much. If that wears it out, it's gone, but for what remains of it, and another that's
@@ -1826,8 +1826,8 @@ mod tests {
             inventory.worn()[ARMOR]
         };
         // A sting, a wolf and a bear, and what hardly hurts.
-        assert_eq!([3.0, 16.0, 25.0, 0.1].map(|damage| wears(Metal::Copper, damage)), [3, 16, 25, 1]);
-        assert_eq!(wears(Metal::Steel, 25.0), 25);
+        assert_eq!([3.0, 16.0, 25.0, 0.1].map(|damage| wears(Metal::Copper, damage)), [30, 160, 250, 1]);
+        assert_eq!(wears(Metal::Steel, 25.0), 250);
         let lasts = |metal| Item::Armor(metal).durability().unwrap();
         assert!(Metal::ALL.windows(2).all(|m| lasts(m[1]) == 2 * lasts(m[0])));
     }

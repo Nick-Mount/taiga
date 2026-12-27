@@ -215,9 +215,9 @@ impl Item {
         1.0 / self.sharpness()
     }
 
-    /// How much damage armor takes, before it takes any off: 600 bites of a wolf if it's of copper.
+    /// How much damage armor takes, in tenths, before it takes any off: 600 bites of a wolf if it's of copper.
     pub(crate) fn armor_lasts(self) -> u32 {
-        4800 << self.tier()
+        48_000 << self.tier()
     }
 
     /// How often it can be used before it's worn out, if it's a tool.
