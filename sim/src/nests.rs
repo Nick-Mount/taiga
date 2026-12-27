@@ -402,7 +402,7 @@ impl World {
     /// Put a nest somewhere, or take it away, loaded or not.
     fn show_nest(&mut self, p: IVec3, nest: Option<Block>) {
         // A bed is someone's, and stays.
-        let is_bed = self.at(p).is_some_and(Block::is_small_bed);
+        let is_bed = self.known_block(p).is_some_and(Block::is_small_bed);
         let block = nest.unwrap_or_else(|| if is_bed { Block::SmallBed } else { self.left_without(p) });
         self.set_snow(p, block);
         self.log_change(p, false);
@@ -420,16 +420,22 @@ impl Sim {
         self.world.lair_site(&self.world.raised(lair))
     }
 
+    /// The blocks of nests that fell apart are gone, also where the land is only in the world's file.
+    pub(crate) fn clear_old_nests(&mut self) {
+        for p in std::mem::take(&mut self.animals.ecology.old_nests) {
+            self.world.fetch(ChunkPos::of_block(p.x, p.z));
+            if self.world.known_block(p).is_some_and(Block::holds_eggs) {
+                self.world.show_nest(p, None);
+            }
+        }
+    }
+
     /// See to all nests, and which birds near players have one.
     pub(crate) fn tick_nests(&mut self) {
         if !self.ticks.is_multiple_of(TICKS) {
             return;
         }
-        for p in std::mem::take(&mut self.animals.ecology.old_nests) {
-            if self.world.at(p).is_none_or(Block::holds_eggs) {
-                self.world.show_nest(p, None);
-            }
-        }
+        self.clear_old_nests();
         let mut nests = std::mem::take(&mut self.animals.ecology.nests);
         let places: Vec<_> = nests.iter().filter_map(|n| n.place).collect();
         let mut may_look = true;

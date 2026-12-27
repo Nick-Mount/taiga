@@ -1032,6 +1032,37 @@ mod tests {
     }
 
     #[test]
+    fn nests_that_go_when_animals_are_halved_leave_no_block_in_land_thats_only_in_the_file() {
+        let folder = std::env::temp_dir().join(format!("taiga-halved-{}", std::process::id()));
+        let path = folder.join("world.taiga");
+        let mut sim = crate::made::sim(1, 2);
+        let start = chunk_of(sim.player.pos.xz());
+        // Every second nest goes, but a bed is someone's.
+        let blocks = [Block::Nest, Block::Nest, Block::Nest, Block::SmallBed];
+        let places = [10, 11, 12, 13].map(|far| {
+            let pos = ChunkPos::new(start.x + far, start.z);
+            sim.world.make_chunk(pos);
+            let p = IVec3::new(pos.x * SIZE + 8, crate::made::GROUND + 1, pos.z * SIZE + 8);
+            sim.world.chunk_mut(pos).unwrap().set(8, p.y, 8, blocks[far as usize - 10]);
+            let mut nest = crate::nests::Nest::at(Kind::Grouse, 0, p);
+            nest.eggs = vec![crate::nests::Egg::of(false)];
+            sim.animals.ecology.nests.push(nest);
+            p
+        });
+        sim.populations.saved = Some(SavedNumbers::default());
+        crate::worlds::Saver::new(path.clone(), None).finish(&mut sim).unwrap();
+        let (mut again, saver) = crate::worlds::open(&path, 2).unwrap();
+        assert_eq!(again.animals.ecology.nests.len(), 2);
+        let left = places.map(|p| {
+            assert!(again.world.fetch(ChunkPos::of_block(p.x, p.z)));
+            again.world.known_block(p).unwrap()
+        });
+        assert_eq!(left, [Block::Nest, Block::Air, Block::Nest, Block::SmallBed]);
+        drop(saver);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn a_dam_divides_the_fish_while_its_played_and_a_canal_adds_them_up_also_after_reopening() {
         let folder = std::env::temp_dir().join(format!("taiga-dam-{}", std::process::id()));
         let path = folder.join("world.taiga");
