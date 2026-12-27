@@ -50,8 +50,8 @@ pub struct Room {
     /// What fires, torches, engines, players and animals in it give off to the air, per second.
     pub(super) heat: f32,
     pub temperature: f32,
-    /// How much warmer that is than the air would be with nothing to heat it, in degrees. It doesn't matter why: ice in a cellar
-    /// and the sun on a roof count too.
+    /// How much warmer that is than what it would come to with nothing to heat it, by the ground around it and the air that gets
+    /// in, in degrees. It doesn't matter why: ice in a cellar and the sun on a roof count too.
     #[serde(skip)]
     pub(super) extra: f32,
     /// How much smoke is in it, in blocks of air, and the cells where that is, or will be.
@@ -193,8 +193,31 @@ impl Room {
             loss += draft * SWEEP;
         }
         self.temperature = (heat / loss).max(ABSOLUTE_ZERO);
-        let usual = self.cells.iter().map(|&p| world.unheated(weather, p)).sum::<f32>() / self.cells.len() as f32;
-        self.extra = self.temperature - usual;
+        self.extra = self.temperature - self.usual(world, weather);
+    }
+
+    /// How warm it is after a while with nothing to heat it, by the ground around it and the air that gets in. So if it's as warm
+    /// as that, it stays that way once the land around it isn't simulated.
+    pub(super) fn usual(&self, world: &World, weather: &Weather) -> f32 {
+        let (mut heat, mut loss) = (0.0, 0.0);
+        for (&p, side) in self.cells.iter().flat_map(|p| SIDES.map(|side| (p, side))) {
+            let next = p + side;
+            let Some(block) = world.at(next) else { continue };
+            let Some(material) = material(block) else { continue };
+            // Ice and hot springs are what makes it different from that.
+            let is_usual = !block.is_any_ice() && block != Block::HotSpring;
+            let passes = passes(material.resistance(), AIR_RESISTANCE);
+            heat += passes * world.unheated(weather, if is_usual { next } else { p });
+            loss += passes;
+        }
+        for &(p, side) in &self.holes {
+            let outside = p + side;
+            let draft = HOLE * self.holes.len() as f32 * (1.0 + WIND_DRAFT * weather.blowing(outside.as_vec3()));
+            heat += draft * world.unheated(weather, outside);
+            loss += draft;
+        }
+        // There's something around any room.
+        heat / loss
     }
 }
 

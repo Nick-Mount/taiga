@@ -309,11 +309,13 @@ impl Heat {
             self.blocks.finish(world, weather);
         }
         for room in &mut rooms {
-            // The air that was already in a room keeps its temperature; the rest came from outside.
+            // The air that was already in a room keeps its temperature. The rest was there for long.
+            let usual = std::cell::OnceCell::new();
             let air = |&p: &IVec3| match before.get(&p).and_then(|&i| self.rooms.get(i)) {
                 Some(old) => (old.temperature, old.extra),
                 None => {
-                    let temperature = self.blocks.at(p).unwrap_or_else(|| world.unheated(weather, p));
+                    let temperature =
+                        self.blocks.at(p).unwrap_or_else(|| *usual.get_or_init(|| room.usual(world, weather)));
                     (temperature, self.blocks.extra_at(p))
                 }
             };
@@ -655,6 +657,24 @@ mod tests {
             (heat.rooms().len(), !heat.blocks.sections.is_empty())
         };
         assert_eq!((simulated(1.0), simulated(20.0)), ((1, false), (1, true)));
+    }
+
+    #[test]
+    fn a_burrow_that_only_the_ground_warms_does_not_have_land_simulated() {
+        let mut sim = made::sim(1, 2);
+        let top = sim.world.prepare(8, 8).floor().as_ivec3() - IVec3::Y;
+        (0..4).for_each(|down| sim.world.set(top - IVec3::Y * down, Block::Air));
+        let pos = top - IVec3::Y * 3;
+        while sim.weather().outdoors(pos.as_vec3()) > sim.world.ground_at(pos - IVec3::Y).expect("it's ground") - 5.0 {
+            sim.time += 0.1 * crate::DAY;
+            assert!(sim.time < crate::climate::YEAR, "there's a winter");
+        }
+        let mut heat = Heat::default();
+        let animal = Warm { pos, heat: 0.3, flame: None, smoke: 0.0, in_burrow: true, waits: false };
+        pass(&mut heat, &sim, 60, &[], &[animal]);
+        let room = heat.room_temperature(pos).expect("there's an animal in it");
+        assert!(room > sim.weather().outdoors(pos.as_vec3()) + 1.0, "{room}");
+        assert!(heat.blocks.sections.is_empty(), "{}", heat.rooms()[0].extra);
     }
 
     #[test]
