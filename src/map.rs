@@ -795,7 +795,9 @@ impl Sheets {
         };
         // What isn't known at all comes first.
         let is_new = |place: &&SheetPlace| !self.asked.contains_key(place);
-        let (new, old): (Vec<_>, Vec<_>) = wanted.iter().filter(is_due).partition(is_new);
+        let (new, mut old): (Vec<_>, Vec<_>) = wanted.iter().filter(is_due).partition(is_new);
+        // Those that waited the longest go first, or the farthest would never get their turn.
+        old.sort_by_key(|place| self.asked.get(*place).map(|(at, _)| *at));
         let next: Vec<SheetPlace> = new.into_iter().chain(old).take(MOST_SHEETS).copied().collect();
         let ask = |place: SheetPlace| {
             let (at, number) = self.asked.entry(place).or_insert((now, 0));
@@ -1504,6 +1506,19 @@ mod tests {
         assert_eq!(asked.len(), wanted.len());
         sheets.learn(SheetNews { place: wanted[0], number: 7, sheet: Arc::default() }, now, true);
         assert_eq!(sheets.ask(&wanted, now + SOON, SOON)[0], (wanted[0], 7));
+    }
+
+    #[test]
+    fn every_sheet_gets_its_turn_also_when_answers_take_long() {
+        let (mut sheets, start) = (Sheets::default(), Instant::now());
+        let wanted = sheets_of((Vec2::ZERO, Vec2::splat(3000.0)), 0);
+        let rounds = wanted.len().div_ceil(MOST_SHEETS) as u32;
+        let trip = Duration::from_millis(200);
+        assert!(trip * rounds > 2 * SOON, "the first are due again before the last were asked for");
+        let times = 3 * rounds;
+        (0..times).for_each(|i| drop(sheets.ask(&wanted, start + trip * i, SOON)));
+        let since = start + trip * (times - rounds);
+        assert!(wanted.iter().all(|place| sheets.asked[place].0 >= since));
     }
 
     #[test]
