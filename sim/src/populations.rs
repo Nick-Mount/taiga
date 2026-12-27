@@ -600,12 +600,32 @@ impl Sim {
             saved.halved = true;
         }
         let Animals { all, ecology, .. } = &mut self.animals;
-        let mut goes = is_second();
-        let mut stays = |a: &Animal| a.life.tame || a.is_dead() || !goes(a.kind);
-        all.retain(&mut stays);
-        ecology.dragons.retain(&mut stays);
-        let mut goes = is_second();
-        ecology.nests.retain(|nest| !nest.is_wild() || !goes(nest.kind));
+        // The young and the eggs go with their mother, or they'd be lost without her.
+        let (mut goes, mut mothers) = (is_second(), HashMap::default());
+        for young in [false, true] {
+            let mut stays = |a: &Animal| {
+                if a.life.tame || a.is_dead() || a.is_young() != young {
+                    return true;
+                }
+                let with_her = mothers.get(&a.life.mother).copied().filter(|_| young && a.life.mother > 0);
+                let gone = with_her.unwrap_or_else(|| goes(a.kind));
+                if a.life.id > 0 {
+                    mothers.insert(a.life.id, gone);
+                }
+                !gone
+            };
+            all.retain(&mut stays);
+            ecology.dragons.retain(&mut stays);
+        }
+        let left = ecology.nests.extract_if(.., |nest| {
+            let with_her = mothers.get(&nest.mother).copied().filter(|_| nest.mother > 0);
+            if with_her.unwrap_or_else(|| nest.is_wild() && goes(nest.kind)) {
+                nest.eggs.retain(|egg| egg.tame);
+                return nest.eggs.is_empty();
+            }
+            false
+        });
+        ecology.old_nests.extend(left.filter_map(|nest| nest.place));
     }
 
     /// Put a few animals around the player right now, for a view of a world that nobody plays. The rest of it has none.
@@ -968,6 +988,38 @@ mod tests {
             assert_eq!(again.populations.saved.as_ref().unwrap().regions[0].animals, [4.0]);
             again = Sim::load(&again.save(), 2).unwrap();
         }
+    }
+
+    #[test]
+    fn eggs_and_young_go_with_their_mother_when_animals_are_halved_but_tame_eggs_stay() {
+        let mut sim = Sim::new(1, 2);
+        let at = sim.player.pos;
+        let life = |id: u32, mother: u32, age: f32| Life { id, mother, age, ..Life::default() };
+        let one = |kind: Kind, life: Life| {
+            let mut animal = Animal::at(kind, at);
+            animal.life = life;
+            animal
+        };
+        let grown = Life::default().age;
+        // The second of each kind goes.
+        sim.animals.all = vec![
+            one(Kind::Goose, life(1, 0, grown)),
+            one(Kind::Goose, life(2, 0, grown)),
+            one(Kind::Goose, life(3, 1, 0.0)),
+            one(Kind::Goose, life(4, 2, 0.0)),
+        ];
+        let place = |i: i32| IVec3::new(i, 70, 0);
+        let nest = |mother: u32, tame: &[bool]| {
+            let mut nest = crate::nests::Nest::at(Kind::Goose, mother, place(mother as i32));
+            nest.eggs = tame.iter().map(|tame| crate::nests::Egg::of(*tame)).collect();
+            nest
+        };
+        sim.animals.ecology.nests = vec![nest(1, &[false; 2]), nest(2, &[false; 2]), nest(2, &[false, true])];
+        sim.halve_animals();
+        assert_eq!(sim.animals.all.iter().map(|a| a.life.id).collect::<Vec<_>>(), [1, 3]);
+        let left: Vec<_> = sim.animals.ecology.nests.iter().map(|n| (n.mother, n.eggs.len())).collect();
+        assert_eq!(left, [(1, 2), (2, 1)]);
+        assert_eq!(sim.animals.ecology.old_nests, [place(2)], "its block goes too");
     }
 
     #[test]
