@@ -18,6 +18,8 @@ const SEEN: f32 = 48.0;
 pub const BOTTOM: f32 = 0.78;
 /// How wide a crate is inside.
 const INSIDE: f32 = 0.78;
+/// How wide pictures are that lie two by two in it, so that they don't overlap.
+const BY_TWO: f32 = INSIDE / 2.0;
 /// How many things hang on a full rack, how big each is, and how high.
 const HANGING: u32 = 4;
 const HUNG_SIZE: f32 = 0.5;
@@ -221,7 +223,7 @@ impl Lying {
             Item::Mushroom | Item::SmokedMushroom | Item::SaltedMushroom => {
                 Lying::Flat { row: 2, high: 3, size: Vec3::new(0.54, 0.54, 0.08) }
             }
-            Item::Cabbage | Item::Turnip => Lying::Flat { row: 2, high: 2, size: Vec3::new(0.39, 0.39, 0.16) },
+            Item::Cabbage | Item::Turnip => Lying::Flat { row: 2, high: 2, size: Vec3::new(BY_TWO, BY_TWO, 0.16) },
             Item::Hide | Item::Rawhide | Item::Leather | Item::Fur | Item::Linen => {
                 Lying::Flat { row: 1, high: 8, size: Vec3::new(0.74, 0.74, 0.028) }
             }
@@ -242,12 +244,11 @@ impl Lying {
             _ if item.tool().is_some() || matches!(item, Item::FishingRod | Item::Stick | Item::Bow | Item::Arrow) => {
                 Lying::Flat { row: 1, high: 6, size: Vec3::new(0.76, 0.76, 0.05) }
             }
-            // They fill their picture to its corners.
-            Item::Rock => Lying::Flat { row: 2, high: 3, size: Vec3::new(0.39, 0.39, 0.08) },
-            Item::Flatbread => Lying::Flat { row: 2, high: 5, size: Vec3::new(0.39, 0.39, 0.05) },
-            Item::DriedMushroom => Lying::Flat { row: 2, high: 5, size: Vec3::new(0.39, 0.39, 0.04) },
-            Item::Meat(_, Cure::Dried) => Lying::Flat { row: 2, high: 5, size: Vec3::new(0.39, 0.39, 0.05) },
-            _ => Lying::Flat { row: 2, high: 3, size: Vec3::new(0.39, 0.39, 0.08) },
+            Item::DriedMushroom => Lying::Flat { row: 2, high: 5, size: Vec3::new(BY_TWO, BY_TWO, 0.04) },
+            Item::Flatbread | Item::Meat(_, Cure::Dried) => {
+                Lying::Flat { row: 2, high: 5, size: Vec3::new(BY_TWO, BY_TWO, 0.05) }
+            }
+            _ => Lying::Flat { row: 2, high: 3, size: Vec3::new(BY_TWO, BY_TWO, 0.08) },
         }
     }
 }
@@ -266,9 +267,9 @@ fn add_piece(out: &mut Vec<Vertex>, item: Item, patch: Patch, half: Vec3, lit: L
     }
 }
 
-/// How light each thing in a crate is, in turn, to tell it from the ones next to it.
-fn shade(i: u32) -> f32 {
-    [0.93, 1.05, 0.99][i as usize % 3]
+/// How light a thing in a crate is, to tell it from the ones next to it. `place` is one more for the next one to each side.
+fn shade(place: u32) -> f32 {
+    [0.93, 1.05, 0.99][place as usize % 3]
 }
 
 /// From the corner of the crate; `place` puts it in the world.
@@ -304,15 +305,16 @@ pub fn fill(out: &mut Vec<Vertex>, stored: &Stored, lit: Lit, place: impl Fn(Vec
                 let model = Model::of(item);
                 let height = ((i / each) as f32 + 0.5) * size.z + 0.005;
                 // Two are in opposite corners.
-                let spot = if shown == 1 { Vec3::ZERO } else { cell(i * 3 % each, row) };
+                let nth = i * 3 % each;
+                let spot = if shown == 1 { Vec3::ZERO } else { cell(nth, row) };
                 let at = bottom + spot + Vec3::Y * height;
                 // Those in a lone stack lie across each other, so that there's more to see than the one on top.
                 let yaw = if row == 1 { (i % 2) as f32 * FRAC_PI_2 } else { 0.0 };
                 let turn = Mat3::from_rotation_y(yaw) * Mat3::from_rotation_x(-FRAC_PI_2);
                 // What's bad has a bigger picture than mushrooms.
-                let size = if item == Item::Rotten { size.min(Vec3::new(0.39, 0.39, 1.0)) } else { size };
+                let size = if item == Item::Rotten { size.min(Vec3::new(BY_TWO, BY_TWO, 1.0)) } else { size };
                 let scale = Vec3::new(size.x, size.y, size.z / model.size.z);
-                let lit = lit.times(shade(i));
+                let lit = lit.times(shade(nth % row + nth / row + i / each));
                 // Mushrooms are at the bottom left of their pictures.
                 let is_mushroom = matches!(item, Item::Mushroom | Item::SmokedMushroom | Item::SaltedMushroom);
                 let middle = if is_mushroom { Vec3::new(-0.06, -0.19, 0.0) } else { Vec3::ZERO };
@@ -325,12 +327,12 @@ pub fn fill(out: &mut Vec<Vertex>, stored: &Stored, lit: Lit, place: impl Fn(Vec
             let model = Model::of(stored.item);
             let is_laid = matches!(stored.item, Item::Block(block) if block.is_log());
             let lay = if is_laid { Mat3::from_rotation_x(FRAC_PI_2) } else { Mat3::IDENTITY };
-            for (i, spot) in (0..shown).zip(spots) {
+            for (i, (spot, shaded)) in (0..shown).zip(spots) {
                 // Those next to each other aren't as high or as big, so that they don't flicker where they overlap.
                 let nth = (i % 5) as f32;
                 let aside = Vec3::new(spot.x, 0.0, spot.z) * INSIDE;
                 let at = bottom + aside + Vec3::Y * ((spot.y + 0.5) * size.y + 0.012 + 0.003 * nth);
-                let lit = lit.times(shade(i));
+                let lit = lit.times(shade(shaded));
                 let scale = size / (lay * model.size).abs() * (1.0 - 0.008 * nth);
                 model.paint(out, lit, |v| place(at + lay * v * scale));
             }
@@ -339,12 +341,17 @@ pub fn fill(out: &mut Vec<Vertex>, stored: &Stored, lit: Lit, place: impl Fn(Vec
 }
 
 /// Where things in rows on top of each other are, from the bottom up: across from -0.5 to 0.5, and which row up.
-fn stack(row: u32, high: u32, deep: u32) -> Vec<Vec3> {
+/// With each is its place for `shade`.
+fn stack(row: u32, high: u32, deep: u32) -> Vec<(Vec3, u32)> {
     let across = |i: u32, n: u32, of: u32| (i as f32 - (n as f32 - 1.0) / 2.0) / of as f32;
     let rows = (0..high.min(row)).map(|y| (y, row - y));
     rows.flat_map(|(y, n)| {
         let lines = if deep == 1 { 1 } else { n };
-        let spot = move |i: u32| Vec3::new(across(i % n, n, row), y as f32, across(i / n, lines, deep));
+        let spot = move |i: u32| {
+            let at = Vec3::new(across(i % n, n, row), y as f32, across(i / n, lines, deep));
+            // Each lies on two of a row, whose places are 0 and 1 more than its own would be.
+            (at, i % n + i / n + 2 * y)
+        };
         (0..n * lines).map(spot)
     })
     .collect()
@@ -395,7 +402,18 @@ mod tests {
             let spots = stack(row, high, deep);
             assert_eq!(spots.len(), count);
             let most = 0.5 - 0.5 / row as f32 + 0.001;
-            assert!(spots.iter().all(|s| s.x.abs() <= most && s.z.abs() <= most));
+            assert!(spots.iter().all(|(s, _)| s.x.abs() <= most && s.z.abs() <= most));
+        }
+    }
+
+    #[test]
+    fn stacked_things_are_not_as_light_as_those_beside_them() {
+        for (row, high, deep) in [(4, 3, 1), (6, 3, 1), (4, 4, 1), (3, 2, 3), (2, 2, 2)] {
+            let spots = stack(row, high, deep);
+            for (a, place) in &spots {
+                let beside = |b: Vec3| b.y == a.y && (a.distance(b) - 1.0 / row as f32).abs() < 0.001;
+                assert!(spots.iter().all(|(b, other)| !beside(*b) || shade(*place) != shade(*other)));
+            }
         }
     }
 
