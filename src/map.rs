@@ -224,13 +224,19 @@ impl Map {
         (pixel / layout.scale - layout.size / 2.0) * self.scale(layout) + self.center
     }
 
+    /// The block at the cursor, or if that's past the edge of the world as it's shown, the closest to it that's there.
+    fn at_cursor(&self, layout: &Layout) -> Vec2 {
+        let half = Vec2::splat(AROUND as f32 / 2.0);
+        self.at(layout, self.cursor).clamp(self.center - half, self.center + half)
+    }
+
     pub fn seen(&self, layout: &Layout) -> Seen {
         (self.at(layout, Vec2::ZERO), self.at(layout, layout.size * layout.scale))
     }
 
     /// In or out, by what's under the cursor.
     pub fn zoom(&mut self, layout: &Layout, out: i32) {
-        let before = self.at(layout, self.cursor);
+        let before = self.at_cursor(layout);
         self.zoom = self.zoom.saturating_add_signed(out as isize).min(ZOOMS.len());
         self.center += before - self.at(layout, self.cursor);
     }
@@ -284,8 +290,12 @@ impl Map {
         if let Some(&death) = sim.deaths.iter().rfind(|&&p| self.is_pointed_at(layout, &SKULL, p)) {
             return Some(Action::RemoveDeath(death));
         }
+        let at = self.at(layout, self.cursor);
+        if at != self.at_cursor(layout) {
+            return None;
+        }
         self.editing = Some(sim.waypoints.len());
-        Some(Action::AddWaypoint(Waypoint::new(self.at(layout, self.cursor).floor().as_ivec2())))
+        Some(Action::AddWaypoint(Waypoint::new(at.floor().as_ivec2())))
     }
 
     pub fn edit(&mut self, waypoint: usize) {
@@ -1361,6 +1371,22 @@ mod tests {
                 assert!(sim.waypoints.is_empty() && !map.is_editing());
             }
         }
+    }
+
+    #[test]
+    fn past_the_edge_of_the_world_there_is_nothing_to_mark_or_zoom_in_on() {
+        let (sim, layout) = (taiga_sim::made::sim(1, 1), Layout::new(WINDOW));
+        // From the edge of the screen, and from the edge of the world there, which is as high as the screen.
+        let places = |x: f32| {
+            let mut map = Map::new(Vec3::new(500.0, 60.0, 0.0), Vec2::new(x, 450.0));
+            (0..ZOOMS.len()).for_each(|_| map.zoom_out());
+            let places = map.mark(&layout, &sim).is_some();
+            map.stop_editing();
+            (0..ZOOMS.len()).for_each(|_| map.zoom(&layout, -1));
+            assert!((map.center.x - 500.0).abs() <= AROUND as f32 / 2.0, "it went to {}", map.center);
+            places
+        };
+        assert_eq!([1590.0, 1240.0, 360.0, 10.0].map(places), [false, true, true, false]);
     }
 
     #[test]
