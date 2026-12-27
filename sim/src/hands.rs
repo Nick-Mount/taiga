@@ -2,7 +2,7 @@
 
 use crate::bees::out_of_combs;
 use crate::block::Stairs;
-use crate::blows::{Arm, Moved, SWING, go_on};
+use crate::blows::{Arm, Moved, Owes, SWING, go_on};
 use crate::boats::BoatPart;
 use crate::chunk::HEIGHT;
 use crate::engines::Engine;
@@ -89,8 +89,8 @@ pub struct Hands {
     pub eats_from_off_hand: bool,
     /// How far that hand is raised to the mouth, 0 to 1, at the last tick and at this one.
     at_mouth: [f32; 2],
-    /// Seconds until the player's client can say that they hit again.
-    pub(crate) owes: f32,
+    /// How soon the player's client can say that they hit, throw or shoot again.
+    pub(crate) owes: Owes,
     until_dig_sound: f32,
     /// Seconds since the arm began to swing to use something, if it's swinging for that.
     pub(crate) swing: Option<f32>,
@@ -104,7 +104,7 @@ fn mouthful(kcal: f32) -> u32 {
 impl Hands {
     /// Leave out what only the server goes by, and changes all the time.
     pub(crate) fn thin(&mut self) {
-        (self.until_next_use, self.until_dig_sound, self.owes) = (0.0, 0.0, 0.0);
+        (self.until_next_use, self.until_dig_sound, self.owes) = (0.0, 0.0, Owes::default());
         self.arm.until_next_hit = 0.0;
     }
 

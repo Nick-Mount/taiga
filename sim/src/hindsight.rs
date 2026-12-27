@@ -40,7 +40,8 @@ impl Sim {
         let crowd = self.whereabouts();
         let near = self.animals.all.iter().filter(|a| a.tag != 0 && crowd.distance(a.pos.xz()) < NEAR);
         then.animals.extend(near.map(|a| (a.tag, a.pos)));
-        then.players = self.everyone().map(|p| (p.id, p.body().pos)).collect();
+        // Not where the dead lie: they may start again elsewhere.
+        then.players = self.those_up().map(|p| (p.id, p.body().pos)).collect();
         self.past.0.push_back(then);
     }
 
@@ -87,6 +88,17 @@ mod tests {
         let since = |ago: u32| sim.moved_since(Victim::Animal(0), ago).x;
         assert_eq!([0, 1, 8, MOST].map(since), [0.0, 0.125, 1.0, MOST as f32 * 0.125]);
         assert_eq!(since(MOST + 1), 0.0);
+    }
+
+    #[test]
+    fn who_starts_again_is_not_hit_where_they_lay() {
+        let mut sim = made::sim(1, 1);
+        let lay = sim.player.pos;
+        sim.death = Some(crate::vitals::FROZE);
+        (0..20).for_each(|_| sim.remember());
+        sim.death = None;
+        sim.player.pos = lay + Vec3::X * 30.0;
+        assert_eq!(sim.moved_since(Victim::Player(sim.id), 10), Vec3::ZERO);
     }
 
     #[test]

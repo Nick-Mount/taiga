@@ -765,7 +765,10 @@ impl Server {
             let late = std::mem::replace(&mut self.next, next);
             // Others went on meanwhile, and would be that much ahead from then on.
             let lost = (self.next.saturating_sub(late).as_secs_f32() / TICK) as usize;
-            self.connections.iter_mut().filter(|c| c.client != HERE).for_each(|c| c.spare += lost);
+            for connection in self.connections.iter_mut().filter(|c| c.client != HERE) {
+                connection.spare += lost;
+                self.sim.as_player(connection.player, |sim| sim.hands.owes.wait(lost));
+            }
         }
         true
     }

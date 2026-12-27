@@ -15,8 +15,10 @@ const RAISE: f32 = 0.1;
 const DRAW: f32 = 1.0;
 /// Seconds that a swing of the arm takes: one to each sound of digging.
 pub(crate) const SWING: f32 = crate::hands::DIG_SOUND;
-/// How many seconds too early a client can say that its player hits again, as what it says comes unevenly.
+/// How many seconds too early a client can say that its player hits, throws or shoots again, as what it says comes unevenly.
 const EARLY: f32 = 0.35;
+/// How many seconds without steps count for those that come later, as after a stall.
+const SAVES: f32 = 2.0;
 
 /// The arm that hits, throws and shoots. A client has its own player's right away, and only hears of those of others.
 #[derive(Default, Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -148,9 +150,45 @@ pub(crate) struct Moved {
     pub blow: Option<Blow>,
 }
 
-/// Whether a client can say that its player hits, with so many seconds left until they can, and how many are then.
-fn hits_again(left: f32) -> Option<f32> {
-    (left <= EARLY).then_some(left + HIT_INTERVAL)
+/// How long it takes to hit, throw and shoot, so that a client can't say that its player does so more often than they can. That
+/// goes by their steps, as a tick can take many at once, or none. But those take no longer than what passed here.
+#[derive(Default, Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub(crate) struct Owes {
+    /// Seconds until they can hit again, and until they can have aimed again.
+    hit: f32,
+    aim: f32,
+    /// Seconds that passed here, and that steps didn't take yet.
+    passed: f32,
+}
+
+impl Owes {
+    /// So many ticks passed here.
+    pub fn wait(&mut self, ticks: usize) {
+        self.passed = (self.passed + ticks as f32 * TICK).min(SAVES);
+    }
+
+    /// They took a step.
+    fn pay(&mut self) {
+        if self.hit.max(self.aim) > 0.0 {
+            let time = self.passed.min(TICK);
+            self.passed -= time;
+            (self.hit, self.aim) = ((self.hit - time).max(0.0), (self.aim - time).max(0.0));
+        }
+    }
+
+    /// Whether they can do this now. If so, they have.
+    fn allow(&mut self, what: What) -> bool {
+        let (left, takes) = match what {
+            What::Strike => (&mut self.hit, HIT_INTERVAL),
+            What::Throw(_) => (&mut self.aim, AIM),
+            What::Shoot(drawn) => (&mut self.aim, (RAISE + drawn * (DRAW - RAISE)).max(AIM)),
+        };
+        let may = *left <= EARLY;
+        if may {
+            *left += takes;
+        }
+        may
+    }
 }
 
 impl Sim {
@@ -219,17 +257,13 @@ impl Sim {
         }
     }
 
-    /// What the player's client says that they did in these steps, but for hits that come too often. That goes by steps, as a
-    /// tick can take many at once, or none.
+    /// What the player's client says that they did in these steps, which are all for this tick, but for what comes too often.
     pub(crate) fn told_blows(&mut self, steps: &[Step]) -> Vec<Told> {
         let owes = &mut self.hands.owes;
+        owes.wait(1);
         let may = |step: &Step| {
-            *owes = (*owes - TICK).max(0.0);
-            let told = step.blow?;
-            if told.blow.what == What::Strike {
-                *owes = hits_again(*owes)?;
-            }
-            Some(told)
+            owes.pay();
+            step.blow.filter(|told| owes.allow(told.blow.what))
         };
         steps.iter().filter_map(may).collect()
     }
@@ -260,26 +294,41 @@ mod tests {
     use crate::animals::Kind;
     use crate::{Animal, made};
 
-    /// What a client says in so many steps, with a hit every so many, by which slot is in hand.
-    fn hits(steps: usize, every: usize, slot: usize) -> Vec<Step> {
-        let blow = Blow { what: What::Strike, slot, yaw: 0.0, pitch: 0.0 };
-        let from = Motion::of(&crate::Player::at(glam::Vec3::ZERO));
-        let step = |i: usize| {
-            let blow = i.is_multiple_of(every).then_some(Told { blow, from, ago: 0 });
-            Step { input: Input::default(), went: None, used: None, blow }
+    /// How many of those a server believes, if a client does this every so many steps for 10 seconds, and sends `at_once` steps
+    /// for each tick, in which `passes` ticks passed.
+    fn believed(what: What, every: usize, at_once: usize, passes: usize) -> usize {
+        let blow = Blow { what, slot: 0, yaw: 0.0, pitch: 0.0 };
+        let told = Told { blow, from: Motion::of(&crate::Player::at(glam::Vec3::ZERO)), ago: 0 };
+        let step =
+            |i: usize| Step { input: Input::default(), went: None, used: None, blow: (i % every == 0).then_some(told) };
+        let steps: Vec<_> = (0..600).map(step).collect();
+        let mut sim = made::sim(1, 1);
+        let mut count = |steps: &[Step]| {
+            sim.hands.owes.wait(passes - 1);
+            sim.told_blows(steps).len()
         };
-        (0..steps).map(step).collect()
+        steps.chunks(at_once).map(&mut count).sum()
+    }
+
+    const SPEAR: What = What::Throw(Item::Spear);
+
+    #[test]
+    fn blows_count_however_many_steps_a_tick_takes() {
+        for at_once in [1, 2, 60, 120] {
+            let all = [(What::Strike, 30), (SPEAR, 20), (What::Shoot(1.0), 61)];
+            let counts = all.map(|(what, every)| believed(what, every, at_once, at_once));
+            assert_eq!(counts, [20, 30, 10], "{at_once} steps in a tick");
+        }
     }
 
     #[test]
-    fn hits_count_however_many_steps_a_tick_takes() {
-        let all = hits(300, 30, 0);
-        for at_once in [1, 2, 60, 300] {
-            let mut sim = made::sim(1, 1);
-            let told = all.chunks(at_once).map(|steps| sim.told_blows(steps).len()).sum::<usize>();
-            assert_eq!(told, 10, "{at_once} steps in a tick");
-        }
-        assert!(made::sim(1, 1).told_blows(&hits(300, 5, 0)).len() <= 11);
+    fn blows_do_not_come_more_often_than_they_can() {
+        // In 10 seconds, with one in each step.
+        let counts = [What::Strike, SPEAR, What::Shoot(1.0)].map(|what| believed(what, 1, 1, 1));
+        assert!(counts[0] <= 21 && counts[1] <= 35 && counts[2] <= 11, "{counts:?}");
+        // With 30 steps in each of 20 ticks, which are a third of a second.
+        let counts = [What::Strike, SPEAR, What::Shoot(1.0)].map(|what| believed(what, 30, 30, 1));
+        assert!(counts.iter().all(|count| *count <= 3), "{counts:?}");
     }
 
     #[test]
@@ -301,27 +350,5 @@ mod tests {
             Kind::Deer.health() - sim.animals.all[0].health
         };
         assert!(hurts(0) > hurts(1) && hurts(1) > 0.0);
-    }
-
-    #[test]
-    fn hits_can_be_told_of_unevenly_but_not_more_often() {
-        // Each half a second, but every other is told of 0.3 seconds late.
-        let (mut left, mut hits) = (0.0_f32, 0);
-        for i in 0..20 {
-            left = (left - if i % 2 == 0 { 0.8 } else { 0.2 }).max(0.0);
-            if let Some(next) = hits_again(left) {
-                (left, hits) = (next, hits + 1);
-            }
-        }
-        assert_eq!(hits, 20);
-        // Twice as often as they can.
-        let (mut left, mut hits) = (0.0_f32, 0);
-        for _ in 0..40 {
-            left = (left - HIT_INTERVAL / 2.0).max(0.0);
-            if let Some(next) = hits_again(left) {
-                (left, hits) = (next, hits + 1);
-            }
-        }
-        assert!(hits <= 22, "{hits}");
     }
 }
