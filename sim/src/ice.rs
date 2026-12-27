@@ -239,6 +239,12 @@ impl World {
         IVec3::new(x, chunk.water_top_with(x, z, soaked), z)
     }
 
+    /// Whether there's ice somewhere in the water over a cell.
+    pub(crate) fn is_under_ice(&self, p: IVec3) -> bool {
+        let mut over = (p.y + 1..).map(|y| p.with_y(y)).take_while(|&p| self.is_wet_at(p));
+        over.any(|p| self.ice_in(p).is_some())
+    }
+
     /// The topmost cell in each column of a chunk that has water along with a block, and what's around that there: water, or
     /// some kind of ice.
     pub fn soaked_tops(&self, pos: ChunkPos) -> impl Iterator<Item = ((i32, i32), (i32, Block))> + use<> {

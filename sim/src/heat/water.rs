@@ -488,6 +488,20 @@ mod tests {
     }
 
     #[test]
+    fn water_is_under_the_ice_around_the_topmost_of_ladders_in_it() {
+        let (mut sim, p, becomes) = around(Block::Ladder);
+        let [below, bottom] = [1, 2].map(|y| p - IVec3::Y * y);
+        for p in [below, bottom] {
+            sim.world.set(p, Block::Water);
+        }
+        sim.world.set(below, Block::Ladder);
+        becomes(&mut sim.world, 5.0, 0.0);
+        assert!(sim.world.has_water(below) && !sim.world.is_under_ice(bottom));
+        becomes(&mut sim.world, 0.0, 0.5);
+        assert!(sim.world.has_water(below) && sim.world.is_under_ice(bottom) && !sim.world.is_under_ice(p));
+    }
+
+    #[test]
     fn ice_around_a_ladder_holds_what_is_built_on_it_and_stops_what_falls() {
         let (mut sim, p, becomes) = around(Block::Ladder);
         let mut on_it = |top: f32, ice: f32| {

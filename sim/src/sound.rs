@@ -234,7 +234,7 @@ impl World {
         let columns = (0..SQUARE * SQUARE).map(|i| top(start + IVec3::new(i / SQUARE, 0, i % SQUARE)));
         // Lakes lie still.
         // Nor is what's under the ice around a block heard, which `water_top` leaves out.
-        let runs_open = |p: IVec3| self.has_water(p) && self.ice_in(p + IVec3::Y).is_none();
+        let runs_open = |p: IVec3| self.has_water(p) && !self.is_under_ice(p);
         let is_wet = |p: &IVec3| p.y > WATER_LEVEL && (runs_open(*p) || self.at(*p).is_some_and(Block::is_spring));
         let wet: Vec<_> = columns.filter(is_wet).collect();
         let is_lower = |p: IVec3, way: IVec3| {
