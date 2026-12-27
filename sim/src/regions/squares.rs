@@ -51,7 +51,7 @@ impl Regions {
         let read = share(all.len(), &AtomicBool::new(false), |i| from_bytes::<SavedSquare>(all[i].1).ok());
         let read: Option<Vec<_>> = read.expect("nobody cancels it").into_iter().collect();
         let mut world = Self::empty(Ways::all_land(), fits);
-        world.all = vec![Region::none(Layer::Land); numbers.regions.len()];
+        world.all = numbers.regions.iter().map(|_| Region::none(Layer::Land)).collect();
         world.firsts = vec![NONE; world.all.len()];
         world.of_chunk = [(); 2].map(|()| vec![NONE; (CHUNKS * CHUNKS) as usize]);
         let foods = known(&numbers.foods, &FOODS, |f| f.0);

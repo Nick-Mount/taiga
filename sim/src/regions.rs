@@ -37,9 +37,11 @@ mod parts;
 mod reading;
 pub mod real;
 pub mod record;
+mod shared;
 mod squares;
 
 pub use kinds::{FOODS, KINDS, Kind, Layer};
+pub use shared::Shared;
 
 use crate::animals::Random;
 use crate::background::spawn_in;
@@ -130,7 +132,7 @@ pub struct Regions {
     pub ways: Ways,
     /// How much of each food source there can be in each chunk, of `most`: see `lie`.
     fits: Fits,
-    pub all: Vec<Region>,
+    pub all: Shared,
     /// Which region the land of each chunk is part of, and its water.
     of_chunk: [Vec<u32>; 2],
     /// The dark holes in chunks, and which region each is part of.
@@ -408,7 +410,7 @@ impl Regions {
         Self {
             ways,
             fits,
-            all: Vec::new(),
+            all: Shared::default(),
             of_chunk: Default::default(),
             holes: caves::Holes::default(),
             in_cave: HashMap::default(),
@@ -453,7 +455,7 @@ impl Regions {
             }
             borders.into_iter().for_each(|((from, to), long)| self.all[from as usize].beside.push((to, long)));
             // Always in the same order.
-            self.all[first..].iter_mut().for_each(|r| r.beside.sort_unstable());
+            self.all.iter_mut().skip(first).for_each(|r| r.beside.sort_unstable());
         }
         (0..SQUARES).for_each(|square| self.find_around_of(square));
         (0..(CHUNKS * CHUNKS) as usize).for_each(|i| self.find_waters_by(i));
@@ -625,7 +627,7 @@ impl Regions {
 pub(crate) struct Step {
     weather: Weather,
     /// As they are before it.
-    all: Vec<Region>,
+    all: Shared,
     grows: Vec<[f32; YEAR_DAYS]>,
     frost: Arc<frost::Frost>,
 }
@@ -661,12 +663,12 @@ impl Step {
 
 /// What happens in all regions in a step in this weather, given how well things grow. What each of some threads tallied is
 /// returned.
-fn live(all: &mut [Region], grows: &[[f32; YEAR_DAYS]], frost: &frost::Frost, weather: &Weather) -> Vec<Vec<Tally>> {
+fn live(all: &mut Shared, grows: &[[f32; YEAR_DAYS]], frost: &frost::Frost, weather: &Weather) -> Vec<Vec<Tally>> {
     let (day, winter) = (day_of_year(weather.time) as usize % YEAR_DAYS, is_winter(weather.time));
     fish_from_land(all, false);
     let threads = all.len().div_ceil(THREADS).max(1);
     let tallies: Vec<_> = std::thread::scope(|scope| {
-        let some = all.chunks_mut(threads).map(|some| {
+        let some = all.parts_mut(threads).map(|some| {
             spawn_in(scope, move || {
                 let mut tallies = vec![Tally::none(); BANDS];
                 for region in some {
@@ -700,7 +702,7 @@ fn live(all: &mut [Region], grows: &[[f32; YEAR_DAYS]], frost: &frost::Frost, we
 
 /// Those on land find the fish in the water that touches it, as if they were spread over both. Before they eat, that's
 /// counted, and `ate` is once they have.
-fn fish_from_land(all: &mut [Region], ate: bool) {
+fn fish_from_land(all: &mut Shared, ate: bool) {
     for i in 0..all.len() {
         if all[i].waters.is_empty() {
             continue;
@@ -723,13 +725,12 @@ fn fish_from_land(all: &mut [Region], ate: bool) {
 }
 
 /// Some of each kind go to better regions beside theirs.
-fn flow(all: &mut [Region], winter: bool) {
+fn flow(all: &mut Shared, winter: bool) {
     let threads = all.len().div_ceil(THREADS).max(1);
     let regions = &*all;
     let good: Vec<[f32; KINDS.len()]> = std::thread::scope(|scope| {
         let good = |r: &Region| std::array::from_fn(|k| if r.suits(k) { r.good(k, winter) } else { 0.0 });
-        let some =
-            regions.chunks(threads).map(|some| spawn_in(scope, move || some.iter().map(good).collect::<Vec<_>>()));
+        let some = regions.parts(threads).map(|some| spawn_in(scope, move || some.map(good).collect::<Vec<_>>()));
         some.collect::<Vec<_>>().into_iter().flat_map(|t| t.join().expect("it's only sums")).collect()
     });
     let go: Vec<_> = std::thread::scope(|scope| {
@@ -1160,7 +1161,7 @@ mod tests {
             bare.has[..FOOD].fill(0.0);
             bare.set_count(BEAR, 50.0);
             (bare.beside, rich.beside) = (vec![(1, 20)], vec![(0, 20)]);
-            world.all = vec![bare, rich];
+            world.all = [bare, rich].into_iter().collect();
             flow(&mut world.all, winter);
             assert_eq!(world.all[1].count(BEAR) > 0.0, goes);
         }
@@ -1238,7 +1239,7 @@ mod tests {
         bare.has[Food::Twigs as usize] *= 0.1;
         bare.set_count(HARE, 50.0);
         (bare.beside, rich.beside) = (vec![(1, 20)], vec![(0, 20)]);
-        world.all = vec![bare, rich];
+        world.all = [bare, rich].into_iter().collect();
         flow(&mut world.all, false);
         let there = world.all[1].count(HARE);
         assert!(there > 0.0 && (world.all[0].count(HARE) + there - 50.0).abs() < 0.01);

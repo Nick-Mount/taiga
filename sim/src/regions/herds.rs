@@ -504,7 +504,7 @@ mod tests {
     /// A strip of good land, from the start's latitude south, with a herd at its northern end.
     fn strip(size: f32) -> Regions {
         let mut world = GOOD_LAND.clone();
-        world.all.truncate(20 * (CHUNKS / SIDE) as usize);
+        world.all = world.all.iter().take(20 * (CHUNKS / SIDE) as usize).cloned().collect();
         let is_gone = |region: &&mut u32| **region >= world.all.len() as u32;
         world.of_chunk[0].iter_mut().filter(is_gone).for_each(|region| *region = super::super::NONE);
         for (i, region) in world.all.iter_mut().enumerate() {
