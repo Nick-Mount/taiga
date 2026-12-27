@@ -789,7 +789,7 @@ impl Viewer {
     fn update(&mut self, sim: &Sim) {
         self.seen.learn(self.teller.tell(sim, Vec::new(), usize::MAX));
         // However long it really took.
-        self.renderer.update(&self.seen, TICK / FRAMES_PER_TICK as f32);
+        self.renderer.update(&self.seen, TICK);
         for question in self.renderer.ask(&self.seen) {
             self.renderer.learn(&sim.answer(&question));
         }
