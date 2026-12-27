@@ -325,7 +325,12 @@ saved! {
     /// A seat or a crate.
     Fitting { seat: bool, loaded: Option<Loaded>, }
     Dropped { item: Name, rot: f32, count: u32, pos: DVec3, age: f32, worn: u32, points: Option<Vec3>, }
-    Heat { section: IVec3, temperatures: Vec<u32>, }
+    Heat {
+        section: IVec3,
+        temperatures: Vec<u32>,
+        /// How much of those is because of rooms and fires. Empty in older saves.
+        extra: Vec<i32>,
+    }
 
     /// In a room, with the cells of that, those where the smoke is, and how many blocks of air of it there are.
     Smoke { room: Vec<IVec3>, smoky: Vec<IVec3>, amount: f32, }
@@ -369,6 +374,8 @@ saved! {
         rules: u64,
         /// The chunks that were yet to be looked at for where animals can go, by `regions::index`.
         looks: Vec<u32>,
+        /// Whether the land only feeds half as many as it did in older versions of the game: see `Sim::halve_animals`.
+        halved: bool,
     }
     /// The regions in one of the squares that the world is split into, and where animals can go there. Chunks are by their
     /// place in it: in rows from the north.
