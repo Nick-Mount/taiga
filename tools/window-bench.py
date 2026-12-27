@@ -9,7 +9,7 @@ run around in it. Linux with GNOME only.
 `--game` is one in a `target/release`, with the server and the walkers that were built with it. What comes after `--` goes
 to `taiga bench`. Nothing in it makes a sound, and the save stays as it is. Build it first:
 
-    cargo build --release --workspace --example walkers
+    cargo build --release --workspace --bins --example walkers
 
 The screen that nobody sees is a GNOME Shell of its own, without a monitor. It's drawn 60 times a second, and takes
 pictures from the graphics card as a real one does, so a frame waits for it in the same way."""
@@ -136,16 +136,19 @@ def play(programs, folder, options, env):
     until(lambda: "Join it at" in log.read_text(), "the server", server, log)
     address = f"127.0.0.1:{PORT}"
     walkers = [release / "examples/walkers", address, str(options.players)]
-    walkers = programs.start(walkers, folder / "walkers.log", env=apart) if options.players else None
+    walkers_log = folder / "walkers.log"
+    walkers = programs.start(walkers, walkers_log, env=apart) if options.players else None
+    if walkers:
+        until(lambda: walkers_log.read_text().count(" is at ") == options.players, "the others", walkers, walkers_log)
     command = [options.game, "bench", "--join", address, "--size", options.size.replace("x", ",")]
-    command += ["--seconds", str(options.seconds), *options.more]
+    command += ["--seconds", str(options.seconds), "--warm-up", str(options.warm_up), *options.more]
     if options.key:
         command += ["--key", options.key]
     over, counts = threading.Event(), []
     if not options.here:
         threading.Thread(target=watch, args=(folder, over, counts), daemon=True).start()
     try:
-        done = subprocess.run(command, env=env, timeout=options.seconds + 90).returncode == 0
+        done = subprocess.run(command, env=env, timeout=options.warm_up + options.seconds + 90).returncode == 0
     except subprocess.TimeoutExpired:
         print("it took far too long, so it was stopped")
         done = False
@@ -158,6 +161,9 @@ def play(programs, folder, options, env):
     for line in [line for line in log.read_text().splitlines() if line.startswith("Ticks:")][-2:]:
         print(f"on the server: {line}")
     if walkers:
+        if walkers.poll() is not None:
+            print(f"the others didn't stay: {walkers_log.read_text()}")
+            done = False
         programs.stop(walkers)
     programs.stop(server)
     return done
@@ -173,12 +179,18 @@ def main():
     parser.add_argument("--players", type=int, default=2, help="how many others there are")
     parser.add_argument("--size", default="3840x2160")
     parser.add_argument("--seconds", type=int, default=20)
+    parser.add_argument("--warm-up", type=int, default=10, help="for how many seconds it isn't counted yet")
     parser.add_argument("--times", type=int, default=1)
     # Older versions of Python would get what follows `--` wrong.
     given = sys.argv[1:]
     end = given.index("--") if "--" in given else len(given)
     options = parser.parse_args(given[:end])
     options.more = given[end + 1 :]
+    for option in ("--seconds", "--warm-up", "--size", "--key", "--join"):
+        if option in options.more:
+            parser.error(f"{option} goes before the --, if anywhere")
+    if options.here and options.x11:
+        parser.error("--x11 is only for the screen that nobody sees")
     if not options.save.is_file():
         parser.error(f"there's no {options.save}")
     games = [game.resolve() for game in options.game or [RELEASE / "taiga"]]
@@ -191,7 +203,8 @@ def main():
     kept = Path.home() / ".cache"
     kept.mkdir(exist_ok=True)
     programs = Programs()
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))
+    for how in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(how, lambda *_: sys.exit("stopped"))
     with tempfile.TemporaryDirectory(prefix="taiga-window-bench-", dir=kept, ignore_cleanup_errors=True) as folder:
         folder = Path(folder)
         try:

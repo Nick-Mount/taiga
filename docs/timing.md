@@ -48,7 +48,7 @@ cargo run --release -- bench --save SAVE --size 3840,2160 --view-distance 2048 -
 `bench` without a window can't tell what waiting for the screen costs, nor what a separate server does. This can, on Linux with GNOME:
 
 ```
-cargo build --release --workspace --example walkers
+cargo build --release --workspace --bins --example walkers
 tools/window-bench.py SAVE
 ```
 

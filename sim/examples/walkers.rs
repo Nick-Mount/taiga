@@ -6,7 +6,7 @@
 //! `cargo run --release -p taiga-sim --example walkers -- ADDRESS [COUNT]`
 
 use std::time::{Duration, Instant};
-use taiga_sim::{Action, Client, Input, Key, UNNAMED};
+use taiga_sim::{Action, Client, Input, Key, Refusal, UNNAMED};
 
 /// How long each frame of theirs takes.
 const FRAME: Duration = Duration::from_millis(16);
@@ -29,7 +29,8 @@ fn walk(address: &str, n: u8) {
     let password = std::env::var("TAIGA_PASSWORD").ok();
     let mut client = match Client::join(address, &key, UNNAMED, password.as_deref()) {
         Ok(client) => client,
-        Err(_) => return eprintln!("player {n} couldn't join"),
+        Err(Refusal::Password { .. }) => give_up(n, "it needs another password"),
+        Err(Refusal::Gone(why) | Refusal::Other(why)) => give_up(n, &why),
     };
     let at = client.player.pos.floor();
     println!("player {n} is at {}, {}", at.x, at.z);
@@ -43,4 +44,11 @@ fn walk(address: &str, n: u8) {
         client.frame(input, false, passed, |_| {});
         std::thread::sleep(FRAME.saturating_sub(last.elapsed()));
     }
+    give_up(n, "the connection was lost");
+}
+
+/// Without all of them, it isn't what was asked for.
+fn give_up(n: u8, why: &str) -> ! {
+    eprintln!("player {n} isn't there: {why}");
+    std::process::exit(1)
 }

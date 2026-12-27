@@ -95,8 +95,8 @@ pub fn try_out(options: trial::Options, settings: Settings) {
         std::process::exit(1);
     }
     let key = options.key.as_deref().map_or_else(PlayerKey::new, PlayerKey::load).expect("couldn't read that key");
+    // Which isn't there, and nothing is written to it.
     let folder = std::env::temp_dir().join(format!("taiga-trial-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).expect("couldn't make a folder");
     let mut character = Character::default();
     character.type_in("Trial");
     let identity = Identity {
@@ -116,7 +116,6 @@ pub fn try_out(options: trial::Options, settings: Settings) {
     event_loop.run_app(&mut app).expect("the window failed");
     let is_done = app.trial.as_ref().is_some_and(Trial::is_done);
     app.trial.iter().for_each(Trial::report);
-    let _ = std::fs::remove_dir_all(folder);
     if !is_done {
         let why = if app.client.death.is_some() { "the player died" } else { "it couldn't join, or didn't stay there" };
         eprintln!("it ended early: {why}");
@@ -823,7 +822,9 @@ impl App {
             None | Some(Err(TryRecvError::Empty) | Ok(Joined::Waiting(_))) => {}
             Some(Ok(Joined::Done(Ok(client)))) => {
                 let is_new = self.joining.as_ref().is_some_and(|joining| joining.from == Page::New);
-                if let Some(to) = self.joining.take().and_then(|joining| joining.to) {
+                if let Some(to) = self.joining.take().and_then(|joining| joining.to)
+                    && self.trial.is_none()
+                {
                     self.remember(to);
                 }
                 self.enter(client);
