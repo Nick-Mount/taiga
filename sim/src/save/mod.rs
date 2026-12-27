@@ -821,6 +821,9 @@ impl Sim {
         }
         (ecology.time, ecology.has_dragons) = (state.ecology_time, state.all_dragons);
         self.populations.restore(state.numbers.clone());
+        if state.numbers.as_ref().is_some_and(|numbers| !numbers.halved) {
+            self.halve_animals();
+        }
         // Those that were built aren't on anything.
         for h in state.hives.iter().filter(|h| h.side.length_squared() <= 1) {
             let Hive { bees, gone, flowers, .. } = *h;

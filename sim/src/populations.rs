@@ -562,6 +562,16 @@ fn clear_nests(all: &[Animal], ecology: &mut Ecology, is_here: impl Fn(ChunkPos)
     heads
 }
 
+/// Every second one of each kind.
+fn is_second() -> impl FnMut(Kind) -> bool {
+    let mut seen: HashMap<Kind, usize> = HashMap::default();
+    move |kind| {
+        let seen = seen.entry(kind).or_default();
+        *seen += 1;
+        seen.is_multiple_of(2)
+    }
+}
+
 /// All that are real, and how much of a grown one each is: eggs and those that wait for room too.
 fn who_is_real(animals: &Animals, waiting: &[Head]) -> impl Iterator<Item = (Kind, Flat, f32)> {
     let all = animals.all.iter().filter(|a| is_wild(a)).map(Animal::head).chain(waiting.iter().copied());
@@ -577,6 +587,25 @@ impl Sim {
         self.populations.set_up(&self.world.chunks, progress)?;
         self.settle_dragons();
         progress.reach(1.0)
+    }
+
+    /// Half of all wild animals are gone, in a world from when the land fed twice as many. Otherwise they'd eat it bare first,
+    /// and starve.
+    pub(crate) fn halve_animals(&mut self) {
+        if let Some(saved) = &mut self.populations.saved {
+            saved.regions.iter_mut().flat_map(|region| &mut region.animals).for_each(|count| *count /= 2.0);
+            saved.herds.iter_mut().for_each(|herd| herd.size /= 2.0);
+            let mut goes = is_second();
+            saved.heads.retain(|head| Kind::named(&head.kind).is_none_or(|kind| !goes(kind)));
+            saved.halved = true;
+        }
+        let Animals { all, ecology, .. } = &mut self.animals;
+        let mut goes = is_second();
+        let mut stays = |a: &Animal| a.life.tame || a.is_dead() || !goes(a.kind);
+        all.retain(&mut stays);
+        ecology.dragons.retain(&mut stays);
+        let mut goes = is_second();
+        ecology.nests.retain(|nest| !nest.is_wild() || !goes(nest.kind));
     }
 
     /// Put a few animals around the player right now, for a view of a world that nobody plays. The rest of it has none.
@@ -915,6 +944,30 @@ mod tests {
         let (numbers, real) = set(&mut sim);
         assert!(real > 0 && (numbers + real as f64 - 400.0).abs() < 0.01, "{numbers} {real}");
         assert_eq!(set(&mut Sim::load(&sim.save(), 2).unwrap()), (numbers, real));
+    }
+
+    #[test]
+    fn a_world_from_when_there_were_twice_as_many_animals_loses_half_of_them_once() {
+        let mut sim = Sim::new(1, 2);
+        sim.populations.set(GOOD_LAND.clone(), &sim.world.chunks);
+        let at = sim.player.pos;
+        let tame = |mut animal: Animal| {
+            animal.life.tame = true;
+            animal
+        };
+        let of = |kind: Kind, count: usize| std::iter::repeat_with(move || Animal::at(kind, at)).take(count);
+        sim.animals.all = of(Kind::Hare, 7).chain(of(Kind::Deer, 4)).chain(of(Kind::Deer, 3).map(tame)).collect();
+        let mut save = sim.save();
+        let numbers = save.state.numbers.as_mut().unwrap();
+        numbers.regions[0].animals = vec![8.0];
+        numbers.halved = false;
+        let mut again = Sim::load(&save, 2).unwrap();
+        for _ in 0..2 {
+            let left = |kind: Kind| again.animals.all.iter().filter(|a| a.kind == kind).count();
+            assert_eq!([Kind::Hare, Kind::Deer].map(left), [4, 2 + 3]);
+            assert_eq!(again.populations.saved.as_ref().unwrap().regions[0].animals, [4.0]);
+            again = Sim::load(&again.save(), 2).unwrap();
+        }
     }
 
     #[test]

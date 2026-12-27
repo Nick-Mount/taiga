@@ -22,7 +22,7 @@ use std::f32::consts::TAU;
 /// How close two have to come to meet, in blocks.
 pub(super) const CLOSE: f32 = 250.0;
 /// How close nests are too close, in blocks: farther than the closest that there are, see `lairs`.
-pub(super) const TOO_CLOSE: f32 = 2500.0;
+pub(super) const TOO_CLOSE: f32 = 3500.0;
 /// How likely one sets off in a day to drive another out, if their nests are too close, or if it has none.
 const SETS_OFF: f32 = 0.1;
 /// How strong the weaker one has to be, next to the other, to dare to fight, and how likely they do then, and otherwise.
@@ -462,7 +462,7 @@ mod tests {
     #[test]
     fn who_gives_way_to_someone_else_keeps_its_nest() {
         let land = made::land(1);
-        land.have_lairs(vec![lair(0), lair(2000), lair(5000)]);
+        land.have_lairs(vec![lair(0), lair(2000), lair(6000)]);
         // One waits at its nest, but the owner is far off, and gives way to a third.
         let mut all = [dragon(100.0, lair(0)), dragon(100.0, lair(2000))];
         (all[1].drives_out, all[1].pos) = (Some(lair(0)), lair(0).middle());
@@ -471,17 +471,17 @@ mod tests {
         assert!(all[0].owns(&lair(0)) && all[1].drives_out.is_some());
         all[0].give_way(all[1].drives_out);
         drive_out(&mut all, &mut [], &land, &mut Random(1));
-        assert!(all[0].owns(&lair(5000)));
+        assert!(all[0].owns(&lair(6000)));
     }
 
     #[test]
     fn an_orphan_too_young_to_fight_loses_its_nest() {
         let land = made::land(1);
-        land.have_lairs(vec![lair(0), lair(2000), lair(5000)]);
+        land.have_lairs(vec![lair(0), lair(2000), lair(6000)]);
         let mut all = [dragon(0.5, lair(0)), dragon(100.0, lair(2000))];
         (all[1].drives_out, all[1].pos) = (Some(lair(0)), lair(0).middle());
         drive_out(&mut all, &mut [], &land, &mut Random(1));
-        assert!(all[0].owns(&lair(5000)) && all[1].owns(&lair(2000)) && all[1].drives_out.is_none());
+        assert!(all[0].owns(&lair(6000)) && all[1].owns(&lair(2000)) && all[1].drives_out.is_none());
     }
 
     #[test]

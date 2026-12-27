@@ -21,7 +21,7 @@ const WARY: f32 = 3.0;
 const UNEASY: f32 = 1.0;
 /// The colder it is, the more of them appear: about one in this many seconds for each player, by how many degrees colder it is
 /// than that.
-const UNTIL: f32 = 3000.0;
+const UNTIL: f32 = 6000.0;
 /// Each that's already this near to the player, in blocks, makes that half as likely. It's about as far as they walk from: what's
 /// farther away isn't loaded.
 const NEARBY: f32 = 256.0;
