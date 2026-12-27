@@ -1,34 +1,41 @@
 //! The launcher's window, or a picture of it.
 
 use crate::app::App;
-use crate::draw::{Canvas, LONGEST, Textures};
 use egui::{Context, FullOutput, RawInput, ViewportId};
-use std::num::NonZeroU32;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{StartCause, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Icon, Window, WindowId};
 
 pub const SIZE: [f32; 2] = [1080.0, 700.0];
 const LEAST_SIZE: [f32; 2] = [760.0, 480.0];
 
-type Surface = softbuffer::Surface<OwnedDisplayHandle, Rc<Window>>;
+/// What draws: the graphics card, or what the system has in place of one.
+struct Painter {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    renderer: egui_wgpu::Renderer,
+}
 
 struct Shown {
-    window: Rc<Window>,
-    surface: Surface,
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    painter: Painter,
     input: egui_winit::State,
 }
 
 struct Launcher {
     context: Context,
     app: App,
-    textures: Textures,
     shown: Option<Shown>,
 }
+
+/// How often to look whether it can be seen again.
+const HIDDEN: Duration = Duration::from_millis(200);
 
 /// Something has to be drawn again.
 struct Changed;
@@ -42,7 +49,7 @@ pub fn run(context: Context, app: App) -> Result<(), String> {
             let _ = changed.send_event(Changed);
         }
     });
-    let mut launcher = Launcher { context, app, textures: Textures::default(), shown: None };
+    let mut launcher = Launcher { context, app, shown: None };
     events.run_app(&mut launcher).map_err(|error| error.to_string())
 }
 
@@ -55,28 +62,52 @@ impl Launcher {
             .with_window_icon(Icon::from_rgba(icon.into_raw(), width, height).ok())
             .with_inner_size(LogicalSize::new(SIZE[0], SIZE[1]))
             .with_min_inner_size(LogicalSize::new(LEAST_SIZE[0], LEAST_SIZE[1]));
-        let window = Rc::new(events.create_window(look).map_err(|error| error.to_string())?);
-        let screen = softbuffer::Context::new(events.owned_display_handle()).map_err(|error| error.to_string())?;
-        let surface = Surface::new(&screen, window.clone()).map_err(|error| error.to_string())?;
-        let scale = Some(window.scale_factor() as f32);
-        let input = egui_winit::State::new(self.context.clone(), ViewportId::ROOT, &window, scale, None, Some(LONGEST));
-        Ok(Shown { window, surface, input })
+        let window = Arc::new(events.create_window(look).map_err(|error| error.to_string())?);
+        let display = Box::new(events.owned_display_handle());
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(display));
+        let surface = instance.create_surface(window.clone()).map_err(|error| error.to_string())?;
+        let adapter = find_adapter(&instance, Some(&surface))?;
+        let size = window.inner_size();
+        let config = surface.get_default_config(&adapter, size.width.max(1), size.height.max(1));
+        let mut config = config.ok_or("the graphics card can't draw to the window")?;
+        // egui mixes colors as they are, not as light.
+        let formats = surface.get_capabilities(&adapter).formats;
+        config.format = formats.into_iter().find(|format| !format.is_srgb()).unwrap_or(config.format);
+        config.present_mode = wgpu::PresentMode::AutoVsync;
+        let painter = Painter::new(&adapter, config.format)?;
+        surface.configure(&painter.device, &config);
+        let (scale, most) = (window.scale_factor() as f32, painter.longest());
+        let input =
+            egui_winit::State::new(self.context.clone(), ViewportId::ROOT, &window, Some(scale), None, Some(most));
+        Ok(Shown { window, surface, config, painter, input })
     }
 
-    fn draw(&mut self, events: &ActiveEventLoop) -> Result<(), String> {
-        let Some(Shown { window, surface, input }) = &mut self.shown else { return Ok(()) };
+    fn draw(&mut self, events: &ActiveEventLoop) {
+        let Some(Shown { window, surface, config, painter, input }) = &mut self.shown else { return };
         let size = window.inner_size();
         // It has none while it's minimized.
-        let (Some(width), Some(height)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
-            return Ok(());
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        if (config.width, config.height) != (size.width, size.height) {
+            (config.width, config.height) = (size.width, size.height);
+            surface.configure(&painter.device, config);
+        }
+        let texture = match surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(texture) | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                surface.configure(&painter.device, config);
+                window.request_redraw();
+                return;
+            }
+            // Such as while the window is hidden. It's tried again now and then, as something may still have to be done.
+            _ => return events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + HIDDEN)),
         };
-        surface.resize(width, height).map_err(|error| error.to_string())?;
-        let mut pixels = surface.buffer_mut().map_err(|error| error.to_string())?;
         let asked = input.take_egui_input(window);
-        let canvas = Canvas { pixels: &mut pixels, width: size.width as usize, height: size.height as usize };
-        let output = frame(&self.context, &mut self.app, &mut self.textures, asked, canvas);
+        let view = texture.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let output = painter.frame(&self.context, &mut self.app, asked, &view, [size.width, size.height]);
         window.pre_present_notify();
-        pixels.present().map_err(|error| error.to_string())?;
+        painter.queue.present(texture);
         let next = output.viewport_output.get(&ViewportId::ROOT).map_or(Duration::MAX, |view| view.repaint_delay);
         input.handle_platform_output(window, output.platform_output);
         if next.is_zero() {
@@ -88,7 +119,104 @@ impl Launcher {
         if self.app.is_done() {
             events.exit();
         }
-        Ok(())
+    }
+}
+
+/// Nothing here needs much of a graphics card, so it's the one that takes the least power.
+fn find_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::Surface>) -> Result<wgpu::Adapter, String> {
+    let options = wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::LowPower,
+        compatible_surface: surface,
+        ..Default::default()
+    };
+    pollster::block_on(instance.request_adapter(&options)).map_err(|error| error.to_string())
+}
+
+impl Painter {
+    fn new(adapter: &wgpu::Adapter, format: wgpu::TextureFormat) -> Result<Self, String> {
+        let asked = wgpu::DeviceDescriptor {
+            // As it has them, also if that's less than usual, as in place of a graphics card.
+            required_limits: adapter.limits(),
+            ..Default::default()
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&asked)).map_err(|error| error.to_string())?;
+        let renderer = egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default());
+        Ok(Self { device, queue, renderer })
+    }
+
+    /// The longest side of a picture that it can draw.
+    fn longest(&self) -> usize {
+        self.device.limits().max_texture_dimension_2d as usize
+    }
+
+    fn frame(
+        &mut self,
+        context: &Context,
+        app: &mut App,
+        input: RawInput,
+        to: &wgpu::TextureView,
+        size: [u32; 2],
+    ) -> FullOutput {
+        let mut output = context.run_ui(input, |ui| app.show(ui));
+        let mut changes = std::mem::take(&mut output.textures_delta);
+        for (id, parts) in &changes.set {
+            for part in parts {
+                self.renderer.update_texture(&self.device, &self.queue, *id, part);
+            }
+        }
+        let scale = output.pixels_per_point;
+        let shapes = context.tessellate(std::mem::take(&mut output.shapes), scale);
+        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: scale };
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut commands = self.renderer.update_buffers(&self.device, &self.queue, &mut encoder, &shapes, &screen);
+        let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: to,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+        self.renderer.render(&mut pass.forget_lifetime(), &shapes, &screen);
+        commands.push(encoder.finish());
+        self.queue.submit(commands);
+        for id in &changes.free {
+            self.renderer.free_texture(id);
+        }
+        // It wants to know that nothing was forgotten.
+        changes.clear();
+        output
+    }
+
+    /// What was drawn, line by line.
+    fn read(&self, texture: &wgpu::Texture) -> Result<image::RgbImage, String> {
+        let (width, height) = (texture.width(), texture.height());
+        // Lines have to start at a multiple of this.
+        let line = (4 * width).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(line) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(line), rows_per_image: None },
+            },
+            texture.size(),
+        );
+        self.queue.submit([encoder.finish()]);
+        buffer.map_async(wgpu::MapMode::Read, .., |read| read.expect("couldn't read the picture back"));
+        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|error| error.to_string())?;
+        let bytes = buffer.get_mapped_range(..).map_err(|error| error.to_string())?;
+        Ok(image::RgbImage::from_fn(width, height, |x, y| {
+            let at = (y * line + 4 * x) as usize;
+            image::Rgb([bytes[at], bytes[at + 1], bytes[at + 2]])
+        }))
     }
 }
 
@@ -124,7 +252,7 @@ impl ApplicationHandler<Changed> for Launcher {
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let Some(Shown { window, input, .. }) = &mut self.shown else { return };
         match event {
-            WindowEvent::RedrawRequested => or_quit(self.draw(events)),
+            WindowEvent::RedrawRequested => self.draw(events),
             WindowEvent::CloseRequested => events.exit(),
             event => {
                 if input.on_window_event(window, &event).repaint || matches!(event, WindowEvent::Resized(_)) {
@@ -135,24 +263,29 @@ impl ApplicationHandler<Changed> for Launcher {
     }
 }
 
-fn frame(context: &Context, app: &mut App, textures: &mut Textures, input: RawInput, mut canvas: Canvas) -> FullOutput {
-    let mut output = context.run_ui(input, |ui| app.show(ui));
-    let mut changes = std::mem::take(&mut output.textures_delta);
-    textures.set(&changes);
-    let scale = output.pixels_per_point;
-    let shapes = context.tessellate(std::mem::take(&mut output.shapes), scale);
-    canvas.draw(&shapes, scale, textures);
-    textures.free(&changes);
-    // It wants to know that nothing was forgotten.
-    changes.clear();
-    output
-}
-
 /// Draw it without a window, once there's nothing left to wait for, after clicking at each of these places.
-pub fn picture(context: &Context, app: &mut App, size: [f32; 2], scale: f32, clicks: &[egui::Pos2]) -> image::RgbImage {
-    let (width, height) = ((size[0] * scale) as usize, (size[1] * scale) as usize);
-    let mut pixels = vec![0; width * height];
-    let mut textures = Textures::default();
+pub fn picture(
+    context: &Context,
+    app: &mut App,
+    size: [f32; 2],
+    scale: f32,
+    clicks: &[egui::Pos2],
+) -> Result<image::RgbImage, String> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut painter = Painter::new(&find_adapter(&instance, None)?, format)?;
+    let [width, height] = size.map(|side| (side * scale) as u32);
+    let texture = painter.device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let started = Instant::now();
     let mut clicks = clicks.iter();
     let mut quiet = 0;
@@ -162,15 +295,17 @@ pub fn picture(context: &Context, app: &mut App, size: [f32; 2], scale: f32, cli
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())),
             time: Some(started.elapsed().as_secs_f64()),
             events: std::mem::take(&mut events),
-            max_texture_side: Some(LONGEST),
+            max_texture_side: Some(painter.longest()),
+            // So that the pictures don't move on.
+            focused: false,
             ..RawInput::default()
         };
         input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
-        frame(context, app, &mut textures, input, Canvas { pixels: &mut pixels, width, height });
+        painter.frame(context, app, input, &view, [width, height]);
         app.was_shown();
         quiet = if app.is_waiting() { 0 } else { quiet + 1 };
         // What moves gets there.
-        if quiet > 15 {
+        if quiet > 40 {
             let Some(&pos) = clicks.next() else { break };
             quiet = 0;
             let press = |pressed| egui::Event::PointerButton {
@@ -183,6 +318,5 @@ pub fn picture(context: &Context, app: &mut App, size: [f32; 2], scale: f32, cli
         }
         std::thread::sleep(Duration::from_millis(16));
     }
-    let bytes = pixels.iter().flat_map(|on| [(on >> 16) as u8, (on >> 8) as u8, *on as u8]).collect();
-    image::RgbImage::from_raw(width as u32, height as u32, bytes).expect("it has that many pixels")
+    painter.read(&texture)
 }

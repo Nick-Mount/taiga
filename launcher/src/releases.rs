@@ -1,6 +1,6 @@
 //! What's been released, as GitHub lists it: the game as v0.8.0, and the launcher as launcher-v1.0.0.
 
-use crate::notes;
+use crate::notes::{self, Notes};
 use crate::version::Version;
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +12,8 @@ const MARK: &str = "<!-- launcher -->";
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 pub struct Listed {
     pub tag_name: String,
+    /// Its title, like "taiga 0.8.0: Ecology".
+    pub name: Option<String>,
     #[serde(default)]
     pub draft: bool,
     #[serde(default)]
@@ -37,9 +39,12 @@ pub struct Game {
     pub version: Version,
     /// Like 2026-12-26.
     pub day: String,
-    pub notes: Vec<notes::Block>,
-    /// The big one at the top: its own, or that of the last release before it that has one.
-    pub picture: Option<String>,
+    /// Like Ecology. A fix has that of the release it fixes: 0.8.1 has that of 0.8.0.
+    pub name: Option<String>,
+    /// What it's about, in a sentence or two. A fix without one has that of the release it fixes, too.
+    pub blurb: String,
+    /// Its pictures are its own, or if it has none, those of the last release before it that has.
+    pub notes: Notes,
     /// For this system. None if it isn't there, or not yet.
     pub asset: Option<Asset>,
 }
@@ -57,10 +62,18 @@ pub const SYSTEM: &str = if cfg!(windows) {
 pub fn games(all: &[Listed], system: &str) -> Vec<Game> {
     let mut games: Vec<_> = all.iter().filter_map(|release| game(release, system)).collect();
     games.sort_by_key(|game| game.version);
-    let mut last = None;
-    for game in &mut games {
-        last = game.picture.take().or(last);
-        game.picture.clone_from(&last);
+    for at in 1..games.len() {
+        let (before, game) = games.split_at_mut(at);
+        let (before, game) = (&before[at - 1], &mut game[0]);
+        if game.notes.pictures.is_empty() {
+            game.notes.pictures.clone_from(&before.notes.pictures);
+        }
+        if game.name.is_none() && game.version.numbers[..2] == before.version.numbers[..2] {
+            game.name.clone_from(&before.name);
+            if game.blurb.is_empty() {
+                game.blurb.clone_from(&before.blurb);
+            }
+        }
     }
     games.reverse();
     games
@@ -69,11 +82,14 @@ pub fn games(all: &[Listed], system: &str) -> Vec<Game> {
 fn game(release: &Listed, system: &str) -> Option<Game> {
     let version = release.tag_name.strip_prefix('v')?.parse().ok()?;
     let (body, _) = release.body.as_deref()?.split_once(MARK).filter(|_| !release.draft)?;
-    let (picture, notes) = notes::read(body);
+    let name =
+        release.name.as_deref().and_then(|title| title.split_once(": ")).map(|(_, name)| name.trim().to_string());
     let start = format!("taiga-{version}-{system}.");
     let asset = release.assets.iter().find(|asset| asset.name.starts_with(&start)).cloned();
     let day = release.published_at.as_deref().and_then(|at| at.get(..10)).unwrap_or_default().into();
-    Some(Game { version, day, notes, picture, asset })
+    let notes = notes::read(body);
+    let blurb = notes.blurb.iter().map(|span| span.text.as_str()).collect();
+    Some(Game { version, day, name: name.filter(|name| !name.is_empty()), blurb, notes, asset })
 }
 
 /// The newest launcher, if it's newer than this one.
@@ -99,6 +115,7 @@ mod tests {
         };
         Listed {
             tag_name: tag.into(),
+            name: None,
             draft: false,
             prerelease: false,
             published_at: Some("2026-12-26T18:36:12Z".into()),
@@ -118,19 +135,29 @@ mod tests {
         let games = games(&all, "linux");
         assert_eq!(games.iter().map(|g| g.version.to_string()).collect::<Vec<_>>(), ["0.8.0", "0.8.0-rc.9"]);
         assert!(games[0].asset.is_none() && games[1].asset.is_some());
-        assert_eq!((games[1].day.as_str(), games[1].notes.len()), ("2026-12-26", 1));
+        assert_eq!((games[1].day.as_str(), games[1].notes.rest.len()), ("2026-12-26", 1));
     }
 
     #[test]
-    fn a_release_without_a_big_picture_keeps_the_last() {
-        let all = ["", "- Bears\n\n![b](https://b)", "![a](https://a)\n\nIce", ""].iter().zip(["4", "3", "2", "1"]);
-        let all: Vec<_> = all
-            .map(|(notes, n)| release(&format!("v0.{n}.0"), &format!("{notes}\n\n<!-- launcher -->"), &[]))
-            .collect();
-        let pictures: Vec<_> = games(&all, "linux").into_iter().map(|game| game.picture).collect();
-        // The one of 0.3.0 is further down, so it isn't the big one.
-        let a = Some("https://a".to_string());
-        assert_eq!(pictures, [a.clone(), a.clone(), a, None]);
+    fn small_releases_keep_the_last_pictures_and_name() {
+        let all = [
+            ("0.10.0", "", "- Trains"),
+            ("0.9.1", "taiga 0.9.1", "- Bears\n\n![b](https://b)"),
+            ("0.9.0", "taiga 0.9.0: Ecology", "![a](https://a)\n![c](https://c)\n\nIce"),
+            ("0.9.0-rc.1", "", ""),
+        ];
+        let all = all.map(|(version, title, notes)| Listed {
+            name: Some(title.into()),
+            ..release(&format!("v{version}"), &format!("{notes}\n\n<!-- launcher -->"), &[])
+        });
+        let games = games(&all, "linux");
+        let names: Vec<_> = games.iter().map(|game| game.name.as_deref()).collect();
+        assert_eq!(names, [None, Some("Ecology"), Some("Ecology"), None]);
+        // The one of 0.9.1 is further down, so it isn't a big one.
+        assert_eq!(games.iter().map(|game| &game.blurb[..]).collect::<Vec<_>>(), ["", "Ice", "Ice", ""]);
+        let pictures: Vec<_> = games.iter().map(|game| game.notes.pictures.len()).collect();
+        assert_eq!(pictures, [2, 2, 2, 0]);
+        assert_eq!(games[1].notes.pictures[0], "https://a");
     }
 
     #[test]

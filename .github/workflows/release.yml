@@ -8,8 +8,10 @@ on:
       version:
         description: Version, like 0.1.0, or 0.1.0-rc.1 for a release candidate
         required: true
+      name:
+        description: What it's called, like Ecology. Leave it out for a fix, which keeps the last one
       news:
-        description: What's new, in Markdown. It starts with a big picture, if there's a new one. See docs/releasing.md
+        description: What's new, in Markdown. It starts with big pictures, if there are new ones. See docs/releasing.md
 
 permissions:
   contents: read
@@ -157,6 +159,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NEWS: ${{ needs.version.outputs.news }}
+          # The launcher takes the name from the title: what's after the colon.
+          TITLE: "taiga ${{ inputs.version }}${{ inputs.name && format(': {0}', inputs.name) }}"
           # The launcher offers those with its mark, and only shows what's before that. See launcher/src/releases.rs.
           NOTES: |
             <!-- launcher -->
@@ -173,7 +177,7 @@ jobs:
           if [ -n "$NEWS" ]; then NOTES="$NEWS"$'\n\n'"$NOTES"; fi
           candidate=false
           if [[ "$VERSION" == *-rc.* ]]; then candidate=true; fi
-          gh release create "$TAG" downloads/* --prerelease="$candidate" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "taiga $VERSION" --notes "$NOTES"
+          gh release create "$TAG" downloads/* --prerelease="$candidate" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TITLE" --notes "$NOTES"
 
   publish-mac:
     needs: [build-mac, publish]

@@ -26,9 +26,6 @@ opt-level = 1
 # With debug info, building the tests takes over 5 GB of memory, more than a tab may use
 # (`.vibrant/limits.json`). For a debugger: `CARGO_PROFILE_DEV_DEBUG=full`.
 debug = false
-# It draws without a graphics card.
-[profile.dev.package.taiga-launcher]
-opt-level = 3
 [profile.dev.package."*"]
 opt-level = 3
 # Its tests simulate days.

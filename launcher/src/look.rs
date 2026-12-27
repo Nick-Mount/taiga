@@ -15,6 +15,11 @@ pub const RED: Color32 = Color32::from_rgb(0xff, 0xa0, 0x90);
 /// Buttons on a panel, and those that are pointed at.
 pub const RAISED: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
 pub const POINTED_AT: Color32 = Color32::from_rgba_premultiplied(52, 52, 52, 52);
+pub const LIT: Color32 = Color32::from_rgba_premultiplied(88, 88, 88, 88);
+
+/// Under what lies on a picture, and under a whole page.
+pub const GLASS: Color32 = Color32::from_rgba_premultiplied(6, 8, 10, 170);
+pub const PAGE: Color32 = Color32::from_rgba_premultiplied(10, 13, 16, 240);
 
 const GAME: &str = "taiga";
 

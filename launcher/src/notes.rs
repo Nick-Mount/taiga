@@ -20,14 +20,32 @@ pub enum Block {
     Picture(String),
 }
 
-/// The big picture, if they start with one, and the rest.
-pub fn read(text: &str) -> (Option<String>, Vec<Block>) {
-    let mut blocks = blocks(text);
-    let big = blocks.first().and_then(|block| if let Block::Picture(at) = block { Some(at.clone()) } else { None });
-    if big.is_some() {
-        blocks.remove(0);
+/// The most pictures that are shown behind a release. With more, nobody would see the last.
+const MOST_PICTURES: usize = 4;
+
+/// What a release says of itself.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Notes {
+    /// Those at the very start, which are shown big, one after another.
+    pub pictures: Vec<String>,
+    /// The first paragraph, if there's one before anything else.
+    pub blurb: Vec<Span>,
+    pub rest: Vec<Block>,
+}
+
+pub fn read(text: &str) -> Notes {
+    let mut notes = Notes::default();
+    let mut blocks = blocks(text).into_iter().peekable();
+    while let Some(Block::Picture(at)) =
+        blocks.next_if(|block| matches!(block, Block::Picture(_)) && notes.pictures.len() < MOST_PICTURES)
+    {
+        notes.pictures.push(at);
     }
-    (big, blocks)
+    if let Some(Block::Text(spans)) = blocks.next_if(|block| matches!(block, Block::Text(_))) {
+        notes.blurb = spans;
+    }
+    notes.rest = blocks.collect();
+    notes
 }
 
 #[derive(Default)]
@@ -135,32 +153,40 @@ mod tests {
     }
 
     #[test]
-    fn notes_have_headings_lists_and_pictures() {
-        let (big, blocks) = read(
-            "![Bears](https://example.org/bears.png)\n\n## New\n\n- Bears\n  - Cubs\n- **Ice** dragons, see [here](https://a.b)\n\n\
-             ![](https://example.org/ice.png)\nIt's cold\nout there.\n",
+    fn notes_have_pictures_a_blurb_headings_and_lists() {
+        let notes = read(
+            "![Bears](https://a/1.png)\n![](https://a/2.png)\n\nBears are **here**.\n\n## New\n\n- Bears\n  - Cubs\n\
+             - Ice, see [here](https://a.b)\n\n![](https://a/3.png)\nIt's cold\nout there.\n",
         );
-        assert_eq!(big.as_deref(), Some("https://example.org/bears.png"));
-        assert_eq!(
-            blocks[..3],
-            [Block::Heading(plain("New")), Block::Item(0, plain("Bears")), Block::Item(1, plain("Cubs")),]
-        );
-        let Block::Item(0, spans) = &blocks[3] else { panic!("{blocks:?}") };
-        assert!(spans[0].is_strong && !spans[1].is_strong && spans[2].link.as_deref() == Some("https://a.b"));
-        assert_eq!(blocks[4], Block::Picture("https://example.org/ice.png".into()));
-        assert!(matches!(&blocks[5], Block::Text(spans) if spans.iter().any(|s| s.text == "out there.")));
+        assert_eq!(notes.pictures, ["https://a/1.png", "https://a/2.png"]);
+        assert_eq!(notes.blurb.iter().map(|span| span.is_strong).collect::<Vec<_>>(), [false, true, false]);
+        let [heading, bears, cubs, Block::Item(0, ice), picture, Block::Text(cold)] = &notes.rest[..] else {
+            panic!("{notes:?}")
+        };
+        assert_eq!(*heading, Block::Heading(plain("New")));
+        assert_eq!([bears, cubs], [&Block::Item(0, plain("Bears")), &Block::Item(1, plain("Cubs"))]);
+        assert_eq!(ice[1].link.as_deref(), Some("https://a.b"));
+        assert_eq!(*picture, Block::Picture("https://a/3.png".into()));
+        assert!(cold.iter().any(|span| span.text == "out there."));
+    }
+
+    #[test]
+    fn only_so_many_pictures_are_big() {
+        let notes = read(&"![](https://a/1.png)\n\n".repeat(6));
+        assert_eq!((notes.pictures.len(), notes.rest.len()), (4, 2));
+        // A list is no blurb.
+        assert_eq!(read("- Bears\n\nIce").blurb, []);
     }
 
     #[test]
     fn pictures_pasted_on_github_are_shown_too() {
-        let (big, blocks) =
-            read("<img width=\"9\" alt=\"a\" src=\"https://github.com/user-attachments/assets/1\" />\n\nIce");
-        assert_eq!(big.as_deref(), Some("https://github.com/user-attachments/assets/1"));
-        assert_eq!(blocks, [Block::Text(plain("Ice"))]);
+        let notes = read("<img width=\"9\" alt=\"a\" src=\"https://github.com/user-attachments/assets/1\" />\n\nIce");
+        assert_eq!(notes.pictures, ["https://github.com/user-attachments/assets/1"]);
+        assert_eq!(notes.blurb, plain("Ice"));
     }
 
     #[test]
     fn only_pictures_on_the_web_are_shown() {
-        assert_eq!(read("![a](file:///etc/passwd)\n![b](http://example.org/b.png)\n<!-- hidden -->"), (None, vec![]));
+        assert_eq!(read("![a](file:///etc/passwd)\n![b](http://a/b.png)\n<!-- hidden -->"), Notes::default());
     }
 }

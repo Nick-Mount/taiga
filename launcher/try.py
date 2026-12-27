@@ -25,7 +25,7 @@ from pathlib import Path
 SYSTEM = {"win32": "windows", "darwin": "mac"}.get(sys.platform, "linux")
 GAME = "0.0.1-rc.1"
 # Where "Play" is in a window of the size that it opens with.
-PLAY = "115,652"
+PLAY = "120,638"
 
 old, new, version, download = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), sys.argv[3], Path(sys.argv[4])
 folder = Path(tempfile.mkdtemp(prefix="taiga-launcher-"))
@@ -129,7 +129,13 @@ try:
     assert not (launched / "broken").exists(), "the update doesn't work"
     print("It updates itself")
 
-    program_in(launched).write_bytes(b"nonsense")
+    # It may still be closing.
+    for _ in range(200):
+        try:
+            program_in(launched).write_bytes(b"nonsense")
+            break
+        except OSError:
+            time.sleep(0.05)
     run(old)
     assert (launched / "broken").exists(), "it didn't see that the update is broken"
     print("It goes back when an update is broken")

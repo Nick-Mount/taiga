@@ -1,9 +1,11 @@
 //! What the launcher shows and does. All that takes a while happens in the background, and comes back as `News`.
 
-use crate::draw::LONGEST;
-use crate::look::{self, DARK, GRAY, ICE, LIGHT_PINE, PINE, POINTED_AT, RAISED, RED, TEXT, WHITE, dots, plain};
-use crate::notes::{Block, Span};
+use crate::look::{
+    self, DARK, GLASS, GRAY, ICE, LIGHT_PINE, LIT, PAGE, PINE, POINTED_AT, RAISED, RED, TEXT, WHITE, dots, plain,
+};
+use crate::notes::{Block, Notes, Span};
 use crate::releases::{self, Asset, Game, Listed, SYSTEM};
+use crate::slides;
 use crate::start::{self, Up};
 use crate::store::{Kind, Settings, Store};
 use crate::version::Version;
@@ -15,16 +17,19 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-/// How far things are from the window's edges, and from each other.
-const EDGE: f32 = 20.0;
-const GAP: f32 = 8.0;
+/// How far things are from the window's edges.
+const EDGE: f32 = 32.0;
 /// The buttons at the bottom.
-const TALL: f32 = 56.0;
-const PLAY_WIDTH: f32 = 190.0;
-/// Room for one like 0.10.0-rc.12.
-const PICKER_WIDTH: f32 = 246.0;
-/// A version in the list.
-const ROW: f32 = 36.0;
+const TALL: f32 = 60.0;
+const PLAY_WIDTH: f32 = 180.0;
+const NOTES_WIDTH: f32 = 140.0;
+/// A version in the list, and its picture.
+const ROW: f32 = 70.0;
+const THUMB: Vec2 = Vec2::new(96.0, 54.0);
+/// How wide the patch notes are at most.
+const COLUMN: f32 = 760.0;
+/// How long it takes to go over to another version's picture, in seconds.
+const CHANGES: f32 = 0.4;
 /// How often to ask again, while it's open.
 const ASKS_GITHUB: Duration = Duration::from_secs(10 * 60);
 /// By then it works, also if GitHub hasn't answered yet.
@@ -33,8 +38,8 @@ const SURELY_UP: Duration = Duration::from_secs(5);
 enum News {
     Releases(Result<Vec<Listed>, String>),
     Picture(String, Result<RgbaImage, String>),
-    /// A picture is ready to be drawn behind everything.
-    Behind(Behind),
+    /// A picture is ready to fill the window.
+    Slide(String, Slide),
     /// How many bytes of the download there are.
     Got(u64),
     /// The game has started, or not. With whether there may be another version installed now.
@@ -53,16 +58,16 @@ struct Busy {
 struct Picture {
     /// None until it's there, or if it can't be had.
     image: Option<Arc<RgbaImage>>,
-    /// As big as it was last drawn.
-    drawn: Option<egui::TextureHandle>,
+    /// As big as it was last drawn, in the list of versions and in patch notes.
+    drawn: HashMap<&'static str, egui::TextureHandle>,
 }
 
-/// A picture that fills the window, and the same like through frosted glass, for the panels.
-struct Behind {
-    at: String,
+/// A picture that fills the window.
+#[derive(Clone)]
+struct Slide {
+    /// For a window of this size.
     size: [u32; 2],
-    clear: egui::TextureHandle,
-    frosted: egui::TextureHandle,
+    texture: egui::TextureHandle,
 }
 
 pub struct App {
@@ -76,12 +81,19 @@ pub struct App {
     installed: Vec<Version>,
     selected: Option<Version>,
     pictures: HashMap<String, Picture>,
-    behind: Option<Behind>,
-    is_making_behind: bool,
-    /// Whether the list of versions is open.
+    slides: HashMap<String, Slide>,
+    is_making_slide: bool,
+    /// For how long this version's pictures have been shown, in seconds. It stands still while nobody looks.
+    clock: f32,
+    /// The picture that was picked. Then they no longer change by themselves.
+    picked: Option<usize>,
+    /// The picture that was there before that, or before another version was picked, and since when it isn't.
+    before: Option<(String, Instant)>,
+    /// The one that was drawn last.
+    on_top: String,
+    /// Whether the list of versions is open, and whether the patch notes are.
     is_picking: bool,
-    /// How tall the notes were when they were last drawn.
-    notes_height: f32,
+    is_reading: bool,
     busy: Option<Busy>,
     error: Option<String>,
     /// Why the releases couldn't be asked for.
@@ -103,7 +115,14 @@ const FIRST: &str = "";
 fn shown(games: &[Game], installed: &[Version], candidates: bool) -> Vec<Game> {
     let mut all = games.to_vec();
     for &version in installed.iter().filter(|version| games.iter().all(|game| game.version != **version)) {
-        all.push(Game { version, day: String::new(), notes: Vec::new(), picture: None, asset: None });
+        all.push(Game {
+            version,
+            day: String::new(),
+            name: None,
+            blurb: String::new(),
+            notes: Notes::default(),
+            asset: None,
+        });
     }
     all.retain(|game| candidates || game.version.candidate.is_none());
     all.sort_by_key(|game| std::cmp::Reverse(game.version));
@@ -143,10 +162,14 @@ impl App {
             installed: store.installed(Kind::Game),
             selected: None,
             pictures: HashMap::new(),
-            behind: None,
-            is_making_behind: false,
+            slides: HashMap::new(),
+            is_making_slide: false,
+            clock: 0.0,
+            picked: None,
+            before: None,
+            on_top: String::new(),
             is_picking: false,
-            notes_height: 0.0,
+            is_reading: false,
             busy: None,
             error: None,
             offline: None,
@@ -160,7 +183,7 @@ impl App {
             store,
         };
         let first = image::load_from_memory(include_bytes!("../../site/pictures/rain.webp")).expect("it's a picture");
-        app.pictures.insert(FIRST.into(), Picture { image: Some(Arc::new(first.into_rgba8())), drawn: None });
+        app.pictures.insert(FIRST.into(), Picture { image: Some(Arc::new(first.into_rgba8())), drawn: HashMap::new() });
         app.ask_github();
         app
     }
@@ -168,6 +191,11 @@ impl App {
     /// Whether the window should close.
     pub fn is_done(&self) -> bool {
         self.is_done
+    }
+
+    /// Show the pictures as they are after so many seconds.
+    pub fn skip(&mut self, seconds: f32) {
+        self.clock = seconds;
     }
 
     /// Whether something is still going on.
@@ -220,7 +248,10 @@ impl App {
                         picture.image = Some(Arc::new(image));
                     }
                 }
-                News::Behind(behind) => (self.behind, self.is_making_behind) = (Some(behind), false),
+                News::Slide(at, slide) => {
+                    self.is_making_slide = false;
+                    self.slides.insert(at, slide);
+                }
                 News::Got(bytes) => {
                     if let Some(busy) = &mut self.busy {
                         busy.got = bytes;
@@ -292,104 +323,127 @@ impl App {
         let selected = self.selected.filter(is_there).or_else(|| newest(&shown, &self.installed));
         let game = shown.iter().find(|game| Some(game.version) == selected);
         let window = ui.max_rect();
-        self.draw_behind(ui, window, game.and_then(|game| game.picture.as_deref()).unwrap_or(FIRST));
-        shadowed(ui, window.min + vec2(EDGE + 4.0, EDGE + 26.0), "TAIGA", dots(ui.ctx(), 6.0));
+        let pictures = game.map_or(&[][..], |game| &game.notes.pictures);
+        self.draw_slides(ui, window, pictures);
+        if let Some(game) = game.filter(|_| self.is_reading) {
+            self.read(ui, window, game);
+            return;
+        }
+        shade(ui, window);
+        shadowed(ui, window.min + vec2(EDGE, EDGE + 8.0), "TAIGA", dots(ui.ctx(), 3.0));
         let play =
             Rect::from_min_size(pos2(window.left() + EDGE, window.bottom() - EDGE - TALL), vec2(PLAY_WIDTH, TALL));
-        let picker = Rect::from_min_size(play.right_top() + vec2(GAP, 0.0), vec2(PICKER_WIDTH, TALL));
-        self.notes(ui, window, game);
-        self.trouble(ui, play.left_top());
+        self.about_game(ui, play.left_top() - vec2(0.0, 22.0), window.width() - 2.0 * EDGE, game);
         self.play_button(ui, play, game);
-        self.picker(ui, picker, &shown, game);
-    }
-
-    /// Something to put things on, which the picture shimmers through.
-    fn panel(&self, painter: &egui::Painter, area: Rect) {
-        let window = self.context.content_rect();
-        match &self.behind {
-            Some(behind) => {
-                let at = |p: Pos2| ((p - window.min) / window.size()).to_pos2();
-                painter.image(
-                    behind.frosted.id(),
-                    area,
-                    Rect::from_min_max(at(area.min), at(area.max)),
-                    Color32::WHITE,
-                );
-            }
-            None => drop(painter.rect_filled(area, 0.0, DARK)),
+        let picker = self.picker(ui, play.right_top(), &shown, game);
+        if game.is_some_and(|game| !game.notes.rest.is_empty()) {
+            let area = Rect::from_min_size(picker.right_top() + vec2(12.0, 0.0), vec2(NOTES_WIDTH, TALL));
+            ui.painter().rect_filled(area, 0.0, GLASS);
+            self.is_reading = button_at(ui, area, "notes", true, [POINTED_AT, LIT]).clicked();
+            ui.painter().text(area.center(), Align2::CENTER_CENTER, "Patch notes", plain(16.0), WHITE);
         }
+        self.slide_buttons(ui, pos2(window.right() - EDGE, play.center().y), pictures.len());
     }
 
-    /// What went wrong, over the buttons.
-    fn trouble(&self, ui: &Ui, buttons: Pos2) {
-        let Some(trouble) = self.error.as_ref().or(self.offline.as_ref()) else { return };
-        let room = PLAY_WIDTH + GAP + PICKER_WIDTH - 28.0;
-        let laid_out = ui.painter().layout(trouble.clone(), plain(14.5), RED, room);
-        let size = laid_out.size() + vec2(28.0, 20.0);
-        let area = Rect::from_min_size((buttons - vec2(0.0, GAP + size.y)).round(), size.ceil());
-        self.panel(ui.painter(), area);
-        ui.painter().galley(area.min + vec2(14.0, 10.0), laid_out, RED);
+    /// What a version is called, and what it's about. It ends at this height.
+    fn about_game(&self, ui: &Ui, bottom: Pos2, room: f32, game: Option<&Game>) {
+        let is_installed = game.is_some_and(|game| self.installed.contains(&game.version));
+        let trouble = self.error.as_ref().or(self.offline.as_ref().filter(|_| !is_installed));
+        let blurb = match (trouble, game) {
+            (Some(trouble), _) => (trouble.clone(), RED),
+            (None, Some(Game { asset: None, .. })) if !is_installed => (format!("Not out for {} yet", system()), TEXT),
+            (None, Some(game)) => (game.blurb.clone(), TEXT),
+            (None, None) if self.has_asked => ("Nothing has been released yet".into(), TEXT),
+            (None, None) => ("Looking for the game...".into(), TEXT),
+        };
+        let mut top = bottom;
+        if !blurb.0.is_empty() {
+            let mut job = egui::text::LayoutJob::simple(blurb.0, plain(18.0), blurb.1, room.min(580.0));
+            job.wrap.max_rows = 3;
+            let laid_out = ui.painter().layout_job(job);
+            top.y -= laid_out.size().y;
+            ui.painter().galley(top, laid_out, blurb.1);
+            top.y -= 14.0;
+        }
+        let Some(game) = game else { return };
+        let (title, about) = titles(game, true);
+        // As big as there's room for.
+        let fits = |size: &f32| title.chars().count() as f32 * dots(ui.ctx(), *size).size < room;
+        let font = dots(ui.ctx(), [7.0, 6.0, 5.0, 4.0, 3.0].into_iter().find(fits).unwrap_or(2.0));
+        top.y -= font.size / 2.0;
+        shadowed(ui, top, &title, font.clone());
+        top.y -= font.size / 2.0 + 20.0;
+        ui.painter().text(top, Align2::LEFT_CENTER, about, plain(15.0), TEXT);
     }
 
     fn play_button(&mut self, ui: &Ui, area: Rect, game: Option<&Game>) {
+        let small = |text: String, color| {
+            let at = area.center_bottom() - vec2(0.0, 13.0);
+            ui.painter().text(at, Align2::CENTER_CENTER, text, plain(13.0), color);
+        };
+        let big = |text: &str, dot, up, color| {
+            let at = area.center() - vec2(0.0, up);
+            ui.painter().text(at, Align2::CENTER_CENTER, text, dots(ui.ctx(), dot), color);
+        };
         if let Some(Busy { got, size, .. }) = &self.busy {
             let part = if *size > 0 { *got as f32 / *size as f32 } else { 1.0 };
-            self.panel(ui.painter(), area);
-            ui.painter().rect_filled(area.with_max_x(area.left() + (area.width() * part).round()), 0.0, PINE);
-            let text = if part < 1.0 { format!("{:.0}%", part * 100.0) } else { "Starting".into() };
-            ui.painter().text(area.center(), Align2::CENTER_CENTER, text, dots(ui.ctx(), 2.0), WHITE);
+            ui.painter().rect_filled(area, 0.0, GLASS);
+            ui.painter().rect_filled(area.with_max_x(area.left() + area.width() * part), 0.0, PINE);
+            if part < 1.0 {
+                big(&format!("{:.0}%", part * 100.0), 3.0, 8.0, WHITE);
+                small(format!("{} of {}", megabytes(*got), megabytes(*size)), WHITE);
+            } else {
+                big("Starting", 2.0, 0.0, WHITE);
+            }
             return;
         }
-        let ready = game.filter(|game| game.asset.is_some() || self.installed.contains(&game.version));
-        self.panel(ui.painter(), area);
-        let button = button_at(ui, area, "play", ready.is_some(), [PINE, LIGHT_PINE]);
-        let color = if ready.is_some() { WHITE } else { GRAY };
-        ui.painter().text(area.center(), Align2::CENTER_CENTER, "Play", dots(ui.ctx(), 4.0), color);
-        if let Some(game) = ready.filter(|_| button.clicked()) {
+        let is_installed = game.is_some_and(|game| self.installed.contains(&game.version));
+        let size = game.and_then(|game| game.asset.as_ref()).filter(|_| !is_installed).map(|asset| asset.size);
+        let can = is_installed || size.is_some();
+        ui.painter().rect_filled(area, 0.0, GLASS);
+        let button = button_at(ui, area, "play", can, [PINE, LIGHT_PINE]);
+        big(
+            "Play",
+            if size.is_some() { 3.0 } else { 4.0 },
+            if size.is_some() { 8.0 } else { 0.0 },
+            if can { WHITE } else { GRAY },
+        );
+        if let Some(size) = size {
+            small(format!("{} download", megabytes(size)), WHITE);
+        }
+        if let Some(game) = game.filter(|_| button.clicked()) {
             self.play(game.version);
         }
     }
 
-    /// Which version it is, and the list to pick another from.
-    fn picker(&mut self, ui: &mut Ui, area: Rect, shown: &[Game], game: Option<&Game>) {
-        self.panel(ui.painter(), area);
-        let button = button_at(ui, area, "picker", true, [RAISED, POINTED_AT]);
-        let left = area.left() + 14.0;
+    /// The other part of the play button: which version it plays, and the list to pick another from. Returns where it is.
+    fn picker(&mut self, ui: &mut Ui, left_top: Pos2, shown: &[Game], game: Option<&Game>) -> Rect {
+        let font = dots(ui.ctx(), 2.0);
         let version = self.busy.as_ref().map(|busy| busy.version).or(game.map(|game| game.version));
-        let name = version.map_or("No version".into(), |version| version.to_string());
-        line(ui.painter(), pos2(left, area.top() + 20.0), area.width() - 40.0, &name, dots(ui.ctx(), 2.0), WHITE);
-        let state = match (game, &self.busy) {
-            (_, Some(Busy { got, size, .. })) if *size > 0 => format!("{} of {}", megabytes(*got), megabytes(*size)),
-            (Some(game), _) if self.installed.contains(&game.version) => "Installed".into(),
-            (Some(Game { asset: Some(asset), .. }), _) => format!("{} download", megabytes(asset.size)),
-            (Some(_), _) => format!("Not out for {} yet", system()),
-            (None, _) if self.has_asked => "Nothing released yet".into(),
-            (None, _) => "Looking...".into(),
-        };
-        line(ui.painter(), pos2(left, area.top() + 40.0), area.width() - 28.0, &state, plain(13.0), GRAY);
-        let tip = area.right_center() - vec2(20.0, 0.0);
-        for row in 0..4 {
-            // Up, as that's where the list is.
-            let half = 1.0 + 2.0 * row as f32;
-            let step = Rect::from_center_size(tip + vec2(0.0, 2.0 * row as f32 - 12.0), vec2(2.0 * half, 2.0));
-            ui.painter().rect_filled(step, 0.0, GRAY);
-        }
+        let name = version.map(|version| version.to_string()).unwrap_or_default();
+        let width = name.chars().count() as f32 * font.size + 60.0;
+        let area = Rect::from_min_size(left_top + vec2(2.0, 0.0), vec2(width, TALL));
+        ui.painter().rect_filled(area, 0.0, GLASS);
+        let button = button_at(ui, area, "picker", true, [PINE, LIGHT_PINE]);
+        ui.painter().text(area.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, name, font, WHITE);
+        // Up, as that's where the list is.
+        let tip = area.right_center() - vec2(23.0, 4.0);
+        let arrow = [tip + vec2(-7.0, 7.0), tip, tip + vec2(7.0, 7.0)].to_vec();
+        ui.painter().add(egui::Shape::line(arrow, egui::Stroke::new(2.5, WHITE)));
         if button.clicked() {
             self.is_picking = !self.is_picking;
         }
         if !self.is_picking {
-            return;
+            return area;
         }
-        let most = area.top() - 2.0 * EDGE - 88.0;
-        let list = (shown.len().max(1) as f32 * ROW).min(most.max(ROW));
-        let size = vec2(340.0, list + 88.0);
-        let place = Rect::from_min_size(pos2(area.left(), area.top() - GAP - size.y).round(), size);
-        let versions =
-            egui::Area::new(egui::Id::unique("versions")).order(egui::Order::Foreground).fixed_pos(place.min);
-        versions.show(ui.ctx(), |ui| {
-            ui.set_clip_rect(ui.ctx().content_rect());
+        let most = area.top() - EDGE - 100.0;
+        let list = (shown.len() as f32 * ROW).min(most);
+        let size = vec2(400.0, list + 96.0);
+        let place = Rect::from_min_size(pos2(area.left(), area.top() - 8.0 - size.y), size);
+        let versions = egui::Area::new(egui::Id::unique("versions")).order(egui::Order::Foreground);
+        versions.fixed_pos(place.min).show(ui.ctx(), |ui| {
             ui.allocate_rect(place, Sense::click());
-            self.panel(ui.painter(), place);
+            ui.painter().rect_filled(place, 0.0, PAGE.to_opaque());
             let rows = Rect::from_min_size(place.min + vec2(0.0, 8.0), vec2(size.x, list));
             ui.scope_builder(egui::UiBuilder::new().max_rect(rows), |ui| {
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -406,18 +460,29 @@ impl App {
             input.key_pressed(egui::Key::Escape) || at.is_some_and(|at| !place.contains(at) && !area.contains(at))
         });
         self.is_picking &= !is_elsewhere;
+        area
     }
 
     fn version(&mut self, ui: &mut Ui, game: &Game, is_selected: bool) {
         let (area, row) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+        if !ui.is_rect_visible(area) {
+            return;
+        }
         let row = row.on_hover_cursor(CursorIcon::PointingHand);
         if is_selected || row.contains_pointer() || row.has_focus() {
             ui.painter().rect_filled(area, 0.0, if is_selected { POINTED_AT } else { RAISED });
         }
-        let font = dots(ui.ctx(), 2.0);
-        ui.painter().text(area.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, game.version, font, WHITE);
-        if self.installed.contains(&game.version) && self.busy.is_none() {
-            let remove = Rect::from_min_max(pos2(area.right() - 82.0, area.top() + 5.0), area.max - vec2(10.0, 5.0));
+        let thumb = Rect::from_min_size(area.min + vec2(12.0, (ROW - THUMB.y) / 2.0), THUMB);
+        ui.painter().rect_filled(thumb, 0.0, RAISED);
+        self.draw_picture(ui, thumb, game.notes.pictures.first().map_or(FIRST, String::as_str), "thumb");
+        let (title, about) = titles(game, false);
+        let left = thumb.right() + 14.0;
+        let is_installed = self.installed.contains(&game.version) && self.busy.is_none();
+        let room = area.right() - if is_installed { 90.0 } else { 12.0 } - left;
+        line(ui.painter(), pos2(left, area.center().y - 11.0), room, &title, dots(ui.ctx(), 2.0), WHITE);
+        line(ui.painter(), pos2(left, area.center().y + 13.0), room, &about, plain(14.0), TEXT);
+        if is_installed {
+            let remove = Rect::from_center_size(pos2(area.right() - 46.0, area.center().y), vec2(68.0, 28.0));
             let button = button_at(ui, remove, ("remove", game.version), true, [RAISED, POINTED_AT]);
             ui.painter().text(remove.center(), Align2::CENTER_CENTER, "Remove", plain(13.0), TEXT);
             if button.clicked() {
@@ -425,26 +490,24 @@ impl App {
                 self.installed = self.store.installed(Kind::Game);
                 return;
             }
-        } else {
-            let day = day(&game.day, false);
-            ui.painter().text(area.right_center() - vec2(16.0, 0.0), Align2::RIGHT_CENTER, day, plain(13.0), GRAY);
         }
         if row.clicked() {
             (self.selected, self.error, self.is_picking) = (Some(game.version), None, false);
+            (self.clock, self.picked) = (0.0, None);
         }
     }
 
     /// Under the versions: whether release candidates are shown, and which launcher this is.
     fn about(&mut self, ui: &Ui, area: Rect) {
-        let top = Rect::from_min_size(area.min, vec2(area.width(), 34.0));
+        let top = Rect::from_min_size(area.min, vec2(area.width(), 38.0));
         let row = button_at(ui, top, "candidates", true, [Color32::TRANSPARENT, RAISED]);
-        let square = Rect::from_center_size(top.left_center() + vec2(24.0, 0.0), Vec2::splat(16.0));
+        let square = Rect::from_center_size(top.left_center() + vec2(22.0, 0.0), Vec2::splat(18.0));
         ui.painter().rect_filled(square, 0.0, POINTED_AT);
         if self.settings.candidates {
-            ui.painter().rect_filled(square.shrink(4.0), 0.0, WHITE);
+            ui.painter().rect_filled(square.shrink(5.0), 0.0, WHITE);
         }
-        let at = square.right_center() + vec2(10.0, 0.0);
-        ui.painter().text(at, Align2::LEFT_CENTER, "Release candidates", plain(14.5), TEXT);
+        let at = square.right_center() + vec2(12.0, 0.0);
+        ui.painter().text(at, Align2::LEFT_CENTER, "Show release candidates", plain(15.0), TEXT);
         if row.clicked() {
             self.settings.candidates = !self.settings.candidates;
             let kept = self.store.keep_settings(&self.settings);
@@ -452,41 +515,37 @@ impl App {
         }
         let own = self.own.map_or("dev".into(), |own| own.to_string());
         let next = self.next_launcher.map(|next| format!(". {next} starts next time")).unwrap_or_default();
-        let at = pos2(area.left() + 16.0, area.bottom() - 18.0);
-        line(ui.painter(), at, area.width() - 32.0, &format!("Launcher {own}{next}"), plain(12.5), GRAY);
+        let at = pos2(area.left() + 13.0, area.bottom() - 22.0);
+        line(ui.painter(), at, area.width() - 26.0, &format!("Launcher {own}{next}"), plain(13.0), GRAY);
     }
 
-    /// What's new in a release, on a card that's only as tall as it has to be.
-    fn notes(&mut self, ui: &mut Ui, room: Rect, game: Option<&Game>) {
-        let Some(game) = game else { return };
-        let width = (room.width() * 0.4).clamp(340.0, 620.0).round();
-        // In a small window, it ends above the buttons.
-        let is_over_buttons = room.right() - EDGE - width < room.left() + 2.0 * EDGE + PLAY_WIDTH + GAP + PICKER_WIDTH;
-        let most = room.height() - 2.0 * EDGE - if is_over_buttons { TALL + GAP } else { 0.0 };
-        let area = Rect::from_min_size(
-            pos2(room.right() - EDGE - width, room.top() + EDGE),
-            vec2(width, self.notes_height.min(most).round()),
-        );
-        self.panel(ui.painter(), area);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-            ui.set_clip_rect(area);
+    /// The patch notes, on a page of their own.
+    fn read(&mut self, ui: &mut Ui, window: Rect, game: &Game) {
+        ui.painter().rect_filled(window, 0.0, PAGE);
+        let back = Rect::from_min_size(window.min + vec2(EDGE, 20.0), vec2(100.0, 40.0));
+        let is_back = button_at(ui, back, "back", true, [RAISED, POINTED_AT]).clicked();
+        ui.painter().text(back.center(), Align2::CENTER_CENTER, "Back", plain(16.0), WHITE);
+        self.is_reading = !(is_back || ui.input(|input| input.key_pressed(egui::Key::Escape)));
+        let page = window.with_min_y(back.bottom() + 24.0);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(page), |ui| {
             // Each starts at its top.
             let scroll = egui::ScrollArea::vertical().id_salt(game.version.to_string()).auto_shrink(false);
-            let height = scroll.show(ui, |ui| {
-                egui::Frame::new().inner_margin(egui::Margin::symmetric(24, 22)).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 10.0;
-                    let title = dots(ui.ctx(), 3.0);
-                    let (top, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
-                    ui.painter().text(top.left_center(), Align2::LEFT_CENTER, game.version, title, WHITE);
-                    ui.label(egui::RichText::new(day(&game.day, true)).font(plain(13.5)).color(GRAY));
-                    game.notes.iter().for_each(|block| self.block(ui, block));
+            scroll.show(ui, |ui| {
+                let side = ((page.width() - COLUMN) / 2.0).max(EDGE);
+                ui.horizontal_top(|ui| {
+                    ui.add_space(side);
+                    ui.vertical(|ui| {
+                        ui.set_width(page.width() - 2.0 * side);
+                        ui.spacing_mut().item_spacing.y = 12.0;
+                        let (title, about) = titles(game, true);
+                        ui.label(egui::RichText::new(title).font(dots(ui.ctx(), 4.0)).color(WHITE));
+                        ui.label(egui::RichText::new(about).font(plain(15.0)).color(GRAY));
+                        text(ui, &game.notes.blurb, &plain(19.0), WHITE);
+                        game.notes.rest.iter().for_each(|block| self.block(ui, block));
+                        ui.add_space(48.0);
+                    });
                 });
             });
-            let height = height.content_size.y.ceil();
-            if height != self.notes_height {
-                self.notes_height = height;
-                ui.ctx().request_repaint();
-            }
         });
     }
 
@@ -496,14 +555,14 @@ impl App {
                 ui.add_space(8.0);
                 text(ui, spans, &dots(ui.ctx(), 2.0), WHITE);
             }
-            Block::Text(spans) => text(ui, spans, &plain(15.5), TEXT),
+            Block::Text(spans) => text(ui, spans, &plain(17.0), TEXT),
             Block::Item(depth, spans) => {
                 ui.horizontal_top(|ui| {
                     ui.add_space(18.0 * *depth as f32);
-                    let (dot, _) = ui.allocate_exact_size(vec2(8.0, 19.0), Sense::hover());
+                    let (dot, _) = ui.allocate_exact_size(vec2(8.0, 21.0), Sense::hover());
                     let dot = Rect::from_center_size(dot.left_center() + vec2(3.0, 0.0), Vec2::splat(5.0));
                     ui.painter().rect_filled(dot, 0.0, GRAY);
-                    ui.vertical(|ui| text(ui, spans, &plain(15.5), TEXT));
+                    ui.vertical(|ui| text(ui, spans, &plain(17.0), TEXT));
                 });
             }
             Block::Picture(at) => {
@@ -515,47 +574,105 @@ impl App {
                     let (area, _) =
                         ui.allocate_exact_size(vec2(width, (width * size.y / size.x).round()), Sense::hover());
                     if ui.is_rect_visible(area) {
-                        self.draw_picture(ui, area, at);
+                        self.draw_picture(ui, area, at, "notes");
                     }
                 }
             }
         }
     }
 
-    /// Fill the window with a picture. It's made as big as that in the background: until it's ready, the last one stays.
-    fn draw_behind(&mut self, ui: &Ui, window: Rect, at: &str) {
+    /// Fill the window with a version's pictures, one after another.
+    fn draw_slides(&mut self, ui: &Ui, window: Rect, pictures: &[String]) {
+        ui.painter().rect_filled(window, 0.0, DARK);
+        let one = [FIRST.to_string()];
+        let pictures = if pictures.is_empty() { &one } else { pictures };
+        let is_moving = pictures.len() > 1 && self.picked.is_none() && !self.is_reading;
+        if is_moving && ui.input(|input| input.focused) {
+            // Not all the time that it was out of sight.
+            self.clock += ui.input(|input| input.stable_dt).min(0.1);
+            ui.ctx().request_repaint();
+        }
+        let size = pixels(window.size(), ui.ctx().pixels_per_point());
+        for at in pictures {
+            self.make_slide(ui, at, size);
+        }
+        let shown = match self.picked {
+            Some(picked) => vec![slides::Shown::still(picked.min(pictures.len() - 1))],
+            None => slides::at(self.clock, pictures.len()),
+        };
+        let top = &pictures[shown[0].index];
+        // The next one fades in by itself. Anything else is another version, or was picked.
+        let is_next = shown.len() == 1 && is_moving && self.clock > 1.0;
+        if *top != self.on_top && self.slides.contains_key(top) {
+            let last = std::mem::replace(&mut self.on_top, top.clone());
+            self.before = Some((last, Instant::now())).filter(|(last, _)| !is_next && !last.is_empty());
+        }
+        self.before.take_if(|(_, since)| since.elapsed().as_secs_f32() > CHANGES);
+        let mut part = 1.0;
+        if let Some((last, since)) = &self.before {
+            part = since.elapsed().as_secs_f32() / CHANGES;
+            self.draw_slide(ui, window, last, 1.0, 1.0);
+            ui.ctx().request_repaint();
+        } else if !self.slides.contains_key(top) {
+            // Until it's there.
+            self.draw_slide(ui, window, &self.on_top, 1.0, 1.0);
+        }
+        for slides::Shown { index, alpha, zoom } in shown {
+            self.draw_slide(ui, window, &pictures[index], alpha * part, zoom);
+        }
+        let last = self.before.as_ref().map(|(last, _)| last);
+        self.slides.retain(|at, _| pictures.contains(at) || *at == self.on_top || Some(at) == last);
+    }
+
+    fn draw_slide(&self, ui: &Ui, window: Rect, at: &str, alpha: f32, zoom: f32) {
+        if let Some(slide) = self.slides.get(at) {
+            let part = Rect::from_center_size(pos2(0.5, 0.5), Vec2::splat(1.0 / zoom));
+            ui.painter().image(slide.texture.id(), window, part, Color32::WHITE.gamma_multiply(alpha));
+        }
+    }
+
+    /// Have a picture be as big as the window, in the background. Until it's ready, the last one stays.
+    fn make_slide(&mut self, ui: &Ui, at: &str, size: [u32; 2]) {
         self.fetch(at);
-        match &self.behind {
-            Some(behind) => ui.painter().image(behind.clear.id(), window, WHOLE, Color32::WHITE),
-            None => ui.painter().rect_filled(window, 0.0, DARK),
-        };
-        let scale = ui.ctx().pixels_per_point();
-        let size = pixels(window.size(), scale);
-        // Until it's there, and offline, that's the last one, or the one that's always there.
-        let at = match (&self.pictures[at].image, &self.behind) {
-            (Some(_), _) => at,
-            (None, Some(behind)) => &behind.at.clone(),
-            (None, None) => FIRST,
-        };
-        let is_right = self.behind.as_ref().is_some_and(|behind| behind.at == at && behind.size == size);
-        let Some(image) = self.pictures[at].image.clone().filter(|_| !is_right && !self.is_making_behind) else {
+        let is_right = self.slides.get(at).is_some_and(|slide| slide.size == size);
+        let Some(image) = self.pictures[at].image.clone().filter(|_| !is_right && !self.is_making_slide) else {
             return;
         };
-        self.is_making_behind = true;
+        self.is_making_slide = true;
+        let most = ui.input(|input| input.max_texture_side) as f32;
         let (at, context) = (at.to_string(), self.context.clone());
         self.work(move |_| {
-            let clear = fit(&image, size);
-            let load =
-                |name: &str, image: &RgbaImage| context.load_texture(name, colors(image), egui::TextureOptions::LINEAR);
-            let frosted = load("frosted", &frost(&clear, scale));
-            News::Behind(Behind { at, size, clear: load("clear", &clear), frosted })
+            // Sharp, also when it's closest.
+            let fitted = fit(&image, size.map(|side| (side as f32 * slides::ZOOM).min(most) as u32));
+            let texture = context.load_texture(&at, colors(&fitted), egui::TextureOptions::LINEAR);
+            News::Slide(at, Slide { size, texture })
         });
+    }
+
+    /// One for each picture, from this place on to the left.
+    fn slide_buttons(&mut self, ui: &Ui, right: Pos2, count: usize) {
+        if count < 2 {
+            return;
+        }
+        let now = self.picked.unwrap_or_else(|| slides::at(self.clock, count)[0].index);
+        for index in 0..count {
+            let at = right - vec2(8.0 + 24.0 * (count - 1 - index) as f32, 0.0);
+            let area = Rect::from_center_size(at, vec2(24.0, 40.0));
+            let button = button_at(ui, area, ("slide", index), true, [Color32::TRANSPARENT; 2]);
+            let is_lit = index == now || button.hovered() || button.has_focus();
+            let square = Rect::from_center_size(at, Vec2::splat(10.0));
+            ui.painter().rect_filled(square.translate(Vec2::splat(1.5)), 0.0, Color32::from_black_alpha(140));
+            ui.painter().rect_filled(square, 0.0, WHITE.gamma_multiply(if is_lit { 1.0 } else { 0.4 }));
+            if button.clicked() {
+                self.picked = Some(index);
+            }
+        }
     }
 
     /// Get a picture, the first time that it's needed.
     fn fetch(&mut self, at: &str) {
         if !self.pictures.contains_key(at) {
-            self.pictures.insert(at.into(), Picture { image: None, drawn: None });
+            self.pictures.insert(at.into(), Picture { image: None, drawn: HashMap::new() });
             let (store, at) = (self.store.clone(), at.to_string());
             self.work(move |_| {
                 let image = store.picture(&at);
@@ -564,41 +681,58 @@ impl App {
         }
     }
 
-    /// Fill this with a picture that's there, pixel by pixel, so that it's sharp.
-    fn draw_picture(&mut self, ui: &Ui, area: Rect, at: &str) {
+    /// Fill this with a picture, as big as it's shown there, so that it's sharp.
+    fn draw_picture(&mut self, ui: &Ui, area: Rect, at: &str, place: &'static str) {
+        self.fetch(at);
         let size = pixels(area.size(), ui.ctx().pixels_per_point());
         let Some(Picture { image: Some(image), drawn }) = self.pictures.get_mut(at) else { return };
-        if drawn.as_ref().is_none_or(|drawn| drawn.resolution() != size.map(|side| side as usize)) {
-            *drawn = Some(ui.ctx().load_texture(at, colors(&fit(image, size)), egui::TextureOptions::LINEAR));
+        let is_right = |drawn: &egui::TextureHandle| drawn.resolution() == size.map(|side| side as usize);
+        if !drawn.get(place).is_some_and(is_right) {
+            let texture = ui.ctx().load_texture(at, colors(&fit(image, size)), egui::TextureOptions::LINEAR);
+            drawn.insert(place, texture);
         }
-        if let Some(drawn) = drawn {
-            ui.painter().image(drawn.id(), area, WHOLE, Color32::WHITE);
-        }
+        ui.painter().image(drawn[place].id(), area, WHOLE, Color32::WHITE);
     }
 }
 
 const WHOLE: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
 
 fn pixels(size: Vec2, scale: f32) -> [u32; 2] {
-    [size.x, size.y].map(|side| (side * scale).round().clamp(1.0, LONGEST as f32) as u32)
+    [size.x, size.y].map(|side| (side * scale).round().max(1.0) as u32)
 }
 
 fn colors(image: &RgbaImage) -> egui::ColorImage {
     egui::ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image)
 }
 
-/// Like through frosted glass, and dark enough for white letters.
-fn frost(image: &RgbaImage, scale: f32) -> RgbaImage {
-    let (width, height) = image.dimensions();
-    let small = |side: u32| ((side as f32 / (28.0 * scale)).round() as u32).max(2);
-    let tiny = image::imageops::thumbnail(image, small(width), small(height));
-    let mut frosted = image::imageops::resize(&tiny, width, height, image::imageops::FilterType::CatmullRom);
-    for pixel in frosted.pixels_mut() {
-        for (channel, dark) in pixel.0.iter_mut().zip([DARK.r(), DARK.g(), DARK.b()]) {
-            *channel = (f32::from(*channel) * 0.24 + f32::from(dark) * 0.76) as u8;
+/// What a version goes by, and the rest of what's to know of it.
+fn titles(game: &Game, with_year: bool) -> (String, String) {
+    let (version, day) = (game.version.to_string(), day(&game.day, with_year));
+    match &game.name {
+        Some(name) if day.is_empty() => (name.clone(), version),
+        Some(name) => (name.clone(), format!("{version}  ·  {day}")),
+        None => (version, day),
+    }
+}
+
+/// Darker where there's text on a picture, which is at the bottom left.
+fn shade(ui: &Ui, window: Rect) {
+    const STEPS: u32 = 12;
+    let mut mesh = egui::Mesh::default();
+    for y in 0..=STEPS {
+        for x in 0..=STEPS {
+            let (across, down) = (x as f32 / STEPS as f32, y as f32 / STEPS as f32);
+            let depth = ((down - 0.3) / 0.45).clamp(0.0, 1.0);
+            let dark = 0.78 * depth * depth * (3.0 - 2.0 * depth) * (1.0 - 0.8 * across);
+            mesh.colored_vertex(window.min + window.size() * vec2(across, down), DARK.gamma_multiply(dark));
+            if x < STEPS && y < STEPS {
+                let corner = y * (STEPS + 1) + x;
+                mesh.add_triangle(corner, corner + 1, corner + STEPS + 1);
+                mesh.add_triangle(corner + STEPS + 1, corner + 1, corner + STEPS + 2);
+            }
         }
     }
-    frosted
+    ui.painter().add(mesh);
 }
 
 /// The middle of a picture that has the shape of this size, and is that big.
@@ -671,7 +805,14 @@ mod tests {
     fn game(version: &str, has_asset: bool) -> Game {
         let asset = Asset { name: String::new(), size: 1, digest: None, browser_download_url: String::new() };
         let asset = has_asset.then_some(asset);
-        Game { version: v(version), day: String::new(), notes: Vec::new(), picture: None, asset }
+        Game {
+            version: v(version),
+            day: String::new(),
+            name: None,
+            blurb: String::new(),
+            notes: Notes::default(),
+            asset,
+        }
     }
 
     fn v(version: &str) -> Version {

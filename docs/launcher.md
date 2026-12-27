@@ -10,6 +10,6 @@ It gets the game, keeps several versions of it, and starts the one that's picked
 
 ## Try it out
 
-`cargo run -p taiga-launcher`. One that isn't built as a release never updates itself. `--screenshot out.png` draws it without a window, and `--click X,Y` clicks somewhere first.
+`cargo run -p taiga-launcher`. One that isn't built as a release never updates itself. `--screenshot out.png` draws it without a window, `--click X,Y` clicks somewhere first, and `--after SECONDS` is how long the pictures have been changing.
 
 `TAIGA_RELEASES` is another place to get the list of releases from, in the way that GitHub gives it. `launcher/try.py` uses that to try out installing, updating and a broken update. CI does so on Windows, Mac and Linux for each PR that changes the launcher.
