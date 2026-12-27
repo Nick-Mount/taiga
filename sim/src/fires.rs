@@ -77,7 +77,15 @@ impl Fire {
 
 impl From<Fire> for Warm {
     fn from(fire: Fire) -> Self {
-        Self { pos: fire.pos, heat: fire.heat, flame: Some(fire.at), smoke: fire.smoke, in_burrow: false, waits: false }
+        Self {
+            pos: fire.pos,
+            heat: fire.heat,
+            flame: Some(fire.at),
+            smoke: fire.smoke,
+            in_burrow: false,
+            is_wild: false,
+            waits: false,
+        }
     }
 }
 

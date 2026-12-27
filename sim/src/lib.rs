@@ -840,7 +840,7 @@ impl Sim {
     fn warm(&self) -> impl Iterator<Item = Warm> {
         let players = self.those_up().map(|p| {
             let (pos, heat) = (p.player.head(), heat::PLAYER_HEAT);
-            Warm { pos, heat, flame: None, smoke: 0.0, in_burrow: false, waits: false }
+            Warm { pos, heat, flame: None, smoke: 0.0, in_burrow: false, is_wild: false, waits: false }
         });
         let burrows: PlaceSet<IVec3> =
             self.animals.burrows.iter().filter(|b| !b.tunnel).flat_map(|b| b.way.iter().copied()).collect();
@@ -848,7 +848,8 @@ impl Sim {
             let pos = (a.pos + glam::Vec3::Y * a.size().1 / 2.0).floor().as_ivec3();
             let in_burrow = burrows.contains(&pos);
             let is_turn = a.tag.wrapping_add(self.ticks / HEAT_TICKS).is_multiple_of(ROOM_TURNS);
-            Warm { pos, heat: a.kind.heat() * a.life.size(a.kind), flame: None, smoke: 0.0, in_burrow, waits: !is_turn }
+            let (heat, is_wild) = (a.kind.heat() * a.life.size(a.kind), !a.life.tame);
+            Warm { pos, heat, flame: None, smoke: 0.0, in_burrow, is_wild, waits: !is_turn }
         });
         let colds = self.animals.all.iter().flat_map(|a| a.breathes_cold(&self.world).chain(a.radiates_cold()));
         let fires = self.all_fires().map(Warm::from);

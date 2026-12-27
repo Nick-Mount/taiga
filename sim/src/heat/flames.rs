@@ -1,11 +1,11 @@
 //! Heat that radiates from flames, to whatever they can see, and from the sun, straight down.
 
 use super::Heat;
-use super::blocks::section_of;
+use super::blocks::{SPREAD, index};
 use super::passing::{AIR_RESISTANCE, Material, lets_air_by, material};
-use crate::chunk::SIZE;
+use crate::chunk::{HEIGHT, SIZE};
 use crate::hands::{Step, march};
-use crate::hash::HashMap;
+use crate::hash::{HashMap, HashSet};
 use crate::places::{Places, same};
 use crate::snow::DEEPEST;
 use crate::sun::feels_like;
@@ -43,6 +43,22 @@ pub(super) struct Flame {
 
 /// The heat that each cell catches, per second, by what it ran into and where it came from, and whether that's snow.
 pub(super) type Hits = HashMap<(IVec3, IVec3, bool), f32>;
+
+/// The heat that the sun gives to what's simulated, per second. Finding out takes long, so each tick does it for some of the
+/// chunks, and it's for the next sweep.
+#[derive(Default)]
+pub(super) struct Sunlight {
+    /// The chunks that are still to come, and how many of them each tick does.
+    left: Vec<ChunkPos>,
+    share: usize,
+    /// What blocks get, by section, and by where they are in that.
+    pub(super) blocks: Vec<(IVec3, Vec<(usize, f32)>)>,
+    /// What the air over them gets, where that's in a room. Elsewhere, it's up to the weather.
+    pub(super) airs: Vec<(IVec3, f32)>,
+}
+
+/// How many sections there are on top of each other.
+const LEVELS: usize = (HEIGHT / SIZE) as usize;
 
 /// What radiation ran into.
 struct Hit {
@@ -190,36 +206,72 @@ impl Heat {
         airs
     }
 
-    /// Let the sun shine on what's simulated: on the first in each column that daylight doesn't get through, or water. Returns the
-    /// heat that each block gets, per second, and that the air over it gets. What has snow on it gets none: that takes it.
-    pub(super) fn shine_sun(&self, world: &World, weather: &Weather) -> [Places<IVec3, f32>; 2] {
-        let [mut blocks, mut airs] = [Places::default(), Places::default()];
-        for &section in self.blocks.sections.keys() {
-            // It's about as cloudy everywhere in one.
-            let heat = weather.at((section * SIZE + SIZE / 2).as_vec3()).sun;
-            let pos = ChunkPos::new(section.x, section.z);
-            let Some(chunk) = world.chunk(pos).filter(|_| heat > 0.0) else { continue };
+    /// Start to find out what the sun gives to what's simulated.
+    pub(super) fn begin_sunlight(&mut self) {
+        let chunks: HashSet<_> = self.blocks.sections.keys().map(|s| ChunkPos::new(s.x, s.z)).collect();
+        let left: Vec<_> = chunks.into_iter().collect();
+        self.sunlight = Some(Sunlight { share: left.len().div_ceil(SPREAD), left, ..Sunlight::default() });
+    }
+
+    /// Do a tick's share of that.
+    pub(super) fn go_on_with_sunlight(&mut self, world: &World, weather: &Weather) {
+        if let Some(mut sunlight) = self.sunlight.take() {
+            let share = sunlight.share;
+            self.shine_sun(world, weather, &mut sunlight, share);
+            self.sunlight = Some(sunlight);
+        }
+    }
+
+    /// Do all that's left of it, or all of it if it hasn't begun, as after loading.
+    pub(super) fn finish_sunlight(&mut self, world: &World, weather: &Weather) -> Sunlight {
+        if self.sunlight.is_none() {
+            self.begin_sunlight();
+        }
+        let mut sunlight = self.sunlight.take().unwrap_or_default();
+        self.shine_sun(world, weather, &mut sunlight, usize::MAX);
+        sunlight
+    }
+
+    /// Let the sun shine on so many of the chunks that are left: on the first in each column that daylight doesn't get
+    /// through, or water. What has snow on it gets no heat: that takes it.
+    fn shine_sun(&self, world: &World, weather: &Weather, sunlight: &mut Sunlight, count: usize) {
+        for pos in sunlight.left.split_off(sunlight.left.len().saturating_sub(count)) {
+            let Some(chunk) = world.chunk(pos) else { continue };
+            // It's about as cloudy everywhere in a section.
+            let heats: [f32; LEVELS] = std::array::from_fn(|level| {
+                let section = IVec3::new(pos.x, level as i32, pos.z);
+                let is_simulated = self.blocks.sections.contains_key(&section);
+                if is_simulated { weather.at((section * SIZE + SIZE / 2).as_vec3()).sun } else { 0.0 }
+            });
+            if heats.iter().all(|heat| *heat <= 0.0) {
+                continue;
+            }
+            let mut blocks = [const { Vec::new() }; LEVELS];
             for (x, z) in pos.columns() {
                 let stops = |b: &Block| !b.lets_daylight_by() || b.is_water();
                 let Some(y) = chunk.under_sky(x, z).iter().rposition(stops) else { continue };
+                let level = y / SIZE as usize;
                 let p = IVec3::new(x, y as i32, z);
                 let over = p + IVec3::Y;
-                if section_of(p) != section || [p, over].iter().any(|&p| world.snow_at(p).is_some()) {
+                if heats[level] <= 0.0 || [p, over].iter().any(|&p| world.snow_at(p).is_some()) {
                     continue;
                 }
                 let into = goes_into(world, p, false);
-                *blocks.entry(p).or_default() += heat * into;
-                *airs.entry(over).or_default() += heat * (1.0 - into);
+                blocks[level].push((index(p), heats[level] * into));
+                if self.in_rooms.contains_key(&over) {
+                    sunlight.airs.push((over, heats[level] * (1.0 - into)));
+                }
             }
+            let lit = (0..).zip(blocks).filter(|(_, blocks)| !blocks.is_empty());
+            sunlight.blocks.extend(lit.map(|(level, blocks)| (IVec3::new(pos.x, level, pos.z), blocks)));
         }
-        [blocks, airs]
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::heat::blocks::cells;
+    use crate::heat::blocks::{cells, section_of};
     use crate::made;
 
     /// A world with nothing for a while around a cell in mid-air, and a flame there.
@@ -314,10 +366,14 @@ mod tests {
         }
         let mut heat = Heat::default();
         heat.blocks.cover(&world, &[], &[p + IVec3::Y * 10], &[], weather);
-        let [blocks, _] = heat.shine_sun(&world, weather);
+        let blocks: HashMap<_, _> = heat.finish_sunlight(&world, weather).blocks.into_iter().collect();
+        let gets = |p: IVec3| {
+            let its = blocks.get(&section_of(p)).into_iter().flatten().find(|(i, _)| *i == index(p));
+            its.map_or(0.0, |(_, heat)| *heat)
+        };
         let mean = |y: i32| {
             let near = (-4..=4).flat_map(|x| (-4..=4).map(move |z| p + IVec3::new(x, y, z)));
-            near.map(|p| blocks.get(&p).copied().unwrap_or(0.0)).sum::<f32>() / 81.0
+            near.map(gets).sum::<f32>() / 81.0
         };
         [mean(9), mean(12)]
     }
