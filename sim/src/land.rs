@@ -554,15 +554,12 @@ impl Survey {
                 let (x, z) = in_chunk(t.x, t.z);
                 (x / CELL * CELL, z / CELL * CELL) == (from_x, from_z)
             };
-            let shows = |t: &&Tree| t.height >= SHOWS && t.species.leaves().is_some();
-            let tree = self.trees.iter().filter(is_here).find(shows).map(|t| t.species);
+            let tree = self.trees.iter().filter(is_here).find(|t| t.shows_afar()).map(|t| t.species);
             Cell { tree, ..Cell::of(&columns, STREAM) }
         })
     }
 }
 
-/// Trees that aren't as high as this don't show on the map.
-const SHOWS: i32 = 8;
 /// How many of the columns in a cell of the map have to be wet for it to be. Streams are narrower than cells.
 const STREAM: usize = 5;
 
