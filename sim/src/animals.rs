@@ -378,6 +378,8 @@ impl Kind {
     pub(crate) fn keen(self) -> f32 {
         match self {
             Kind::GreatTit | Kind::Warbler | Kind::Chaffinch | Kind::Robin => 1.2,
+            // The one that keeps watch.
+            Kind::Goose => 1.4,
             Kind::Pike | Kind::Beetle | Kind::Salamander => 1.5,
             Kind::Jay => 2.1,
             Kind::Wolf | Kind::Bear => 3.0,

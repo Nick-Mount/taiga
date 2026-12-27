@@ -172,10 +172,10 @@ impl Animal {
         self.nearest(threats, |c| self.minds(c) && self.fears(c))
     }
 
-    /// All that would, if it noticed them from this many times as far.
-    pub(crate) fn hears_all_so_well(&self, threats: &[Creature], well: f32) -> impl Iterator<Item = Creature> {
+    /// All that it minds of those it notices, also from farther off than they scare it.
+    pub(crate) fn notices_all(&self, threats: &[Creature]) -> impl Iterator<Item = Creature> {
         let others = threats.iter().filter(|c| c.kind != Some(self.kind));
-        others.filter(move |c| self.minds(c) && self.hears_from(c, self.kind.wary() * well)).copied()
+        others.filter(move |c| self.minds(c) && self.notices(c)).copied()
     }
 
     fn minds(&self, other: &Creature) -> bool {

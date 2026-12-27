@@ -60,6 +60,8 @@ const OVER_TREES: f32 = 4.0;
 const LANDS_EVERY: f32 = 0.6;
 /// How often it goes around, at most, when those that are down are scared, or there's no way down.
 const MOST_ROUNDS: f32 = 3.0;
+/// After so many, those that still see no way down are put there.
+const LAST_ROUNDS: f32 = 6.0;
 
 /// How long it's dusk before the sun sets, and dawn after it rises, in hours: when flocks go for a swim elsewhere.
 const TWILIGHT: f32 = 1.5;
@@ -74,9 +76,7 @@ const PARTS: f32 = 16.0;
 /// Geese stay down in worse storms than this.
 const CALM: f32 = 0.2;
 
-/// How much farther off the one that keeps watch notices something than others, and for how many seconds it does until
-/// another takes over.
-const WATCHES: f32 = 2.0;
+/// For how many seconds one keeps watch until another takes over.
 const RELIEVED: f32 = 40.0;
 /// How many blocks closer that has to come before the flock leaves, and how many seconds after it was last noticed they
 /// calm down.
@@ -342,6 +342,14 @@ impl World {
         })
     }
 
+    /// The nearest water around a place, as the middle of a flock may be ashore, or its water frozen just there.
+    fn water_near(&self, at: Flat) -> Option<Point> {
+        let around =
+            |far: i32| (0..LOOKS).map(move |i| at + Vec2::from_angle(i as f32 / LOOKS as f32 * TAU) * (far * 2) as f32);
+        let mut places = std::iter::once(at).chain((1..=(MOVES.1 / 2.0) as i32).flat_map(around));
+        places.find_map(|at| self.place_to_float(at))
+    }
+
     /// Other water that geese from here go to for a swim, if there's any: with land between. All flocks around prefer the same,
     /// so that who watches them learns where to wait.
     fn other_water(&self, from: Point, suits: impl Fn(Point) -> bool) -> Option<Point> {
@@ -548,7 +556,7 @@ impl Raft {
             scared: heard.or_else(|| fears().max_by(|a, b| a.0.total_cmp(&b.0))),
             seen: match self.sentry.and_then(|tag| geese.get(&tag)).filter(|g| g.flight.is_none()) {
                 Some(sentry) => {
-                    let all = sentry.hears_all_so_well(threats, WATCHES);
+                    let all = sentry.notices_all(threats);
                     all.map(|c| (c.who, c.pos, c.pos.distance(sentry.pos))).collect()
                 }
                 None => Vec::new(),
@@ -886,7 +894,8 @@ impl Sim {
             &*raft
         });
         let scared = down.is_some_and(|raft| raft.fear > 0.0 || raft.flies_to.is_some());
-        if let Some(raft) = down.filter(|raft| !flock.gives_up() && raft.at.distance(goal) > JOINS) {
+        let left = |raft: &&Raft| raft.flies_to.is_some() || raft.at.distance(goal) > JOINS;
+        if let Some(raft) = down.filter(left).filter(|_| !flock.gives_up()) {
             flock.goal = Some(raft.at);
             flock.around = flock.around.min(TAU / 2.0);
             return;
@@ -903,8 +912,8 @@ impl Sim {
         if goose.flight.is_none() && flock.gives_up() {
             goose.flight = self.landing_spot(goal).and_then(|spot| goose.plan_flight(&self.world, spot));
         }
-        if goose.flight.is_none() && !flock.gives_up() {
-            // It tries again from elsewhere.
+        if goose.flight.is_none() && flock.around < LAST_ROUNDS * TAU {
+            // It tries again from elsewhere: someone may see it, so it can't just be there.
             return flock.geese.push(goose);
         }
         self.put_down(goose, goal, flock);
@@ -979,7 +988,7 @@ impl Sim {
                 regions.zip(herd).is_none_or(|(regions, herd)| regions.left_behind(herd, to.xz()).is_none())
             };
             let goal = match home {
-                Some(home) => self.world.place_to_float(home.xz()).filter(|home| suits(*home)),
+                Some(home) => self.world.water_near(home.xz()).filter(|home| suits(*home)),
                 None => self.world.other_water(middle, suits),
             };
             let Some(goal) = goal else { return };
@@ -1444,6 +1453,52 @@ mod tests {
         sim.fly_out();
         let outing = sim.animals.rafts[0].outing;
         assert!(sim.animals.flocks.is_empty() && outing.home == home && outing.thought.is_some());
+    }
+
+    #[test]
+    fn a_home_that_is_ashore_is_at_the_water_near_it() {
+        let mut sim = crate::made::sim(1, 1);
+        let home = sim.player.pos;
+        assert!(sim.world.water_near(home.xz()).is_none());
+        let p = home.floor().as_ivec3() - IVec3::Y;
+        for (x, z) in (4..=7).flat_map(|x| (-2..=2).map(move |z| (x, z))) {
+            sim.world.set(p + IVec3::new(x, 0, z), Block::Water);
+        }
+        assert!(sim.world.place_to_float(home.xz()).is_none());
+        let far = sim.world.water_near(home.xz()).unwrap().xz().distance(home.xz());
+        assert!((3.0..9.0).contains(&far), "{far}");
+    }
+
+    #[test]
+    fn the_rest_of_a_flock_follow_those_that_flee_however_near_that_is() {
+        let mut sim = crate::made::sim(1, 1);
+        let goal = sim.player.pos;
+        let to = goal + Vec3::X * (FLEES.0 + 1.0);
+        let mut flock = Flock::new(vec![goose_at(1, 0.0)], goal, Vec2::X, SPEED, Some(goal));
+        flock.down = Some(1);
+        let raft = Raft::new(1, vec![2], goal, 0);
+        sim.animals.rafts = vec![Raft { at: to, ..raft }];
+        sim.send_one_down(&mut flock);
+        assert!(flock.goal == Some(goal), "it only moves on a bit");
+        sim.animals.rafts[0].flies_to = Some(to);
+        sim.send_one_down(&mut flock);
+        assert!(flock.goal == Some(to));
+    }
+
+    #[test]
+    fn one_that_finds_no_way_down_stays_in_the_air_until_the_last_round() {
+        let mut sim = crate::made::sim(1, 1);
+        // In solid ground there's no way.
+        let goal = sim.player.pos;
+        let mut goose = goose_at(1, 0.0);
+        goose.pos = goal + Vec3::NEG_Y * 4.0;
+        let mut flock = Flock::new(vec![goose], goal, Vec2::X, SPEED, Some(goal));
+        flock.around = MOST_ROUNDS * TAU;
+        sim.send_one_down(&mut flock);
+        assert_eq!((flock.geese.len(), sim.animals.all.len()), (1, 0));
+        (flock.around, flock.until_next) = (LAST_ROUNDS * TAU, 0.0);
+        sim.send_one_down(&mut flock);
+        assert_eq!((flock.geese.len(), sim.animals.all.len()), (0, 1));
     }
 
     #[test]
