@@ -1560,7 +1560,7 @@ mod tests {
                 let mut animal = Animal::at(kind, Vec3::Y * 100.0);
                 (animal.life.age, animal.life.tame, animal.asleep) = (age, true, asleep);
                 let mut out = Vec::new();
-                paint_one(&mut out, &sim, &Lights::default(), &animal, 1.0);
+                paint_one(&mut out, &sim, &Lights::default(), &animal, 0.0, 1.0);
                 let drawn = out.iter().map(|v| v.pos[1]).fold(f32::MIN, f32::max);
                 let top = outline(&sim, &animal, 1.0).0.raw().y;
                 assert!((top - drawn).abs() < 0.02, "{kind:?}, {age} days old, asleep: {asleep}: {top}, not {drawn}");
