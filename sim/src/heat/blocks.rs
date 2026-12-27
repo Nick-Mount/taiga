@@ -121,7 +121,7 @@ pub(super) fn cells(from: i32, to: i32) -> impl Iterator<Item = IVec3> {
 }
 
 /// The heat of blocks, wherever it's simulated.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Blocks {
     /// Simulate all land around rooms and fires, whether or not heat gets there: see `full.rs`.
     pub(super) is_full: bool,
@@ -131,7 +131,7 @@ pub(super) struct Blocks {
 }
 
 /// A sweep that's under way. Everything in it is by section.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Sweep {
     /// Those whose turn is still to come, and how many have it in each tick.
     left: Vec<IVec3>,

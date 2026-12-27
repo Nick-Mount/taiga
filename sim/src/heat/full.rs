@@ -3,20 +3,22 @@
 //! changes nothing in the world. `sim/examples/heat.rs` does this in a saved world.
 
 use super::Heat;
-use super::blocks::cells;
+use super::blocks::{cells, is_noticeable};
 use super::passing::material;
 use crate::chunk::SIZE;
-use crate::{ChunkPos, Sim, World};
+use crate::{ChunkPos, Sim, Weather, World};
 use glam::IVec3;
 
 /// How far off heat is from what it would be with nothing left out, in degrees.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Off {
-    /// How many rooms there are, and how far off the air in those is: on average, and at most.
+    /// How many rooms there are, how many of those only one of the two simulates, and how far off the air in all of them is: on
+    /// average, and at most.
     pub rooms: usize,
+    pub rooms_in_one: usize,
     pub air: f32,
     pub most_air: f32,
-    /// How far off the extra heat of blocks is: of the one that's the farthest off, and how many are by half a degree or more.
+    /// How far off the extra heat of blocks is: of the one that's the farthest off, and how many are noticeably off.
     pub most_block: f32,
     pub blocks_off: usize,
     /// How many cubes are simulated, and how many with nothing left out.
@@ -27,19 +29,24 @@ pub struct Off {
 impl Heat {
     /// The same, as warm as it is now, with nothing left out from now on.
     fn to_full(&self) -> Self {
-        let mut full = Self::default();
-        (full.blocks.is_full, full.blocks.sections) = (true, self.blocks.sections.clone());
+        let mut full = self.clone();
+        full.blocks.is_full = true;
         full
     }
 
-    fn off_from(&self, full: &Self, world: &World) -> Off {
+    fn off_from(&self, full: &Self, world: &World, weather: &Weather) -> Off {
         let is_loaded = |s: &&IVec3| world.chunk(ChunkPos::new(s.x, s.z)).is_some();
         let count = |heat: &Self| heat.blocks.sections.keys().filter(is_loaded).count();
         let mut off = Off { cubes: count(self), all_cubes: count(full), ..Off::default() };
-        for room in self.rooms() {
-            let same = room.cells.iter().next().and_then(|&p| full.room_temperature(p));
-            let Some(air) = same.map(|t| (t - room.temperature).abs()) else { continue };
+        let only_full = full.rooms().iter().filter(|r| r.cells.iter().all(|&p| self.room_temperature(p).is_none()));
+        for room in self.rooms().iter().chain(only_full) {
+            let Some(&p) = room.cells.iter().next() else { continue };
+            let is_in_both = [self, full].iter().all(|heat| heat.room_temperature(p).is_some());
+            let [ours, theirs] =
+                [self, full].map(|heat| heat.room_temperature(p).unwrap_or_else(|| world.unheated(weather, p)));
+            let air = (ours - theirs).abs();
             off.rooms += 1;
+            off.rooms_in_one += usize::from(!is_in_both);
             off.air += air;
             off.most_air = off.most_air.max(air);
         }
@@ -52,7 +59,7 @@ impl Heat {
                 // Not how warm they are: what isn't simulated doesn't get warm in the sun, wherever that is.
                 let by = (self.blocks.extra_at(p) - full.blocks.extra_at(p)).abs();
                 off.most_block = off.most_block.max(by);
-                off.blocks_off += usize::from(by >= 0.5);
+                off.blocks_off += usize::from(is_noticeable(by));
             }
         }
         off
@@ -60,14 +67,15 @@ impl Heat {
 }
 
 impl Sim {
-    /// From now on, also work out heat with nothing left out.
+    /// From now on, also work out heat with nothing left out, and go on also when the player is dead.
     pub fn check_heat(&mut self) {
+        self.goes_on = true;
         self.full_heat = Some(Box::new(self.heat.to_full()));
     }
 
     /// How far off heat is from that, if it's being worked out.
     pub fn heat_off(&self) -> Option<Off> {
-        self.full_heat.as_ref().map(|full| self.heat.off_from(full, &self.world))
+        self.full_heat.as_ref().map(|full| self.heat.off_from(full, &self.world, &self.weather()))
     }
 }
 
@@ -92,7 +100,7 @@ mod tests {
             sim.pass_heat(HEAT_TICKS as f32 * TICK);
         }
         let off = sim.heat_off().expect("it's worked out");
-        assert!(off.rooms > 0 && off.cubes < off.all_cubes, "{off:?}");
+        assert!(off.rooms > 0 && off.rooms_in_one == 0 && off.cubes < off.all_cubes, "{off:?}");
         assert!(off.most_air < 0.5 && off.most_block < 1.0, "{off:?}");
     }
 }

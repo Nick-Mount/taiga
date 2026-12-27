@@ -324,7 +324,7 @@ type Stamps = Vec<(ChunkPos, Option<u64>)>;
 
 /// What's a room and what isn't, so that it isn't asked again until something around there changes. Animals stay around the
 /// same places for long, and wherever one goes in the same air, that's the same room, or isn't one either.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Surveys {
     /// By number.
     all: HashMap<u32, Surveyed>,
@@ -334,6 +334,7 @@ pub(super) struct Surveys {
 }
 
 /// The cells of a room, or those that `survey` came through before it knew that they aren't one.
+#[derive(Clone)]
 struct Surveyed {
     cells: PlaceSet<IVec3>,
     /// If it's a room.

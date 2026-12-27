@@ -15,14 +15,17 @@ fn main() -> Result<(), String> {
     let mut sim = worlds::read(path.as_ref(), LOAD_RADIUS)?;
     sim.set_up_animals(&Progress::default()).expect("nobody cancels it");
     sim.check_heat();
-    println!("seconds  rooms  air off by: average, most  blocks off by: most, how many by 0.5  cubes, of all");
+    println!(
+        "seconds  rooms, in only one  air off by: average, most  blocks off by: most, how many noticeably  cubes, of all"
+    );
     for round in 1..=rounds {
         (0..(ROUND * TICK_RATE) as usize).for_each(|_| sim.tick(&Input::default()));
         let off = sim.heat_off().expect("it's checked");
         println!(
-            "{:7} {:6} {:20.2} {:5.2} {:21.2} {:16} {:6} {:7}",
+            "{:7} {:6} {:13} {:19.2} {:5.2} {:21.2} {:16} {:6} {:7}",
             round as f32 * ROUND,
             off.rooms,
+            off.rooms_in_one,
             off.air,
             off.most_air,
             off.most_block,

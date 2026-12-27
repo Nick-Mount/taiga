@@ -121,6 +121,7 @@ impl Here {
 }
 
 /// How warm it is around the players.
+#[derive(Clone)]
 pub struct Heat {
     /// Those with players, or anything else that gives off heat, in them, and those still warm from that.
     rooms: Rooms,
