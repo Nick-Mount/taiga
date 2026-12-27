@@ -44,13 +44,15 @@ impl Sim {
         self.past.0.push_back(then);
     }
 
-    /// From where they were so many ticks ago to where someone is now. Nowhere, if that isn't known.
+    /// From where they were so many ticks ago to where someone is now. If that isn't known of an animal, it went on as it does.
     pub(crate) fn moved_since(&self, who: Victim, ago: u32) -> Vec3 {
         let Some(then) = self.past.ago(ago).filter(|_| ago > 0) else { return Vec3::ZERO };
         let moved = match who {
             Victim::Animal(i) => {
                 let animal = &self.animals.all[i];
-                then.animals.get(&animal.tag).map(|was| animal.pos - *was)
+                // Geese that were just taken out of their flock weren't among those.
+                let was = then.animals.get(&animal.tag);
+                Some(was.map_or_else(|| flown_since(animal.velocity, ago), |was| animal.pos - *was))
             }
             Victim::Player(id) => {
                 let was = then.players.iter().find(|p| p.0 == id).map(|p| p.1);
@@ -85,6 +87,20 @@ mod tests {
         let since = |ago: u32| sim.moved_since(Victim::Animal(0), ago).x;
         assert_eq!([0, 1, 8, MOST].map(since), [0.0, 0.125, 1.0, MOST as f32 * 0.125]);
         assert_eq!(since(MOST + 1), 0.0);
+    }
+
+    #[test]
+    fn a_goose_that_flies_by_is_hit_where_it_was_seen() {
+        let mut sim = made::sim(1, 1);
+        (0..20).for_each(|_| sim.remember());
+        let seen = sim.player.pos + Vec3::Y * 30.0;
+        let mut goose = Animal::at(Kind::Goose, seen);
+        goose.velocity = Vec3::X * 12.0;
+        goose.pos += flown_since(goose.velocity, 15);
+        sim.animals.flocks = vec![crate::geese::Flock::seen(vec![goose])];
+        let middle = seen + Vec3::Y * 0.3;
+        let hit = sim.hit_between(middle + Vec3::NEG_Z * 3.0, middle + Vec3::Z * 3.0, 15, |_, _| false);
+        assert!(matches!(hit, Some((Victim::Animal(_), _))));
     }
 
     #[test]

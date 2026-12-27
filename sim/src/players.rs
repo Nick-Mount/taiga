@@ -654,7 +654,7 @@ impl Sim {
         if let Some(last) = steps.last() {
             self.told_uses = last.went.is_some();
         }
-        self.blows = steps.iter().filter_map(|step| step.blow).collect();
+        self.blows = self.told_blows(&steps);
         self.uses = steps.iter().filter_map(|step| Some((step.used?, step.went?.0))).collect();
         if self.walks() {
             for step in steps {

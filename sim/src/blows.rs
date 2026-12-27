@@ -4,7 +4,7 @@
 use crate::damage::Victim;
 use crate::hands::HIT_INTERVAL;
 use crate::item::Item;
-use crate::players::Motion;
+use crate::players::{Motion, Step};
 use crate::{Input, Sim, TICK, hindsight};
 use serde::{Deserialize, Serialize};
 
@@ -112,6 +112,8 @@ pub(crate) fn go_on(swing: Option<f32>) -> Option<f32> {
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Blow {
     pub(crate) what: What,
+    /// The slot in hand: they may have changed it since.
+    slot: usize,
     yaw: f32,
     pitch: f32,
 }
@@ -180,7 +182,12 @@ impl Sim {
             self.hands.arm.until_next_hit = HIT_INTERVAL;
             self.hands.arm.both_swing = self.inventory.second_knife().is_some();
         }
-        let blow = what.map(|what| Blow { what, yaw: self.player.yaw, pitch: self.player.pitch });
+        let blow = what.map(|what| Blow {
+            what,
+            slot: self.inventory.selected(),
+            yaw: self.player.yaw,
+            pitch: self.player.pitch,
+        });
         Moved { aims: aims_with.is_some(), digs, victim, blow }
     }
 
@@ -212,18 +219,26 @@ impl Sim {
         }
     }
 
-    /// The same for what the player's client said.
+    /// What the player's client says that they did in these steps, but for hits that come too often. That goes by steps, as a
+    /// tick can take many at once, or none.
+    pub(crate) fn told_blows(&mut self, steps: &[Step]) -> Vec<Told> {
+        let owes = &mut self.hands.owes;
+        let may = |step: &Step| {
+            *owes = (*owes - TICK).max(0.0);
+            let told = step.blow?;
+            if told.blow.what == What::Strike {
+                *owes = hits_again(*owes)?;
+            }
+            Some(told)
+        };
+        steps.iter().filter_map(may).collect()
+    }
+
+    /// The same as `deal` for what the player's client said.
     pub(crate) fn deal_told(&mut self) {
-        self.hands.owes = (self.hands.owes - TICK).max(0.0);
         for Told { blow, from, ago } in std::mem::take(&mut self.blows) {
             let is_right = match blow.what {
-                What::Strike => match hits_again(self.hands.owes) {
-                    Some(owes) => {
-                        self.hands.owes = owes;
-                        true
-                    }
-                    None => false,
-                },
+                What::Strike => true,
                 What::Throw(item) => item.is_spear(),
                 What::Shoot(drawn) => (0.0..=1.0).contains(&drawn) && self.inventory.count(Item::Bow) > 0,
             };
@@ -231,7 +246,10 @@ impl Sim {
                 continue;
             }
             let from = if from.is_near(self.player.pos) { from } else { Motion::of(&self.player) };
+            let now = self.inventory.selected();
+            self.inventory.select(blow.slot);
             self.standing(from, (blow.yaw, blow.pitch), |sim| sim.deal(&blow, ago.min(hindsight::MOST)));
+            self.inventory.select(now);
         }
     }
 }
@@ -239,6 +257,51 @@ impl Sim {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::animals::Kind;
+    use crate::{Animal, made};
+
+    /// What a client says in so many steps, with a hit every so many, by which slot is in hand.
+    fn hits(steps: usize, every: usize, slot: usize) -> Vec<Step> {
+        let blow = Blow { what: What::Strike, slot, yaw: 0.0, pitch: 0.0 };
+        let from = Motion::of(&crate::Player::at(glam::Vec3::ZERO));
+        let step = |i: usize| {
+            let blow = i.is_multiple_of(every).then_some(Told { blow, from, ago: 0 });
+            Step { input: Input::default(), went: None, used: None, blow }
+        };
+        (0..steps).map(step).collect()
+    }
+
+    #[test]
+    fn hits_count_however_many_steps_a_tick_takes() {
+        let all = hits(300, 30, 0);
+        for at_once in [1, 2, 60, 300] {
+            let mut sim = made::sim(1, 1);
+            let told = all.chunks(at_once).map(|steps| sim.told_blows(steps).len()).sum::<usize>();
+            assert_eq!(told, 10, "{at_once} steps in a tick");
+        }
+        assert!(made::sim(1, 1).told_blows(&hits(300, 5, 0)).len() <= 11);
+    }
+
+    #[test]
+    fn a_hit_is_with_what_was_in_hand_then() {
+        let hurts = |slot: usize| {
+            let mut sim = made::sim(1, 1);
+            sim.inventory = crate::Inventory::default();
+            sim.inventory.add(Item::Spear, 1);
+            let mut deer = Animal::at(Kind::Deer, sim.player.pos + glam::Vec3::X * 2.0);
+            deer.tag = 7;
+            sim.player.look_at(deer.middle());
+            sim.animals.all = vec![deer];
+            let (yaw, pitch) = (sim.player.yaw, sim.player.pitch);
+            let blow = Blow { what: What::Strike, slot, yaw, pitch };
+            sim.blows = vec![Told { blow, from: Motion::of(&sim.player), ago: 0 }];
+            sim.inventory.select(1);
+            sim.deal_told();
+            assert_eq!(sim.inventory.selected(), 1);
+            Kind::Deer.health() - sim.animals.all[0].health
+        };
+        assert!(hurts(0) > hurts(1) && hurts(1) > 0.0);
+    }
 
     #[test]
     fn hits_can_be_told_of_unevenly_but_not_more_often() {

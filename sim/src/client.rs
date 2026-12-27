@@ -164,7 +164,9 @@ impl Seen {
         if !self.unheard.is_empty() {
             let mut own = Own::of(&self.sim);
             for (_, action) in &self.unheard {
-                if !(stays && matches!(action, Action::Step { .. })) {
+                // The arm wasn't put back, and may be raised again since it was lowered.
+                let is_done = stays && matches!(action, Action::Step { .. }) || *action == Action::LowerHands;
+                if !is_done {
                     self.sim.foresee(action);
                 }
                 if let Action::Step { went, used: Some(used), .. } = action {
@@ -1760,6 +1762,29 @@ mod tests {
             .map(|(delay, stalls)| (delay, stalls, spear_a_deer(delay, stalls)));
         // It flies 28 blocks a second, evenly, also once the server tells of it.
         assert!(all.iter().all(|(_, _, (after, far, hit))| *after < 0.04 && *far < 1.0 && *hit), "{all:?}");
+    }
+
+    #[test]
+    fn a_spear_is_raised_right_after_it_was_lowered() {
+        let mut sim = calm();
+        sim.inventory = Inventory::default();
+        sim.inventory.add(Item::Spear, 1);
+        let mut test = Test::new(sim);
+        test.tick(Input::default());
+        let dig = |test: &mut Test| {
+            let step = test.seen.step(Input { dig: true, ..Input::default() });
+            test.seen.act(step);
+        };
+        test.seen.act(Action::LowerHands);
+        dig(&mut test);
+        assert!(test.seen.hands.takes_aim());
+        // The server hasn't heard of any of that.
+        test.learn();
+        assert!(test.seen.hands.takes_aim());
+        dig(&mut test);
+        test.seen.act(Action::LowerHands);
+        test.learn();
+        assert!(!test.seen.hands.takes_aim());
     }
 
     #[test]
