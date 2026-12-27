@@ -325,7 +325,12 @@ saved! {
     /// A seat or a crate.
     Fitting { seat: bool, loaded: Option<Loaded>, }
     Dropped { item: Name, rot: f32, count: u32, pos: DVec3, age: f32, worn: u32, points: Option<Vec3>, }
-    Heat { section: IVec3, temperatures: Vec<u32>, }
+    Heat {
+        section: IVec3,
+        temperatures: Vec<u32>,
+        /// How much of those is because of rooms and fires. Empty in older saves.
+        extra: Vec<i32>,
+    }
 
     /// In a room, with the cells of that, those where the smoke is, and how many blocks of air of it there are.
     Smoke { room: Vec<IVec3>, smoky: Vec<IVec3>, amount: f32, }
