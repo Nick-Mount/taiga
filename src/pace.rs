@@ -36,6 +36,13 @@ impl Pace {
         self.touched = Some(Instant::now());
     }
 
+    /// The player holds something down, which sends no events by itself. Not if they've gone to another window.
+    pub fn hold(&mut self) {
+        if self.touched.is_some() {
+            self.touch();
+        }
+    }
+
     pub fn hear(&mut self, event: &WindowEvent) {
         match event {
             WindowEvent::Focused(false) => self.touched = None,
@@ -96,7 +103,13 @@ mod tests {
         // Someone may only watch for a while.
         assert!(!pace.may_be_hidden(now + UNTOUCHED / 2));
         assert!(pace.may_be_hidden(now + UNTOUCHED * 2));
+        // Digging on for long.
+        pace.touched = now.checked_sub(UNTOUCHED * 2).or(Some(now));
+        pace.hold();
+        assert!(!pace.may_be_hidden(now));
         pace.hear(&WindowEvent::Focused(false));
+        assert!(pace.may_be_hidden(now));
+        pace.hold();
         assert!(pace.may_be_hidden(now));
         pace.hear(&WindowEvent::Focused(true));
         assert!(!pace.may_be_hidden(now));
