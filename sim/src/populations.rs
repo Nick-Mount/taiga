@@ -330,11 +330,12 @@ impl Populations {
         eats_most(kind).and_then(|food| regions.left_at(at, food)).unwrap_or(nowhere)
     }
 
-    /// A real animal ate food with so many kcal. What's gone is what it got from that.
-    pub(crate) fn eaten(&mut self, kind: Kind, at: Point, food: Option<Food>, kcal: f32) {
-        if let (Some(regions), Some(food)) = (&mut self.regions, food) {
-            regions.eaten_at(at.xz(), food, kcal * kind.species().efficiency);
-        }
+    /// A real animal eats up to so many kcal of what its kind eats that isn't really there. Returns how much it got. What's
+    /// gone is what it gets from that.
+    pub(crate) fn take_food(&mut self, kind: Kind, at: Flat, kcal: f32) -> f32 {
+        let (Some(regions), Some(food)) = (&mut self.regions, eats_most(kind)) else { return kcal };
+        let uses = kind.species().efficiency;
+        regions.eaten_at(at, food, kcal * uses) / uses
     }
 
     /// How many more of a kind there'd be in a day somewhere for each there is, once that's known.

@@ -212,6 +212,11 @@ impl Block {
         self.crop_state().is_some_and(|c| c.1 == STATES - 2)
     }
 
+    /// Whether animals eat it.
+    pub(crate) fn is_edible_crop(self) -> bool {
+        self.is_crop() && !self.is_frozen_crop()
+    }
+
     fn is_frozen_crop(self) -> bool {
         self.crop_state().is_some_and(|c| c.1 == STATES - 1)
     }
@@ -356,16 +361,10 @@ impl Sim {
         self.crops.insert(p, Crop { sown, ..Crop::default() });
     }
 
-    /// An animal eats a crop.
-    pub(crate) fn eat_crop(&mut self, p: IVec3) {
-        let left = self.world.left_without(p);
-        self.world.set(p, left);
-    }
-
     /// The crops around here that an animal would eat.
     pub(crate) fn crops_near(&self, pos: Point, within: f32) -> impl Iterator<Item = IVec3> {
         let distance = move |p: &IVec3| pos.distance(center(*p));
-        let edible = |p: &IVec3| self.world.at(*p).is_some_and(|b| b.is_crop() && !b.is_frozen_crop());
+        let edible = |p: &IVec3| self.world.at(*p).is_some_and(Block::is_edible_crop);
         let here = pos.floor().as_ivec3();
         self.crops.keys().copied().filter(move |p| distance(p) < within && edible(p)).map(move |p| near(p, here))
     }
