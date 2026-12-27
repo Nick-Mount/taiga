@@ -749,7 +749,9 @@ impl Sim {
         let mine = |a: &Animal| passes(a) || bolt.by.as_ref().is_some_and(|by| by.who == Who::Animal(a.tag()));
         let who = self.hit_between(from, to, |sim, who| who.as_animal().is_some_and(|i| mine(&sim.animals.all[i])));
         let stops = |p: IVec3| self.world.at(p).is_none_or(|b| b.is_solid() && !b.is_leaves() || b.is_water());
-        let stops = |p: IVec3| stops(p) || self.world.snow_at(p).is_some_and(|s| s.0 >= 4);
+        let stops = |p: IVec3| {
+            stops(p) || self.world.snow_at(p).is_some_and(|s| s.0 >= 4) || self.world.has_ice_between(p, from, to)
+        };
         let ground = march(from, direction, far).find(|s| stops(s.pos)).map(|s| (s.enters, s.pos, s.front));
         let hit = who.filter(|w| ground.is_none_or(|g| w.1 <= g.0));
         let Some(at) = hit.map(|h| h.1).or(ground.map(|g| g.0)) else {

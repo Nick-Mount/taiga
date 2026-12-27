@@ -9,7 +9,7 @@ use crate::rails::{RAIL, Route, Track};
 use crate::signs::Sign;
 use crate::torches::TorchKind;
 use crate::water::FULL;
-use crate::{Berry, Block, Bush, World};
+use crate::{Berry, Block, Bush, Point, World};
 use glam::{IVec3, Mat3, Vec2, Vec3};
 use std::f32::consts::TAU;
 
@@ -97,6 +97,13 @@ impl World {
         // The block in the ice has to come out first.
         aimed_at.extend(self.ice_shape(p));
         aimed_at
+    }
+
+    /// Whether the ice around the block in a cell is in the way from one point to another. Whoever stands on it has their
+    /// feet in that cell, but over the ice.
+    pub(crate) fn has_ice_between(&self, p: IVec3, from: Point, to: Point) -> bool {
+        let hit = |ice: Part| ice.hit(from, (to - from).normalize_or_zero());
+        self.ice_shape(p).and_then(hit).is_some_and(|hit| hit.0 <= from.distance(to))
     }
 
     /// The ice around the block in a cell, if there's some that carries.

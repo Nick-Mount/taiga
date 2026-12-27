@@ -379,7 +379,9 @@ impl Sim {
     /// like a slab.
     fn bees_get_to(&self, hive: Point, at: Point) -> bool {
         let ends = [hive, at].map(|end| end.floor().as_ivec3());
-        let stops = |p: IVec3| !ends.iter().any(|end| same(*end, p)) && self.world.at(p).is_none_or(Block::is_solid);
+        let is_solid = |p: IVec3| self.world.at(p).is_none_or(Block::is_solid);
+        let is_end = |p: IVec3| ends.iter().any(|end| same(*end, p));
+        let stops = |p: IVec3| !is_end(p) && is_solid(p) || self.world.has_ice_between(p, hive, at);
         !march(hive, (at - hive).normalize_or_zero(), hive.distance(at)).any(|step| stops(step.pos))
     }
 
