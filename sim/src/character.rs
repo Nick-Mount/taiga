@@ -1,5 +1,6 @@
-//! What a player is called and looks like, as they chose. It goes with them from world to world, so worlds don't save it:
-//! their client says it whenever they come, or change it.
+//! What a player is called and looks like, as they chose. It goes with them from world to world, so worlds don't save
+//! what they look like, and only what they're called, for their public waypoints: their client says it whenever they come, or
+//! change it.
 
 use serde::{Deserialize, Serialize};
 

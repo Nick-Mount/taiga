@@ -591,7 +591,7 @@ mod tests {
     use crate::news::{NewsKnown, Roll, Teller};
     use crate::server::Host;
     use crate::server::{HERE, Heard, MAX_BEHIND, Server};
-    use crate::{Block, ChunkPos, Guard, Item, Move, Rules, UNNAMED, climate, made};
+    use crate::{Block, ChunkPos, Guard, Item, Move, Rules, Theirs, UNNAMED, climate, made};
     use glam::{Vec2, Vec3};
     use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
     use std::time::Instant;
@@ -1018,6 +1018,7 @@ mod tests {
             Action::Move(Move::Craft { recipe: usize::MAX, all: true }),
             Action::ThrowFrom { slot: crate::CHEST_FROM, all: true },
             Action::SetSign(3, crate::Sign::ALL[0]),
+            Action::SetPublic(0, true),
             Action::RemoveWaypoint(0),
             Action::RemoveDeath(IVec2::ZERO),
             Action::Respawn,
@@ -2255,6 +2256,16 @@ mod tests {
             all.iter().all(|c| c.others().count() == 2 && c.world.chunk(ChunkPos::containing(c.player.pos)).is_some())
         });
         a.act(Action::AddWaypoint(Waypoint::new(IVec2::new(3, 4))));
+        a.act(Action::AddWaypoint(Waypoint::new(IVec2::new(50, 60))));
+        a.act(Action::SetPublic(1, true));
+        a.act(Action::Become(Character { name: "Ida".into(), ..Character::default() }));
+        // Everyone sees that one, from now on.
+        let shown =
+            Theirs { by: "Ida".into(), waypoint: Waypoint { public: true, ..Waypoint::new(IVec2::new(50, 60)) } };
+        let sees = |client: &Client| client.theirs == [shown.clone()];
+        play_all(&mut [&mut host, &mut a, &mut b], IDLE, |all| sees(all[0]) && sees(all[2]));
+        assert!(a.theirs.is_empty());
+        let marks = a.waypoints.clone();
         a.act(Action::Move(Move::Select(4)));
         let from = a.player.pos;
         play_all(&mut [&mut host, &mut a, &mut b], Some(WALK), |all| all[1].player.pos.distance(from) > 3.0);
@@ -2263,9 +2274,10 @@ mod tests {
         // Whoever leaves is gone for the others.
         drop(a);
         play_all(&mut [&mut host, &mut b], IDLE, |all| all.iter().all(|c| c.others().count() == 1));
+        assert!(sees(&host) && sees(&b));
         let mut a = friend(11);
         assert!(a.player.pos.distance(at) < 1.0, "{} from {at}", a.player.pos);
-        assert!(a.waypoints == [Waypoint::new(IVec2::new(3, 4))] && a.inventory.selected() == 4);
+        assert!(a.waypoints == marks && a.inventory.selected() == 4);
         assert!(
             a.vitals.food <= food && a.vitals.food > food - 2.0 && b.waypoints.is_empty() && host.waypoints.is_empty()
         );
@@ -2281,9 +2293,9 @@ mod tests {
         assert!(Client::join("127.0.0.1", &key(11), UNNAMED, None).is_err());
         let mut host = Client::start(Start::Load(file), 1, UNNAMED).unwrap();
         host.open();
-        play_all(&mut [&mut host], IDLE, |all| all[0].opened().is_some());
+        play_all(&mut [&mut host], IDLE, |all| all[0].opened().is_some() && sees(all[0]));
         let a = friend(11);
-        assert!(a.player.pos.distance(at) < 1.0 && a.waypoints.len() == 1, "{} from {at}", a.player.pos);
+        assert!(a.player.pos.distance(at) < 1.0 && a.waypoints == marks, "{} from {at}", a.player.pos);
         drop((host, a));
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -2298,7 +2310,7 @@ mod tests {
     }
 
     fn serve_at(port: u16, start: Start, guard: Guard) -> (Host, String) {
-        let host = Host::start(start, 2, port, guard, None).unwrap();
+        let host = Host::start(start, 2, port, guard, crate::MOST_PUBLIC, None).unwrap();
         host.ready().unwrap();
         let port = host.address.rsplit_once(':').unwrap().1.to_string();
         (host, format!("127.0.0.1:{port}"))

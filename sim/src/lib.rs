@@ -221,7 +221,7 @@ pub use sound::{Material, Noise, Sound};
 pub use store::Store;
 pub use stress::{Creak, FallingBlock};
 pub use vitals::Vitals;
-pub use waypoints::{MAX_NAME, Sign, Waypoint};
+pub use waypoints::{MAX_NAME, MOST_PUBLIC, Sign, Theirs, Waypoint};
 pub use world::World;
 
 use crate::damage::Damage;
@@ -357,6 +357,10 @@ pub struct Sim {
     bed: Option<IVec3>,
     /// What the player marked on the map.
     pub waypoints: Vec<Waypoint>,
+    /// How many of those can be public, for each player.
+    pub most_public: u32,
+    /// The public ones of others. Only a client has them here.
+    pub theirs: Vec<Theirs>,
     /// Where the player died, along x and z.
     pub deaths: Vec<IVec2>,
     /// How often they did. They can take those off the map, but this stays.
@@ -534,6 +538,8 @@ impl Sim {
             sleep,
             bed,
             waypoints,
+            most_public: MOST_PUBLIC,
+            theirs: Vec::new(),
             deaths,
             times_died,
             steps,

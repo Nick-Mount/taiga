@@ -156,6 +156,8 @@ pub struct Options {
     zoom_out: u32,
     /// What's marked on it, and which of those is being edited.
     waypoints: Vec<Waypoint>,
+    friends_waypoints: Vec<Waypoint>,
+    public_waypoints: usize,
     edit_waypoint: Option<usize>,
     /// What they are, where, which way they look, in degrees, how healthy they are, 0 to 1, and how many seconds
     /// ago they were hit. Then how high, if it isn't on the ground.
@@ -239,6 +241,13 @@ pub struct Options {
 /// So many numbers, with commas in between.
 fn numbers<T: std::str::FromStr, const N: usize>(s: &str) -> Option<[T; N]> {
     s.split(',').map(|n| n.parse().ok()).collect::<Option<Vec<_>>>()?.try_into().ok()
+}
+
+/// Like `10,-20,house,Home`.
+fn waypoint(text: &str) -> Option<Waypoint> {
+    let [x, z, sign, name] = text.splitn(4, ',').collect::<Vec<_>>()[..] else { return None };
+    let at = glam::IVec2::new(x.parse().ok()?, z.parse().ok()?);
+    Some(Waypoint { sign: Sign::named(sign)?, name: name.into(), ..Waypoint::new(at) })
 }
 
 impl Options {
@@ -496,13 +505,19 @@ impl Options {
                 "--zoom-out" => options.zoom_out = value.parse().ok()?,
                 // Like `10,-20,house,Home;30,40,fish,`.
                 "--waypoints" => {
-                    let waypoint = |part: &str| {
-                        let [x, z, sign, name] = part.splitn(4, ',').collect::<Vec<_>>()[..] else { return None };
-                        let at = glam::IVec2::new(x.parse().ok()?, z.parse().ok()?);
-                        Some(Waypoint { at, sign: Sign::named(sign)?, name: name.into() })
-                    };
                     options.waypoints = value.split(';').map(waypoint).collect::<Option<_>>()?;
                 }
+                // The same, one of each friend in turn. Everyone sees them.
+                "--friends-waypoints" => {
+                    options.friends_waypoints = value.split(';').map(waypoint).collect::<Option<_>>()?;
+                }
+                // How many of the player's own everyone sees.
+                "--public-waypoints" => options.public_waypoints = value.parse().ok()?,
+                "--hide-waypoints" => match value.as_str() {
+                    "yours" => options.settings.switch(Setting::YourWaypoints),
+                    "others" => options.settings.switch(Setting::OthersWaypoints),
+                    _ => return None,
+                },
                 "--edit-waypoint" => options.edit_waypoint = Some(value.parse().ok()?),
                 "--cursor" => options.cursor = pair(value)?,
                 "--view-distance" => options.settings.set(Setting::ViewDistance, value.parse().ok()?),
@@ -523,7 +538,7 @@ impl Options {
                             Screen::Playing
                         }
                         "inventory" => Screen::Inventory(Open::default()),
-                        "map" => Screen::Map(Map::new(glam::Vec3::ZERO, glam::Vec2::ZERO)),
+                        "map" => Screen::Map(Map::new(glam::Vec3::ZERO, glam::Vec2::ZERO, Settings::default())),
                         // Of what's looked at.
                         "naming" => Screen::Naming(Naming::default()),
                         // The sign that's looked at.
@@ -1284,11 +1299,20 @@ pub fn take(options: &mut Options) {
         open.book.update(&sim.inventory, &hud::Layout::new((width, height)), open.cursor);
     }
     if let Some(Screen::Map(map)) = &mut options.hud {
-        *map = Map::new(sim.player.pos.raw(), options.cursor.into());
+        *map = Map::new(sim.player.pos.raw(), options.cursor.into(), options.settings);
         for _ in 0..options.zoom_out {
             map.zoom_out();
         }
         sim.waypoints.append(&mut options.waypoints);
+        (0..options.public_waypoints).for_each(|i| sim.act(&Action::SetPublic(i, true)));
+        for (n, waypoint) in options.friends_waypoints.iter().enumerate() {
+            let friend = PlayerId((n % options.friends.len().max(1)) as u128 + 1);
+            let place = |sim: &mut Sim| {
+                sim.act(&Action::AddWaypoint(waypoint.clone()));
+                sim.act(&Action::SetPublic(sim.waypoints.len() - 1, true));
+            };
+            sim.as_player(friend, place).expect("there are friends");
+        }
         if let Some(i) = options.edit_waypoint {
             map.edit(i);
         }

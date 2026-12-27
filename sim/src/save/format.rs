@@ -173,6 +173,8 @@ saved! {
         /// Where new players start.
         start: Option<IVec2>,
         ecology_time: Option<f64>,
+        /// What they're called, for others who see what they marked. Older saves don't say.
+        called: String,
         waypoints: Vec<Waypoint>,
         deaths: Vec<IVec2>,
         /// Older saves don't say.
@@ -244,6 +246,8 @@ saved! {
         bed: Option<IVec3>,
         inventory: Slots,
         selected: u32,
+        /// What they're called, for others who see what they marked. Older saves don't say.
+        called: String,
         waypoints: Vec<Waypoint>,
         deaths: Vec<IVec2>,
         /// Older saves don't say.
@@ -254,7 +258,7 @@ saved! {
     Slot { slot: u32, item: Name, count: u32, worn: u32, bait: Option<OldFood>, }
     /// Or bait on a fishing rod, which may be fresh.
     OldFood { item: Name, rot: f32, count: u32, }
-    Waypoint { at: IVec2, sign: Name, name: String, }
+    Waypoint { at: IVec2, sign: Name, name: String, public: bool, }
     Fire { at: IVec3, fuel: f32, }
     Engine { at: IVec3, way: IVec3, fuel: f32, }
     Torch { at: IVec3, kind: Name, left: f32, lit: bool, }

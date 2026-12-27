@@ -876,7 +876,7 @@ impl App {
 
     fn open_map(&mut self) {
         let cursor = self.let_go();
-        self.set_mode(hud::Screen::Map(Map::new(self.client.player.pos.raw(), cursor)));
+        self.set_mode(hud::Screen::Map(Map::new(self.client.player.pos.raw(), cursor, self.settings)));
     }
 
     /// Name the tame animal that's looked at, if the right button is for that now. Returns whether it is.
@@ -1168,6 +1168,14 @@ impl App {
     fn click_map(&mut self, pressed: bool) {
         let layout = self.layout();
         let (hud::Screen::Map(map), Some(layout)) = (&mut self.mode, layout) else { return };
+        if pressed && let Some(switch) = map.press_switch(&layout) {
+            self.settings = map.settings;
+            self.settings.switch(switch);
+            map.settings = self.settings;
+            self.apply_settings();
+            self.save_settings();
+            return;
+        }
         let action = if pressed {
             map.press_editor(&layout, &self.client).unwrap_or_else(|| {
                 map.press();
@@ -1679,7 +1687,7 @@ mod tests {
     /// A world elsewhere, and its address.
     fn elsewhere(password: Option<&str>) -> (Host, String) {
         let guard = Guard { password: password.map(String::from), ..Guard::default() };
-        let host = Host::start(Start::Made(1), 1, 0, guard, None).unwrap();
+        let host = Host::start(Start::Made(1), 1, 0, guard, taiga_sim::MOST_PUBLIC, None).unwrap();
         host.ready().unwrap();
         let address = format!("127.0.0.1:{}", host.address.rsplit_once(':').unwrap().1);
         (host, address)

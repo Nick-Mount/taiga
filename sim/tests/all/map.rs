@@ -11,7 +11,7 @@ use taiga_sim::{Action, Block, ChunkPos, Input, Sign, Sim, Waypoint};
 fn deaths_and_waypoints_are_saved() {
     let mut sim = common::new(3);
     sim.waypoints = vec![
-        Waypoint { at: IVec2::new(-5, 1200), sign: Sign::Fish, name: "Good ice, by the bend".into() },
+        Waypoint { at: IVec2::new(-5, 1200), sign: Sign::Fish, name: "Good ice, by the bend".into(), public: true },
         Waypoint { sign: Sign::House, ..Waypoint::new(IVec2::new(9, 9)) },
         Waypoint::new(IVec2::new(7, -8)),
     ];
