@@ -131,7 +131,7 @@ fn hang(out: &mut Vec<Vertex>, stored: &Stored, p: IVec3, along_x: bool, lit: Li
 fn bait(out: &mut Vec<Vertex>, stored: &Stored, p: IVec3, lit: Lit) {
     let item = if stored.pile.rotten() > 0 { stored.item.gone_bad() } else { stored.item };
     let model = Model::of(item);
-    let turn = Mat3::from_rotation_y(hash01(0xBA17, p.x * 31 + p.y, p.z) * TAU) * Mat3::from_rotation_x(-FRAC_PI_2);
+    let turn = Mat3::from_rotation_y(0.6) * Mat3::from_rotation_x(-FRAC_PI_2);
     let scale = Vec3::new(0.34, 0.34, 0.07 / model.size.z);
     let at = p.as_vec3() + Vec3::new(0.5, 0.04, 0.5);
     model.paint(out, lit, |v| at + turn * (v * scale));
