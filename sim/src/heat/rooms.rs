@@ -47,6 +47,9 @@ pub struct Room {
     /// What fires, torches, engines, players and animals in it give off to the air, per second.
     pub(super) heat: f32,
     pub temperature: f32,
+    /// How much warmer that is than if nothing here or behind its walls gave off heat, in degrees.
+    #[serde(skip)]
+    pub(super) extra: f32,
     /// How much smoke is in it, in blocks of air, and the cells where that is, or will be.
     pub(super) smoke: f32,
     pub(super) smoky: PlaceSet<IVec3>,
@@ -161,14 +164,24 @@ impl Room {
         let mass = AIR_MASS * self.cells.len() as f32;
         // Solved for the temperature afterwards, because air changes too fast to go by the one before.
         let (mut heat, mut loss) = (mass * self.temperature + self.heat * SWEEP, mass);
+        // The same for what's extra. Outdoors, nothing is.
+        let mut extra = mass * self.extra + self.heat * SWEEP;
         for &p in &self.cells {
             for side in SIDES {
                 let next = p + side;
                 let Some(block) = world.at(next) else { continue };
                 let Some(material) = material(block) else { continue };
-                let Some(temperature) = blocks.at(next) else { continue };
+                let temperature = blocks.at(next).unwrap_or_else(|| world.unheated(weather, next));
+                let temperature = if block.is_any_ice() { temperature.min(0.0) } else { temperature };
                 let passes = passes(material.resistance(), AIR_RESISTANCE);
                 heat += passes * SWEEP * temperature;
+                // Water, ice and hot springs stay as warm as they are, so they heat or cool what they're in.
+                let has_own = block.is_water() || block.is_any_ice() || block == Block::HotSpring;
+                let extra_there = match has_own || world.around(next, block).is_some() {
+                    true => temperature - world.unheated(weather, p),
+                    false => blocks.extra_at(next),
+                };
+                extra += passes * SWEEP * extra_there;
                 loss += passes * SWEEP;
             }
         }
@@ -180,6 +193,7 @@ impl Room {
             loss += draft * SWEEP;
         }
         self.temperature = (heat / loss).max(ABSOLUTE_ZERO);
+        self.extra = extra / loss;
     }
 }
 

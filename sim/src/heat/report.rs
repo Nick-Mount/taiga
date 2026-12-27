@@ -84,6 +84,7 @@ impl Site {
             .expect("a year has hours");
         let mut site = Self { world, weather, heat: Heat::default(), corner, size, fires: Vec::new(), burns: 1.0 };
         // What's around has to be simulated before it can be cooled.
+        site.heat.blocks.cover(&site.world, &[], &built, &[], &site.weather);
         site.pass(1, 0.0);
         for p in built {
             site.heat.chill(p, site.weather.outdoors(p.as_vec3()));

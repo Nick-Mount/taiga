@@ -1,7 +1,7 @@
 //! Heat that radiates from flames, to whatever they can see, and from the sun, straight down.
 
 use super::Heat;
-use super::blocks::section_of;
+use super::blocks::{section_of, sections_touching};
 use super::passing::{AIR_RESISTANCE, Material, lets_air_by, material};
 use crate::chunk::SIZE;
 use crate::hands::{Step, march};
@@ -190,11 +190,13 @@ impl Heat {
         airs
     }
 
-    /// Let the sun shine on what's simulated: on the first in each column that daylight doesn't get through, or water. Returns the
+    /// Let the sun shine on what's simulated, and on rooms: on the first in each column that daylight doesn't get through, or water. Returns the
     /// heat that each block gets, per second, and that the air over it gets. What has snow on it gets none: that takes it.
     pub(super) fn shine_sun(&self, world: &World, weather: &Weather) -> [Places<IVec3, f32>; 2] {
         let [mut blocks, mut airs] = [Places::default(), Places::default()];
-        for &section in self.blocks.sections.keys() {
+        let mut sections = sections_touching(self.in_rooms.iter().map(|(p, _)| p));
+        sections.extend(self.blocks.sections.keys());
+        for section in sections {
             // It's about as cloudy everywhere in one.
             let heat = weather.at((section * SIZE + SIZE / 2).as_vec3()).sun;
             let pos = ChunkPos::new(section.x, section.z);
