@@ -11,6 +11,7 @@ use crate::hud;
 use crate::keys;
 use crate::map::Map;
 use crate::menu::{self, Menu, Page};
+use crate::pace::Pace;
 use crate::perspective::Perspective;
 use crate::render::Renderer;
 use crate::servers::{self, Server};
@@ -122,6 +123,8 @@ struct Screen {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     renderer: Renderer,
+    /// If it isn't the screen that says when a frame begins.
+    pace: Option<Pace>,
 }
 
 /// On the way to a world.
@@ -227,13 +230,14 @@ impl Screen {
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
             .expect("the GPU can't draw to the window");
-        let formats = surface.get_capabilities(&adapter).formats;
-        config.format = formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(config.format);
-        config.present_mode = wgpu::PresentMode::AutoVsync;
+        let can = surface.get_capabilities(&adapter);
+        config.format = can.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(config.format);
+        let pace = Pace::of(&window, &can.present_modes);
+        config.present_mode = if pace.is_some() { wgpu::PresentMode::Mailbox } else { wgpu::PresentMode::AutoVsync };
         surface.configure(&device, &config);
         let mut renderer = Renderer::new(device, queue, land, config.format, config.width, config.height);
         renderer.graphics = Graphics::of(&instance, &adapter);
-        Self { window, surface, config, renderer }
+        Self { window, surface, config, renderer, pace }
     }
 
     fn resize(&mut self, width: u32, height: u32) {
@@ -274,14 +278,22 @@ impl Screen {
             && menu.globe.is_some()
         {
             self.renderer.draw_globe(&view, menu);
-            self.window.pre_present_notify();
+            self.notify();
             self.renderer.queue().present(frame);
             return;
         }
         let camera = self.renderer.camera(sim, client.between(), mode.is_in_world());
         self.renderer.show(&view, &camera, sim, Some(mode), chat);
-        self.window.pre_present_notify();
+        self.notify();
         self.renderer.queue().present(frame);
+    }
+
+    /// Before a picture goes to the screen. On Wayland, the next frame then only begins once that's shown.
+    fn notify(&self) {
+        // While another window is used, this one may be hidden, and then there's no need for any.
+        if self.pace.is_none() || !self.window.has_focus() {
+            self.window.pre_present_notify();
+        }
     }
 
     /// Returns whether the mouse is captured now.
@@ -1385,6 +1397,10 @@ impl App {
             }
             screen.draw(&mut self.client, &mut self.mode, &mut self.audio, &self.chat, passed);
             screen.window.request_redraw();
+            // Last, so that the next frame goes by what's pressed until then.
+            if let Some(pace) = &mut screen.pace {
+                pace.wait(&screen.window);
+            }
         }
     }
 
