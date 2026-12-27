@@ -94,7 +94,9 @@ fn is_seen(sim: &Sim, eye: Point, animal: &Animal, t: f32) -> bool {
 /// The middle of a sign, or lower if there's a ceiling over the animal. It's for those whose names aren't shown, as behind
 /// glass, or it could cover that.
 fn under_ceiling(sim: &Sim, animal: &Animal, at: Point, t: f32) -> Point {
-    let from = animal.previous_pos.lerp(animal.pos, t) + Vec3::Y * animal.size().1 * 0.8;
+    let pos = animal.previous_pos.lerp(animal.pos, t);
+    // Not from in the snow that it's in, which would be in the way like a ceiling.
+    let from = pos.with_y((pos.y + animal.size().1 * 0.8).max(sim.world.on_snow(pos) + 2.0 * ROOM));
     let up = (at - from).y + SIGN.y;
     at + Vec3::NEG_Y * (up - sim.room_toward(from, Vec3::Y, up.max(0.0), ROOM)).max(0.0)
 }
@@ -232,6 +234,23 @@ mod tests {
         assert!(lower < ceiling.y as f32 && lower > ceiling.y as f32 - 0.1, "{lower}");
         let low = deer.pos + Vec3::Y * 2.0;
         assert!(under_ceiling(&sim, &deer, low, 1.0).distance(low) < 0.001, "there's room");
+    }
+
+    #[test]
+    fn the_snow_that_one_is_in_is_no_ceiling() {
+        let mut sim = taiga_sim::made::sim(1, 1);
+        let floor = sim.player.pos.raw().floor();
+        for layers in [4, 6, 8] {
+            sim.world.set(floor.as_ivec3(), Block::of_snow(layers));
+            let surface = floor.y + f32::from(layers) / 8.0;
+            // As high as it floats, and lower.
+            for deep in [0.4, 0.45] {
+                let hare = Animal::at(Kind::Hare, (floor + Vec3::new(0.5, 0.0, 0.5)).with_y(surface - deep));
+                let at = hare.pos + Vec3::Y * 1.3;
+                let lower = (at - under_ceiling(&sim, &hare, at, 1.0)).y;
+                assert!(lower.abs() < 0.001, "in {layers} layers, {deep} deep, it's {lower} lower");
+            }
+        }
     }
 
     #[test]
