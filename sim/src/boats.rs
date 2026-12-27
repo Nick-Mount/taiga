@@ -675,7 +675,7 @@ impl Boat {
                     body.pos.go(axis, by[axis] + 2.0 * GAP * by[axis].signum());
                     let is_rock = |p: &IVec3| {
                         let rock = |b: Block| b.is_rock() || b.is_any_ice() || b.is_spring();
-                        world.at(*p).is_some_and(rock)
+                        world.at(*p).is_some_and(|b| rock(b) || world.is_iced_with(*p, b))
                     };
                     if body.touched(world).iter().any(is_rock) {
                         torn |= self.tear(i);
@@ -1706,6 +1706,27 @@ mod tests {
         sim.world.freeze(p, Block::Ice);
         let at = |up: f32| Boat { pos: (p.as_vec3() + Vec3::new(0.5, up, 0.5)).into(), ..built(&[1], Hull::Wood) };
         assert!(at(0.875).in_ice(&sim.world).is_empty() && !at(0.4).in_ice(&sim.world).is_empty());
+    }
+
+    #[test]
+    fn ice_around_a_block_tears_hide_as_other_ice_does() {
+        let tears = |block: Block, ice: Block| {
+            let mut sim = crate::made::sim(1, 1);
+            sim.world.prepare(0, 0);
+            let p = IVec3::new(8, crate::made::GROUND + 20, 8);
+            sim.world.set(p, Block::Water);
+            sim.world.set(p, block);
+            sim.world.freeze(p, ice);
+            let mut boat = Boat { pos: (p.as_vec3() + Vec3::new(3.0, 0.3, 0.5)).into(), ..built(&[1], Hull::Hide) };
+            (0..120).any(|_| {
+                boat.drift = Vec3::NEG_X * 3.0;
+                boat.advance(&sim.world)
+            })
+        };
+        for block in [Block::Water, Block::Ladder, Block::Fence] {
+            assert!(tears(block, Block::Ice), "{block:?}");
+        }
+        assert!(!tears(Block::Ladder, Block::Water));
     }
 
     #[test]
