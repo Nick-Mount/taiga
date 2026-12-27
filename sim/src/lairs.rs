@@ -1,4 +1,4 @@
-//! Where ice dragons can nest: on any level patch of high ground, none too close to another. In a new world, 10 to 15 of
+//! Where ice dragons can nest: on any level patch of high ground, none too close to another. In a new world, 20 to 30 of
 //! those in the far north have a dragon, with spires of ice around it, from all the ice that was breathed there.
 //!
 //! A new world starts with as many as fit, by what mountains are like without the beds of rivers or boulders, as working those out takes
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
 
 /// How many have a dragon in a new world.
-pub const COUNT: RangeInclusive<u32> = 10..=15;
+pub const COUNT: RangeInclusive<u32> = 20..=30;
 /// How far north those are: as `latitude`, with a minus sign.
 pub(crate) const NORTH: f32 = 0.75;
 /// And so by how much their z is, at least and at most.

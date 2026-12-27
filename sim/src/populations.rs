@@ -562,13 +562,13 @@ fn clear_nests(all: &[Animal], ecology: &mut Ecology, is_here: impl Fn(ChunkPos)
     heads
 }
 
-/// Every second one of each kind.
+/// Every second one of each kind, but no ice dragon: there are as many of those as ever.
 fn is_second() -> impl FnMut(Kind) -> bool {
     let mut seen: HashMap<Kind, usize> = HashMap::default();
     move |kind| {
         let seen = seen.entry(kind).or_default();
         *seen += 1;
-        seen.is_multiple_of(2)
+        seen.is_multiple_of(2) && kind != Kind::IceDragon
     }
 }
 
@@ -589,7 +589,7 @@ impl Sim {
         progress.reach(1.0)
     }
 
-    /// Half of all wild animals are gone, in a world from when the land fed twice as many. Otherwise they'd eat it bare first,
+    /// Half of all wild animals but ice dragons are gone, in a world from when the land fed twice as many. Otherwise they'd eat it bare first,
     /// and starve.
     pub(crate) fn halve_animals(&mut self) {
         if let Some(saved) = &mut self.populations.saved {
@@ -1029,6 +1029,30 @@ mod tests {
         let left: Vec<_> = sim.animals.ecology.nests.iter().map(|n| (n.mother, n.eggs.len())).collect();
         assert_eq!(left, [(1, 2), (2, 1), (5, 1), (5, 1)]);
         assert_eq!(sim.animals.ecology.old_nests, [place(2)], "its block goes too");
+    }
+
+    #[test]
+    fn ice_dragons_stay_when_animals_are_halved_and_so_do_their_young_and_eggs() {
+        let mut sim = Sim::new(1, 2);
+        let at = sim.player.pos;
+        let dragon = |id: u32, mother: u32, age: f32| {
+            let mut dragon = Animal::at(Kind::IceDragon, at);
+            dragon.life = Life { id, mother, age, ..Life::default() };
+            dragon
+        };
+        let grown = Life::default().age;
+        sim.animals.all = vec![dragon(1, 0, grown), dragon(2, 0, grown)];
+        // The mother of the last one isn't known.
+        sim.animals.ecology.dragons = vec![dragon(3, 0, grown), dragon(4, 0, grown), dragon(5, 4, 0.0), dragon(6, 9, 0.0)];
+        let nest = |mother: u32| {
+            let mut nest = crate::nests::Nest::new(Kind::IceDragon, mother, at.xz());
+            nest.eggs = vec![crate::nests::Egg::of(false)];
+            nest
+        };
+        sim.animals.ecology.nests = vec![nest(4), nest(9), nest(0)];
+        sim.halve_animals();
+        let Animals { all, ecology, .. } = &sim.animals;
+        assert_eq!([all.len(), ecology.dragons.len(), ecology.nests.len()], [2, 4, 3]);
     }
 
     #[test]
