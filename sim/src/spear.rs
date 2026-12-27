@@ -62,7 +62,10 @@ impl Sim {
     /// Something flies from now on. For whoever let it go, it has already for so many ticks, past those that they saw then.
     pub(crate) fn let_fly(&mut self, mut drop: Drop, ago: u32) {
         for ago in (0..ago.min(LATE)).rev() {
-            if drop.flying && !self.fly(&mut drop, ago.min(hindsight::MOST)) {
+            if !drop.flying {
+                // It fell on for the rest of that, as whoever let it go saw.
+                drop.step(&self.world);
+            } else if !self.fly(&mut drop, ago.min(hindsight::MOST)) {
                 return;
             }
         }
