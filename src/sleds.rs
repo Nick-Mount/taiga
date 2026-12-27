@@ -6,7 +6,7 @@ use crate::light::Lights;
 use crate::locomotive;
 use crate::mesh::{Lit, Vertex, add_beam, add_box, crate_or_chest};
 use crate::textures;
-use glam::{IVec3, Quat, Vec3};
+use glam::{Quat, Vec3};
 use std::f32::consts::FRAC_PI_4;
 use taiga_sim::sleds::{AXLE, CAR_AXLE, CAR_FRAME, CART_FRAME, FRAME, Puller, SIDES, SledKind};
 use taiga_sim::trains::Link;
