@@ -81,7 +81,7 @@ pub(crate) struct Air {
 
 /// The air in all cells at the start of a step: its wind along x and z, warmth and wetness, in `STEPS_OF`. So it's exactly the
 /// same once it's been saved or told.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Hash, Debug)]
 pub(crate) struct Frame(Vec<Packed>);
 
 pub(crate) type Packed = [i16; 4];
@@ -209,6 +209,18 @@ impl Air {
 /// How the air was in the past year and is at the start of `step` and the next, if nothing ever changed it. The oldest is
 /// first. Also returns what those last two carry along.
 pub(crate) fn past_year(seed: u32, step: i64) -> (Vec<Arc<Frame>>, [State; 2]) {
+    // Tests play in the same new worlds again and again. In a game, it'd only take memory.
+    #[cfg(test)]
+    {
+        static KNOWN: crate::by_seed::BySeed<(Vec<Arc<Frame>>, [State; 2]), (u32, i64)> =
+            crate::by_seed::BySeed::new(4);
+        KNOWN.get((seed, step), || find_past_year(seed, step))
+    }
+    #[cfg(not(test))]
+    find_past_year(seed, step)
+}
+
+fn find_past_year(seed: u32, step: i64) -> (Vec<Arc<Frame>>, [State; 2]) {
     let first = step - STEPS_A_YEAR as i64;
     let mut state = State::still();
     for step in first - (BEFORE * STEPS) as i64..first {

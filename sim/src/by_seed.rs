@@ -3,20 +3,20 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// By seed. Whoever needs that of one world doesn't wait for that of another.
-pub(crate) struct BySeed<T> {
-    known: Mutex<Vec<(u32, Arc<OnceLock<T>>)>>,
+/// By seed, or by all else that it depends on. Whoever needs that of one world doesn't wait for that of another.
+pub(crate) struct BySeed<T, K = u32> {
+    known: Mutex<Vec<(K, Arc<OnceLock<T>>)>>,
     /// Of how many worlds it's kept. The oldest goes first.
     worlds: usize,
 }
 
-impl<T: Clone> BySeed<T> {
+impl<T: Clone, K: PartialEq> BySeed<T, K> {
     pub const fn new(worlds: usize) -> Self {
         Self { known: Mutex::new(Vec::new()), worlds }
     }
 
     /// That of a world, which is only made the first time.
-    pub fn get(&self, seed: u32, make: impl FnOnce() -> T) -> T {
+    pub fn get(&self, seed: K, make: impl FnOnce() -> T) -> T {
         let slot = {
             let mut known = self.known.lock().unwrap();
             let slot = known.iter().find(|k| k.0 == seed).map(|k| k.1.clone());

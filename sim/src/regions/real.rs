@@ -236,19 +236,30 @@ impl Regions {
         let mut firsts = vec![super::NONE; self.all.len()];
         let mut last = self.fits_at(0);
         let mut likes = all_likes(&last);
+        let mut here = Vec::new();
         for i in 0..(CHUNKS * CHUNKS) as usize {
+            here.clear();
             let land = self.region_of(Layer::Land, (i, 0)).map(|region| (region, 0));
             let waters = (0..MOST as u8).map_while(|water| Some((self.region_of(Layer::Water, (i, water))?, water)));
             for (region, water) in waters.chain(land) {
                 let first = &mut firsts[region];
                 *first = (*first).min(super::first_of(i, water));
+                // Several waters can be of one region.
+                if !here.contains(&region) {
+                    here.push(region);
+                }
             }
             // Often the same grows there as in the one before.
             let fits = self.fits_at(i);
             if fits != last {
                 (last, likes) = (fits, all_likes(&fits));
             }
-            self.count_chunk(i, false, &likes);
+            for &region in &here {
+                let region = &mut self.all[region];
+                for kind in (0..KINDS.len()).filter(|k| layer_of(*k) == region.layer) {
+                    region.room[kind] += likes[kind];
+                }
+            }
         }
         self.firsts = firsts;
         for cave in 0..self.all.len() {
