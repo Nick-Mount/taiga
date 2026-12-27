@@ -4,6 +4,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+mod applications;
 mod look;
 mod notes;
 mod releases;
