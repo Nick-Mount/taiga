@@ -752,14 +752,30 @@ pub fn reach(animal: &Animal) -> f32 {
 }
 
 /// Where the animals are that may be seen, `t` (0 to 1) of the way from the last tick to this one.
-pub fn paint(sim: &Sim, lights: &Lights, t: f32, is_seen: impl Fn(&Animal) -> bool) -> Vec<Vertex> {
-    let mut out = Vec::new();
+/// `pixel` is how much of something one block ahead of the eye, the way it looks, is in a pixel, in blocks.
+pub fn paint(
+    out: &mut Vec<Vertex>,
+    sim: &Sim,
+    lights: &Lights,
+    (eye, direction): (Point, Vec3),
+    pixel: f32,
+    t: f32,
+    is_seen: impl Fn(&Animal) -> bool,
+) {
     let flying = sim.animals.flocks.iter().flat_map(|f| &f.geese);
     let all = sim.animals.all.iter().chain(flying);
     for animal in all.filter(|a| is_seen(a) && !sim.world.is_under_snow(a)) {
-        paint_one(&mut out, sim, lights, animal, t);
+        // Things look as big as they're far ahead, not as they're far away. The nearest of it counts.
+        let ahead = (animal.pos - eye).dot(direction) - reach(animal);
+        paint_one(out, sim, lights, animal, pixel * ahead.max(0.0), t);
     }
-    out
+}
+
+/// Whether a box is too small to be seen, where a pixel is so many blocks: all of it is in one, or it's a line far thinner
+/// than that. Legs and antlers still show when they're a bit thinner, as edges are smoothed.
+fn is_too_small(size: Vec3, pixel: f32) -> bool {
+    let thinner_than = |much: f32| size.cmplt(Vec3::splat(much)).bitmask().count_ones();
+    thinner_than(pixel) == 3 || thinner_than(pixel / 4.0) >= 2
 }
 
 /// One that stands still, from its feet up, for a picture. A young one is this big, next to a grown one.
@@ -1196,7 +1212,8 @@ fn lit_at(animal: &Animal, pos: Vec3) -> Option<Vec3> {
     (animal.is_on_trunk() && !animal.is_dead()).then(|| pos + Vec3::Y * animal.size().1 / 2.0)
 }
 
-fn paint_one(out: &mut Vec<Vertex>, sim: &Sim, lights: &Lights, animal: &Animal, t: f32) {
+/// `pixel` is how many blocks a pixel covers there: parts that are thinner are left out.
+fn paint_one(out: &mut Vec<Vertex>, sim: &Sim, lights: &Lights, animal: &Animal, pixel: f32, t: f32) {
     if animal.kind == Kind::IceDragon {
         return dragons::paint_one(out, sim, lights, animal, t);
     }
@@ -1250,6 +1267,11 @@ fn paint_one(out: &mut Vec<Vertex>, sim: &Sim, lights: &Lights, animal: &Animal,
         let twist = twist(animal.airborne - TICK * (1.0 - t));
         turn = level * Mat3::from_rotation_y(twist) * Mat3::from_rotation_z(twist * TILTS);
     }
+    let add_box = |out: &mut Vec<Vertex>, min: Vec3, max: Vec3, layer, light, place: &dyn Fn(Vec3) -> Vec3| {
+        if !is_too_small((max - min) * size, pixel) {
+            add_box(out, min, max, layer, light, place);
+        }
+    };
     let (parts, (length, thick, aside, along), fur) = shape(animal.kind);
     let rears = animal.reaches(t).map(|(up, to)| Rears::to(to / size, up));
     if let Some(rears) = &rears {
@@ -1300,13 +1322,13 @@ fn paint_one(out: &mut Vec<Vertex>, sim: &Sim, lights: &Lights, animal: &Animal,
                 continue;
             }
             let (min, max) = boxes.add(part.min, part.max, Joint::Body);
-            add_box(out, min / 16.0, max / 16.0, part.layer, light, |p| pos + turn * (p + Vec3::Y * up / 16.0));
+            add_box(out, min / 16.0, max / 16.0, part.layer, light, &|p| pos + turn * (p + Vec3::Y * up / 16.0));
         }
         if animal.life.tame {
             let by = trunk(animal.kind).0 * CHICK_WIDE;
             let (min, max) = (CHICK_COLLAR.0.map(|v| v * by), CHICK_COLLAR.1.map(|v| v * by));
             let (min, max) = boxes.add(min, max, Joint::Body);
-            add_box(out, min / 16.0, max / 16.0, COLLAR, light, |p| pos + turn * (p + Vec3::Y * up / 16.0));
+            add_box(out, min / 16.0, max / 16.0, COLLAR, light, &|p| pos + turn * (p + Vec3::Y * up / 16.0));
         }
     }
     let parts = if is_chick { &[] } else { parts };
@@ -1335,11 +1357,11 @@ fn paint_one(out: &mut Vec<Vertex>, sim: &Sim, lights: &Lights, animal: &Animal,
             _ => (bend, Mat3::IDENTITY, Joint::Body),
         };
         let (min, max) = boxes.add(min, max, joint);
-        add_box(out, min / 16.0, max / 16.0, part.layer, light, |p| pos - lower + turn * (bend + wag * (p - bend)));
+        add_box(out, min / 16.0, max / 16.0, part.layer, light, &|p| pos - lower + turn * (bend + wag * (p - bend)));
         if let Some((_, along)) = neck(animal.kind).filter(|n| animal.life.tame && n.0 == i) {
             let (min, max) = collar(min, max, along);
             let (min, max) = boxes.add(min.into(), max.into(), joint);
-            add_box(out, min / 16.0, max / 16.0, COLLAR, light, |p| pos - lower + turn * p);
+            add_box(out, min / 16.0, max / 16.0, COLLAR, light, &|p| pos - lower + turn * p);
         }
     }
     let pulls = |s: &taiga_sim::Sled| s.pulled == Some(Puller::Animal(animal.life.id));
@@ -1348,12 +1370,12 @@ fn paint_one(out: &mut Vec<Vertex>, sim: &Sim, lights: &Lights, animal: &Animal,
         let min = [-half, body.min[1] - STRAP_THICK, STRAP.0];
         let max = [half, body.max[1] + STRAP_THICK, STRAP.1];
         let (min, max) = boxes.add(min, max, Joint::Body);
-        add_box(out, min / 16.0, max / 16.0, DARK, light, |p| pos - lower + turn * p);
+        add_box(out, min / 16.0, max / 16.0, DARK, light, &|p| pos - lower + turn * p);
     }
     let cone = animal.carries.filter(|b| b.cones().is_some());
     if cone.is_some() {
         let (min, max) = boxes.add([-1.7, 2.3, -7.0], [1.7, 3.7, -5.5], Joint::Body);
-        add_box(out, min / 16.0, max / 16.0, CONE, light, |p| pos - lower + turn * p);
+        add_box(out, min / 16.0, max / 16.0, CONE, light, &|p| pos - lower + turn * p);
     }
     if let Some(log) = animal.carries.filter(|_| cone.is_none()) {
         let half = Vec3::new(LOG_LONG, 0.0, 0.0) / 2.0
@@ -1376,7 +1398,7 @@ fn paint_one(out: &mut Vec<Vertex>, sim: &Sim, lights: &Lights, animal: &Animal,
                 // Folded ones are where the body's boxes are, and those that are spread aren't.
                 let (joint, from) = if flying { (Joint::Wing, Vec3::ZERO) } else { (Joint::Body, shoulder * 16.0) };
                 let (min, max) = boxes.add((min + from).into(), (max + from).into(), joint);
-                add_box(out, (min - from) / 16.0, (max - from) / 16.0, layer, light, |p| {
+                add_box(out, (min - from) / 16.0, (max - from) / 16.0, layer, light, &|p| {
                     pos - lower + turn * shoulder + level * (turned * p)
                 });
             };
@@ -1418,7 +1440,7 @@ fn paint_one(out: &mut Vec<Vertex>, sim: &Sim, lights: &Lights, animal: &Animal,
                 (Vec3::from(max) + lower * 16.0).into(),
                 Joint::Body,
             );
-            add_box(out, min / 16.0, max / 16.0, fur, light, |p| pos - lower + turn * p);
+            add_box(out, min / 16.0, max / 16.0, fur, light, &|p| pos - lower + turn * p);
             continue;
         }
         // The one in the middle of a side goes with the other two across from it.
@@ -1438,7 +1460,7 @@ fn paint_one(out: &mut Vec<Vertex>, sim: &Sim, lights: &Lights, animal: &Animal,
         let half = Vec3::new(thick / 2.0, 0.0, thick / 2.0);
         let (min, max) = (hip * 16.0 - half - Vec3::Y * length, hip * 16.0 + half + Vec3::Y * 0.5);
         let (min, max) = boxes.add(min.into(), max.into(), Joint::Body);
-        add_box(out, min / 16.0 - hip, max / 16.0 - hip, fur, light, |p| pos + turn * hip + stands * (swung * p));
+        add_box(out, min / 16.0 - hip, max / 16.0 - hip, fur, light, &|p| pos + turn * hip + stands * (swung * p));
     }
     // The dead cool down.
     let warmth = (1.0 - dead_for / COOLS).max(0.0);
@@ -1491,6 +1513,25 @@ mod tests {
     }
 
     #[test]
+    fn what_is_too_small_to_be_seen_is_left_out() {
+        let pixel = 0.1;
+        assert!(!is_too_small(Vec3::splat(0.2), pixel));
+        assert!(!is_too_small(Vec3::new(0.01, 0.2, 1.0), pixel), "a wing is seen from above");
+        assert!(!is_too_small(Vec3::new(0.05, 0.7, 0.05), pixel), "a leg is long");
+        assert!(is_too_small(Vec3::new(0.02, 0.7, 0.02), pixel));
+        assert!(is_too_small(Vec3::splat(0.09), pixel));
+
+        let sim = Sim::new(1, 1);
+        let hare = Animal::at(Kind::Hare, Vec3::Y * 100.0);
+        let [near, far] = [0.0, 0.3].map(|pixel| {
+            let mut out = Vec::new();
+            paint_one(&mut out, &sim, &Lights::default(), &hare, pixel, 1.0);
+            out.len()
+        });
+        assert!(0 < far && far < near, "{far} of {near}");
+    }
+
+    #[test]
     fn all_of_an_animal_is_within_its_reach() {
         let sim = Sim::new(1, 1);
         for kind in Kind::ALL {
@@ -1503,7 +1544,7 @@ mod tests {
                     (animal.health, animal.dead_for) = (0.0, 1.0);
                 }
                 let mut out = Vec::new();
-                paint_one(&mut out, &sim, &Lights::default(), &animal, 1.0);
+                paint_one(&mut out, &sim, &Lights::default(), &animal, 0.0, 1.0);
                 let far = |v: &Vertex| (Vec3::from(v.pos) - animal.pos.raw()).abs().max_element();
                 let far = out.iter().map(far).fold(0.0, f32::max);
                 assert!(far < reach(&animal) - REACHES, "{kind:?}, {age} days old, reaches {far}");
@@ -1559,7 +1600,7 @@ mod tests {
                     _ => {}
                 }
                 let mut out = Vec::new();
-                paint_one(&mut out, &sim, &Lights::default(), &animal, 1.0);
+                paint_one(&mut out, &sim, &Lights::default(), &animal, 0.0, 1.0);
                 for (at, way, layers) in flicker::find(&out, vec![]) {
                     let at = (at - animal.pos) * 16.0 / animal.life.size(animal.kind);
                     found
