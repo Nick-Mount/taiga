@@ -33,6 +33,9 @@ fn main() -> Result<(), String> {
             off.cubes,
             off.all_cubes
         );
+        if let Some(p) = off.worst.filter(|_| off.most_air >= 0.5) {
+            println!("        the room that's the most off is at {p}");
+        }
     }
     Ok(())
 }

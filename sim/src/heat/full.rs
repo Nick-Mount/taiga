@@ -18,6 +18,8 @@ pub struct Off {
     pub rooms_in_one: usize,
     pub air: f32,
     pub most_air: f32,
+    /// Somewhere in the room where that is.
+    pub worst: Option<IVec3>,
     /// How far off the extra heat of blocks is: of the one that's the farthest off, and how many are noticeably off.
     pub most_block: f32,
     pub blocks_off: usize,
@@ -42,16 +44,21 @@ impl Heat {
         for room in self.rooms().iter().chain(only_full) {
             let Some(&p) = room.cells.iter().next() else { continue };
             let is_in_both = [self, full].iter().all(|heat| heat.room_temperature(p).is_some());
-            let [ours, theirs] =
-                [self, full].map(|heat| heat.room_temperature(p).unwrap_or_else(|| world.unheated(weather, p)));
+            // What the air there comes from when only one of them has it.
+            let unheated =
+                room.cells.iter().map(|&p| world.unheated(weather, p)).sum::<f32>() / room.cells.len() as f32;
+            let [ours, theirs] = [self, full].map(|heat| heat.room_temperature(p).unwrap_or(unheated));
             let air = (ours - theirs).abs();
             off.rooms += 1;
             off.rooms_in_one += usize::from(!is_in_both);
             off.air += air;
-            off.most_air = off.most_air.max(air);
+            if air > off.most_air {
+                (off.most_air, off.worst) = (air, Some(p));
+            }
         }
         off.air /= off.rooms.max(1) as f32;
-        for &s in full.blocks.sections.keys().filter(is_loaded) {
+        let only_ours = self.blocks.sections.keys().filter(|s| !full.blocks.sections.contains_key(s));
+        for &s in full.blocks.sections.keys().chain(only_ours).filter(is_loaded) {
             for p in cells(0, SIZE).map(|c| s * SIZE + c) {
                 if world.at(p).and_then(material).is_none() {
                     continue;
