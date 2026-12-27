@@ -1,0 +1,43 @@
+//! Players for a server that's tried out: so many join, and run around in circles until this is stopped. They have the same
+//! keys each time, so they go on from where they were.
+//!
+//! `cargo run --release -p taiga-sim --example walkers -- ADDRESS [COUNT]`
+
+use std::time::{Duration, Instant};
+use taiga_sim::{Action, Client, Input, Key, UNNAMED};
+
+/// How long each frame of theirs takes.
+const FRAME: Duration = Duration::from_millis(16);
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let address = args.next().expect("the address of a server comes first");
+    let count = args.next().map_or(2, |count| count.parse().expect("how many players is a number"));
+    let walkers: Vec<_> = (1..=count)
+        .map(|n| {
+            let address = address.clone();
+            std::thread::spawn(move || walk(&address, n))
+        })
+        .collect();
+    walkers.into_iter().for_each(|walker| walker.join().expect("a player went on until they were gone"));
+}
+
+fn walk(address: &str, n: u8) {
+    let key = Key::from_secret([n; 32]);
+    let mut client = match Client::join(address, &key, UNNAMED, None) {
+        Ok(client) => client,
+        Err(_) => return eprintln!("player {n} couldn't join"),
+    };
+    let at = client.player.pos.floor();
+    println!("player {n} is at {}, {}", at.x, at.z);
+    let mut last = Instant::now();
+    while !client.is_lost() {
+        let passed = last.elapsed().as_secs_f32().min(0.1);
+        last = Instant::now();
+        // Each in circles of another size.
+        client.act(Action::Look { right: passed * 0.1 * f32::from(n), up: 0.0 });
+        let input = Input { walk: glam::Vec2::Y, jump: true, run: true, ..Default::default() };
+        client.frame(input, false, passed, |_| {});
+        std::thread::sleep(FRAME.saturating_sub(last.elapsed()));
+    }
+}

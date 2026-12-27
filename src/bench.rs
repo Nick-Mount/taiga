@@ -6,7 +6,7 @@ use crate::gpu_times::{GpuTimes, PARTS};
 use crate::hud::Screen;
 use crate::render::{Renderer, open_gpu};
 use crate::settings::{Setting, Settings};
-use crate::{SEED, screenshot};
+use crate::{SEED, app, screenshot, trial};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -45,6 +45,11 @@ pub struct Options {
     rain: bool,
     /// Whether the land is there from the start as far as can be seen, as where someone has been for a while.
     known: bool,
+    /// A server to play on in a window instead.
+    join: Option<String>,
+    /// The key of who plays there.
+    key: Option<PathBuf>,
+    fullscreen: bool,
 }
 
 impl Options {
@@ -63,6 +68,9 @@ impl Options {
             storm: false,
             rain: false,
             known: false,
+            join: None,
+            key: None,
+            fullscreen: false,
         };
         for pair in args.chunks(2) {
             let [name, value] = pair else { return None };
@@ -86,6 +94,9 @@ impl Options {
                 "--hour" => options.hour = Some(value.parse().ok()?),
                 "--storm" => options.storm = value.parse().ok()?,
                 "--rain" => options.rain = value.parse().ok()?,
+                "--join" => options.join = Some(value.into()),
+                "--key" => options.key = Some(value.into()),
+                "--fullscreen" => options.fullscreen = value.parse().ok()?,
                 "--known" => options.known = value.parse().ok()?,
                 "--fly" => options.flies = Some(value.parse().ok()?),
                 "--walk" => options.walks = value.parse().ok()?,
@@ -160,6 +171,18 @@ impl There {
 }
 
 pub fn run(options: &Options) {
+    if let Some(address) = &options.join {
+        let trial = trial::Options {
+            address: address.clone(),
+            key: options.key.clone(),
+            size: options.size,
+            fullscreen: options.fullscreen,
+            walks: options.walks,
+            warm_up: options.warm_up,
+            seconds: options.seconds,
+        };
+        return app::try_out(trial, options.settings);
+    }
     let file = std::env::temp_dir().join(format!("taiga-bench-{}.taiga", std::process::id()));
     prepare(options, &file);
     let opened = Instant::now();
@@ -347,14 +370,14 @@ fn report(frames: &[Took], seconds: f32) {
 }
 
 /// The median of some times, 95% of them, 99%, and the most.
-fn spread(mut times: Vec<f32>) -> String {
+pub fn spread(mut times: Vec<f32>) -> String {
     times.sort_by(f32::total_cmp);
     let at = |share: f32| times[((times.len() - 1) as f32 * share) as usize];
     format!("{:>7.1} {:>7.1} {:>7.1} {:>7.1}", at(0.5), at(0.95), at(0.99), at(1.0))
 }
 
 /// What the GPU spent its time on, whether or not anything waited for it.
-fn report_gpu(frames: &[[f32; PARTS.len()]]) {
+pub fn report_gpu(frames: &[[f32; PARTS.len()]]) {
     if frames.is_empty() {
         return println!("the GPU can't tell how long it takes");
     }
