@@ -249,7 +249,7 @@ impl Sim {
     pub(crate) fn deal(&mut self, blow: &Blow, ago: u32) {
         match blow.what {
             What::Strike => {
-                if let Some(victim) = self.victim_seen(ago) {
+                if let Some(victim) = self.victim_seen(ago.min(hindsight::MOST)) {
                     self.strike(victim);
                 }
             }
@@ -283,7 +283,7 @@ impl Sim {
             let from = if from.is_near(self.player.pos) { from } else { Motion::of(&self.player) };
             let now = self.inventory.selected();
             self.inventory.select(blow.slot);
-            self.standing(from, (blow.yaw, blow.pitch), |sim| sim.deal(&blow, ago.min(hindsight::MOST)));
+            self.standing(from, (blow.yaw, blow.pitch), |sim| sim.deal(&blow, ago));
             self.inventory.select(now);
         }
     }
@@ -349,6 +349,22 @@ mod tests {
             sim.hands.takes_aim()
         };
         assert_eq!([0, 1].map(raises), [false, true]);
+    }
+
+    #[test]
+    fn a_throw_right_after_fishing_counts() {
+        let mut sim = made::sim(1, 1);
+        sim.inventory = crate::Inventory::default();
+        sim.inventory.add(Item::FishingRod, 1);
+        sim.inventory.add(Item::Spear, 1);
+        sim.cast();
+        assert!(sim.line.is_some());
+        sim.inventory.select(1);
+        let blow = Blow { what: SPEAR, slot: 1, yaw: 0.0, pitch: 0.0 };
+        sim.told_uses = true;
+        sim.blows = vec![Told { blow, from: Motion::of(&sim.player), ago: 0 }];
+        sim.use_hands(&Input::default());
+        assert!(sim.line.is_none() && sim.drops.iter().any(|drop| drop.flying));
     }
 
     #[test]

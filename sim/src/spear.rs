@@ -6,7 +6,7 @@ use crate::bow::arrow_damage;
 use crate::damage::{Harm, Victim};
 use crate::food::Batch;
 use crate::item::Item;
-use crate::{Drop, Material, Sim, Sound, TICK};
+use crate::{Drop, Material, Sim, Sound, TICK, hindsight};
 use glam::Vec3;
 
 /// How fast they're thrown, and how fast they fall, in blocks per second and per second squared.
@@ -21,6 +21,8 @@ const DAMAGE: f32 = 30.0;
 const STEPS: u32 = 4;
 /// Seconds until one is clear of whoever threw or shot it, and could come down on them.
 const LEAVES: f32 = 0.5;
+/// For how many ticks at most one has already flown when the server hears of it. Whom it hits goes back less far.
+const LATE: u32 = 45;
 /// How far down one that's stuck in the ground points, at least, of 1.
 const STEEP: f32 = 0.8;
 /// How fast they sink, in blocks per second, and how much of the way their heads tip down each tick.
@@ -59,8 +61,8 @@ impl Sim {
 
     /// Something flies from now on. For whoever let it go, it has already for so many ticks, past those that they saw then.
     pub(crate) fn let_fly(&mut self, mut drop: Drop, ago: u32) {
-        for ago in (0..ago).rev() {
-            if drop.flying && !self.fly(&mut drop, ago) {
+        for ago in (0..ago.min(LATE)).rev() {
+            if drop.flying && !self.fly(&mut drop, ago.min(hindsight::MOST)) {
                 return;
             }
         }

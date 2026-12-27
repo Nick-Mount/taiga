@@ -94,7 +94,7 @@ impl Motion {
 
     /// Whether that's somewhere a client may have its player, who was last known to be here.
     pub(crate) fn is_near(&self, pos: Point) -> bool {
-        self.pos.distance(pos) < AHEAD
+        self.is_finite() && self.pos.distance(pos) < AHEAD
     }
 }
 

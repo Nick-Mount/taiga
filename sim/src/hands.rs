@@ -654,6 +654,10 @@ impl Sim {
     pub(crate) fn use_hands(&mut self, input: &Input) {
         self.eat(input);
         self.hands.swing = go_on(self.hands.swing);
+        // Or it would keep them from hitting with what they hold by now.
+        if self.inventory.held() != Some(Item::FishingRod) {
+            self.take_in_line();
+        }
         // Any click pulls out a fishing line, and does nothing else.
         if self.line.is_some() {
             let pressed = (input.dig && !self.hands.arm.dig_held) || (input.use_held && !self.hands.use_held);

@@ -8,7 +8,7 @@ use glam::Vec3;
 use std::collections::VecDeque;
 
 /// How many ticks back it goes. If a player sees the world any later, they have to aim ahead.
-pub(crate) const MOST: u32 = 45;
+pub(crate) const MOST: u32 = 18;
 /// Only of animals this close to a player, in blocks: more than an arrow gets in that time.
 const NEAR: f32 = 64.0;
 
