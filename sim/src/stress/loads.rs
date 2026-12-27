@@ -139,7 +139,7 @@ impl Load {
             if world.at(p).is_some_and(|b| b.rails().is_some()) {
                 press(&mut load.rails, p, weight);
             }
-            if let Some(p) = world.bears(p).filter(|_| !is_over_ice) {
+            if let Some(p) = world.bears(p).filter(|&under| !is_over_ice && !world.is_on_post(p, under)) {
                 press(&mut load.blocks, p, weight);
             }
         }
@@ -208,6 +208,13 @@ fn only_lies(block: Block) -> bool {
 }
 
 impl World {
+    /// Whether what's on a cell weighs on a post under it, by rails or a rug on that, and not on the ice around it.
+    fn is_on_post(&self, p: IVec3, under: IVec3) -> bool {
+        let mut between = (under.y + 1..=p.y).filter_map(|y| self.at(p.with_y(y)));
+        let is_post = |block: Block| block.is_level() && self.is_iced_with(under, block);
+        between.any(|block| !block.is_snow()) && self.at(under).is_some_and(is_post)
+    }
+
     /// The block that has to bear what's on a cell.
     fn bears(&self, mut p: IVec3) -> Option<IVec3> {
         loop {

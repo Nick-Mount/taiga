@@ -1609,7 +1609,7 @@ impl Sim {
             let ground = p - IVec3::Y;
             let on_step = self.world.at(p).is_some_and(Block::has_step);
             room && !self.world.is_soaked(p)
-                && (on_step || self.world.at(ground).is_some_and(Block::is_solid) || self.world.buried(ground) == 8)
+                && (on_step || self.world.is_firm(ground) || self.world.buried(ground) == 8)
         });
         if let Some(p) = around {
             if !self.inventory.take(Item::Block(Block::Snow1), 1) {

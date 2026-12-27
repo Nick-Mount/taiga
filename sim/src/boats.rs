@@ -463,7 +463,7 @@ impl Boat {
         let p = (self.pos + along + Vec3::Y * 0.05).floor().as_ivec3();
         // Not past what sticks out of the water that's around it.
         let is_covered = |p: IVec3| is_water(p) && world.fill(p) > world.standing_height(p.x, p.y, p.z);
-        let is_open = |p: &IVec3| is_covered(*p) || world.at(*p).is_some_and(|b| !b.is_solid());
+        let is_open = |p: &IVec3| is_covered(*p) || world.at(*p).is_some() && !world.is_firm(*p);
         let start = (0..=LEDGE).map(|y| p - IVec3::Y * y).take_while(is_open).find(|&p| is_water(p))?;
         (start.y..).map(|y| start.with_y(y)).take_while(|&p| is_water(p)).last()
     }

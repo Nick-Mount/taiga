@@ -159,7 +159,10 @@ impl Neighborhood {
                                 let is_buried = self.buried.get(&(at + IVec3::Y)).is_some_and(|&layers| layers > 0);
                                 let is_under_snow = is_buried || blocks.get(p + IVec3::Y).snow().is_some();
                                 let high = if is_under_snow { 1.0 - ICE_ENDS } else { FULL };
-                                let (light, layer) = (plain_light(&blocks, p + IVec3::Y), textures::layer(ice, 1));
+                                // It's dark in what's right on the block in it.
+                                let is_under_block = blocks.get(p + IVec3::Y).is_opaque();
+                                let lit_at = if is_under_block { p } else { p + IVec3::Y };
+                                let (light, layer) = (plain_light(&blocks, lit_at), textures::layer(ice, 1));
                                 // It ends right before the sides of the cell, where those of the block in it may be.
                                 let ends = |out: IVec3| if blocks.has_ice(p + out) { 0.0 } else { ICE_ENDS };
                                 let from = Vec3::new(ends(IVec3::NEG_X), ends(IVec3::NEG_Y), ends(IVec3::NEG_Z));
@@ -2145,6 +2148,26 @@ mod tests {
 
     /// Up to where water could be, everything is drawn anyway.
     const OVER_WATER: i32 = WATER_LEVEL;
+
+    #[test]
+    fn ice_around_a_post_is_not_dark_under_what_is_on_that() {
+        let p = IVec3::new(8, OVER_WATER, 8);
+        let mut chunk = Chunk::default();
+        chunk.set(p.x, p.y, p.z, Block::Fence);
+        chunk.set(p.x, p.y + 1, p.z, Block::Planks);
+        let mut chunks: [_; 9] = std::array::from_fn(|_| AIR.clone());
+        chunks[4] = Arc::new(chunk);
+        let mesh = Neighborhood {
+            pos: ChunkPos::new(0, 0),
+            chunks,
+            buried: Places::default(),
+            fills: [(p, kept(14, Block::Ice))].into_iter().collect(),
+            stripped: PlaceSet::default(),
+        }
+        .mesh();
+        let ice: Vec<_> = mesh.solid.iter().filter(|v| v.layer() == textures::layer(Block::Ice, 1)).collect();
+        assert!(!ice.is_empty() && ice.iter().all(|v| v.level[0] > 100), "{:?}", ice.first().map(|v| v.level));
+    }
 
     #[test]
     fn open_gates_and_doors_are_seen_however_high_they_are_stacked() {

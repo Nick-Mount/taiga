@@ -663,6 +663,11 @@ impl World {
         self.around(p, block).is_some_and(Block::is_ice)
     }
 
+    /// Whether there's something solid in a cell, or ice around a block that isn't, as a ladder.
+    pub(crate) fn is_firm(&self, p: IVec3) -> bool {
+        self.at(p).is_some_and(|block| block.is_solid() || self.is_iced_with(p, block))
+    }
+
     /// The ice in a cell that something with its bottom this high up is in, rather than on top of.
     pub(crate) fn ice_against(&self, p: IVec3, bottom: f32) -> Option<Block> {
         let is_on_it = || bottom > p.y as f32 + FULL - 0.05 && self.at(p).is_some_and(|b| self.is_iced_with(p, b));
@@ -1394,8 +1399,9 @@ impl World {
             pool.cells = cells;
             pool.fill = 0;
         }
-        // Ice doesn't move.
-        if cells > 0 && pool.ice != Some(top) && (fill * 16.0 - f32::from(pool.fill)).abs() > 0.8 {
+        // Ice doesn't move. There may be more of it than the topmost.
+        let is_ice = || self.ice_in(at(top)).is_some();
+        if cells > 0 && pool.ice != Some(top) && (fill * 16.0 - f32::from(pool.fill)).abs() > 0.8 && !is_ice() {
             pool.fill = (fill * 16.0).round().clamp(1.0, 16.0) as u8;
             self.set_fill(at(top), Some(pool.fill));
             if self.has_water(at(top)) {
@@ -1568,6 +1574,28 @@ mod tests {
             tick(&mut sim);
             assert!(cells.iter().all(|&p| !sim.world.is_wet_at(p)), "{block:?}, {is_icy}");
         }
+    }
+
+    #[test]
+    fn ice_around_a_block_stays_when_the_water_sinks_to_it() {
+        let mut sim = made::sim(1, 1);
+        sim.world.prepare(0, 0);
+        let p = IVec3::Y * (made::GROUND + 20);
+        for (x, z) in (-1..=1).flat_map(|x| (-1..=1).map(move |z| (x, z))) {
+            (-1..=2).for_each(|y| sim.world.set(p + IVec3::new(x, y, z), Block::Stone));
+        }
+        let cells = [p, p + IVec3::Y];
+        cells.map(|p| sim.world.set(p, Block::Air));
+        cells.map(|p| sim.world.set(p, Block::Water));
+        sim.world.set(p, Block::Fence);
+        (0..60).for_each(|i| sim.world.tick_water(&[ChunkPos::new(0, 0)], i));
+        cells.map(|p| sim.world.freeze(p, Block::Ice));
+        let i = sim.world.flow.pool_at(p).unwrap() as usize;
+        let mut flow = std::mem::take(&mut sim.world.flow);
+        let pool = &mut flow.pools[i];
+        (pool.ice, pool.water) = (Some(p.y + 1), 0.5);
+        sim.world.show(pool);
+        assert_eq!((pool.cells, sim.world.ice_in(p)), (1, Some(Block::Ice)));
     }
 
     #[test]

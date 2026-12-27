@@ -1070,7 +1070,8 @@ impl Sim {
     pub(crate) fn takes_crate(&self, p: IVec3) -> bool {
         self.world.at(p).is_some_and(Block::has_room)
             && self.world.buried(p) < 8
-            && self.world.at(p - IVec3::Y).is_some_and(|b| b.is_solid() && !b.is_thin_snow() && !b.has_step())
+            && self.world.is_firm(p - IVec3::Y)
+            && self.world.at(p - IVec3::Y).is_some_and(|b| !b.is_thin_snow() && !b.has_step())
             && !self.is_occupied(p, Block::Crate)
     }
 

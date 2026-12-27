@@ -435,6 +435,19 @@ mod tests {
     }
 
     #[test]
+    fn a_train_on_posts_in_ice_does_not_strain_that() {
+        let (mut sim, p, becomes) = around(Block::ThinSpruceLog);
+        sim.world.set(p + IVec3::Y, Block::Rails);
+        becomes(&mut sim.world, 0.0, CARRIES);
+        assert_eq!(sim.world.ice_in(p), Some(Block::Ice));
+        sim.player.pos = (p.as_vec3() + Vec3::Y * 9.0).into();
+        let on_rails = Vec3::new(0.5, 1.0 + crate::rails::RAIL + crate::body::GAP, 0.5);
+        sim.sleds.push(crate::Sled::cart_at(p.as_vec3() + on_rails, 0.0));
+        let loads = sim.loads_that_strain();
+        assert!(!loads.is_empty() && loads.iter().all(|load| load.blocks.is_empty() && !load.rails.is_empty()));
+    }
+
+    #[test]
     fn ice_around_a_ladder_holds_what_is_built_on_it_and_stops_what_falls() {
         let (mut sim, p, becomes) = around(Block::Ladder);
         let mut on_it = |top: f32, ice: f32| {
@@ -442,6 +455,8 @@ mod tests {
             (sim.world.stress_with(&[(p + IVec3::Y, Block::Planks)]) < 1.0, sim.world.stops_falling(p))
         };
         assert_eq!((on_it(5.0, 0.0), on_it(0.0, 1.5)), ((false, false), (true, true)));
+        // Nor does a wheel turn through it.
+        assert!(sim.world.is_firm(p) && !sim.world.lets_turn(p + IVec3::Y, Block::WaterWheel));
         // Once that thaws, it's to be looked at again.
         sim.world.set(p + IVec3::Y, Block::Planks);
         sim.world.disturbed.clear();

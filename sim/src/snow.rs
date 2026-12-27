@@ -1014,7 +1014,7 @@ impl World {
             from: IVec3,
             shut: bool,
         }
-        let starts = grounds.iter().filter(|&&ground| self.at(ground).is_some_and(Block::is_solid));
+        let starts = grounds.iter().filter(|&&ground| self.is_firm(ground));
         let mut edge: Vec<_> = starts.map(|&floor| Step { floor, from: floor, shut: false }).collect();
         // In order, so that it's the same every time.
         edge.sort_unstable_by_key(|s| (s.floor.x, s.floor.z));
