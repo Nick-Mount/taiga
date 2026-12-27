@@ -12,6 +12,7 @@ use crate::flames;
 use crate::flow::{self, Flow};
 use crate::friends;
 use crate::globe;
+use crate::gpu_times::GpuTimes;
 use crate::hud;
 use crate::light::{self, Lights};
 use crate::map::{self, Cartographer};
@@ -114,6 +115,7 @@ pub fn open_gpu(
     }))
     .expect("no usable GPU");
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: adapter.features() & GpuTimes::FEATURES,
         // There are more than the 256 of the defaults, which any GPU for desktops has room for.
         required_limits: wgpu::Limits { max_texture_array_layers: textures::LAYER_COUNT, ..Default::default() },
         ..Default::default()
@@ -526,6 +528,8 @@ pub struct Renderer {
     /// Of the world's changes.
     log: LogReader,
     meshes: Meshing,
+    /// Only while someone wants to know.
+    pub gpu_times: Option<GpuTimes>,
 }
 
 impl Renderer {
@@ -599,6 +603,7 @@ impl Renderer {
             breaking: None,
             log: LogReader::default(),
             meshes: start_meshing(),
+            gpu_times: None,
             device,
             queue,
         }
@@ -1009,6 +1014,11 @@ impl Renderer {
         let plain = self.sight == Sight::Plain;
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let done = |pass: &mut wgpu::RenderPass, parts: u32| {
+            if let Some(times) = &self.gpu_times {
+                times.done(pass, parts);
+            }
+        };
         let start = |pass: &mut wgpu::RenderPass| {
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -1038,19 +1048,24 @@ impl Renderer {
                 ..Default::default()
             });
             start(&mut pass);
+            done(&mut pass, 0);
             // First, because it hides what's behind it.
             pass.set_pipeline(self.pipelines.of(Kind::Held));
             draw(&mut pass, &hand);
+            done(&mut pass, 1);
             pass.set_pipeline(self.pipelines.of(Kind::Solid));
             for (_, chunk) in &visible {
                 draw(&mut pass, &chunk.solid);
             }
+            done(&mut pass, 2);
             draw(&mut pass, &creatures);
             draw(&mut pass, &items);
+            done(&mut pass, 3);
             if plain {
                 pass.set_pipeline(self.pipelines.of(Kind::Snow));
                 camera.precipitation.vertices(precipitation::SNOW).for_each(|flakes| pass.draw(flakes, 0..1));
             }
+            done(&mut pass, 4);
             let is_shown = |bounds| is_visible(bounds, &view_proj) && !camera.is_hidden(bounds);
             for (pos, tile) in self.far.shown().filter(|(pos, _)| is_shown(pos.bounds())) {
                 let Some(FarTile { faces, counts }) = tile else { continue };
@@ -1071,8 +1086,10 @@ impl Renderer {
                     start += count;
                 }
             }
+            done(&mut pass, 5);
             pass.set_pipeline(self.pipelines.of(Kind::Sky));
             pass.draw(0..3, 0..1);
+            done(&mut pass, 6);
             pass.set_pipeline(self.pipelines.of(Kind::Lid));
             draw(&mut pass, &lids);
         }
@@ -1114,6 +1131,7 @@ impl Renderer {
             draw(&mut pass, &ghost);
             pass.set_pipeline(self.pipelines.of(Kind::Room));
             draw(&mut pass, &room);
+            done(&mut pass, 7);
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1131,6 +1149,10 @@ impl Renderer {
             pass.set_bind_group(1, &self.depth_bind_group, &[]);
             pass.set_pipeline(self.pipelines.of(Kind::Hud));
             draw(&mut pass, &hud);
+            done(&mut pass, 8);
+        }
+        if let Some(times) = &self.gpu_times {
+            times.finish(&self.device, &mut encoder);
         }
         self.queue.submit([encoder.finish()]);
     }

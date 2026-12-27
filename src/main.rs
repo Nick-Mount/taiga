@@ -33,6 +33,7 @@ mod flicker;
 mod flow;
 mod friends;
 mod globe;
+mod gpu_times;
 mod hand;
 mod held;
 mod hud;
