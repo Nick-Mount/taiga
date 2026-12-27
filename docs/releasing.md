@@ -2,7 +2,7 @@
 
 ## The game
 
-On GitHub, Actions → Release → Run workflow, and type in a new version, like `0.8.0`, or `0.8.0-rc.1` for a release candidate. It builds and publishes the game, and the server and the site as containers. The Mac download is added once that's built. If GitHub has no Mac free, it's tried again for a few hours.
+On GitHub, Actions → Release → Run workflow, and type in a new version, like `0.8.0`, or `0.8.0-rc.1` for a release candidate. It builds and publishes the game, and the server and the site as containers. Nothing is published until Windows, Linux and Mac are all built. If GitHub has no Mac free, that's tried again for a few hours.
 
 A release that's about something has a `name`, like `Ecology`, and pictures. Whoever makes the release suggests them, and the first sentences, and the owner approves them. A fix or a small release has none of that, and the launcher goes on showing those before it: 0.8.1 is still "Ecology".
 
