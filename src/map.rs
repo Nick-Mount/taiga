@@ -656,14 +656,18 @@ fn paint_other(ui: &mut Painter, layout: &Layout, map: &Map, who: &Someone) {
 
 /// The chunks that are loaded, by where they are in the middle of the world: there, it's known what's frozen.
 #[derive(Default)]
-struct Loaded(HashMap<ChunkPos, Arc<Chunk>>);
+struct Loaded(HashMap<ChunkPos, (Arc<Chunk>, SoakedTops)>);
+
+/// See `World::soaked_tops`.
+type SoakedTops = HashMap<(i32, i32), (i32, Block)>;
 
 impl Loaded {
     fn of(sim: &Sim) -> Self {
         let near = ChunkPos::containing(sim.player.pos).within(sim.world.load_radius());
         // The outermost aren't frozen as they should be.
         let near = near.into_iter().filter(|&pos| sim.world.is_snowed(pos));
-        Self(near.filter_map(|pos| Some((Self::place(pos), sim.world.chunk(pos)?.clone()))).collect())
+        let known = |pos| Some((sim.world.chunk(pos)?.clone(), sim.world.soaked_tops(pos).collect()));
+        Self(near.filter_map(|pos| Some((Self::place(pos), known(pos)?))).collect())
     }
 
     fn place(pos: ChunkPos) -> ChunkPos {
@@ -672,10 +676,14 @@ impl Loaded {
 
     /// The ice on the water in a column.
     fn ice(&self, p: IVec2) -> Option<Ice> {
-        let chunk = self.0.get(&Self::place(ChunkPos::of_block(p.x, p.y)))?;
+        let (chunk, soaked) = self.0.get(&Self::place(ChunkPos::of_block(p.x, p.y)))?;
         let (x, z) = (p.x.rem_euclid(chunk::SIZE), p.y.rem_euclid(chunk::SIZE));
         let y = chunk.water_top(x, z);
-        let thickness = match chunk.get(x, y, z) {
+        let there = chunk.get(x, y, z);
+        // Around a block, if that's in the surface. Without any other water, `y` is only where there was some.
+        let is_top = |soaked: &(i32, Block)| soaked.0 >= y || !there.is_wet();
+        let (y, top) = soaked.get(&(x, z)).copied().filter(is_top).unwrap_or((y, there));
+        let thickness = match top {
             Block::ThinIce => 0.1,
             Block::Ice => 0.5,
             Block::ThickIce => 1.0,
@@ -772,7 +780,7 @@ impl Cartographer {
         self.changed.extend(edits.into_iter().flat_map(|pos| [pos, south(pos)]));
         // The land doesn't tell what's frozen. That's also news where a chunk has just been loaded, which is logged at its
         // bottom.
-        let is_wet = |p: IVec3| sim.world.at(p).is_some_and(Block::is_wet);
+        let is_wet = |p: IVec3| sim.world.at(p).is_some_and(Block::is_wet) || sim.world.is_soaked(p);
         let news = sim.world.changes_for(&mut self.log).iter().filter(|change| change.at.y == 0 || is_wet(change.at));
         self.changed.extend(news.map(|change| ChunkPos::of_block(change.at.x, change.at.z)));
     }
@@ -1232,6 +1240,17 @@ mod tests {
     /// What a client of this world knows.
     fn tell(teller: &mut taiga_sim::news::Teller, client: &mut taiga_sim::client::Seen, sim: &Sim) {
         client.learn(teller.tell(sim, Vec::new(), usize::MAX));
+    }
+
+    #[test]
+    fn ice_around_a_block_is_known_where_water_was_higher() {
+        let mut chunk = Chunk::default();
+        let y = WATER_LEVEL - 1;
+        chunk.set(0, y, 0, Block::Fence);
+        assert_eq!(chunk.water_top(0, 0), WATER_LEVEL);
+        let soaked = HashMap::from([((0, 0), (y, Block::Ice))]);
+        let loaded = Loaded(HashMap::from([(ChunkPos::new(0, 0), (Arc::new(chunk), soaked))]));
+        assert!(loaded.ice(IVec2::ZERO).is_some_and(|ice| ice.thickness == 0.5));
     }
 
     #[test]

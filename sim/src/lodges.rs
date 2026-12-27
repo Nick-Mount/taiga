@@ -86,6 +86,8 @@ const EATS: f32 = 5.0;
 const RESTS: (f32, f32) = (40.0, 120.0);
 /// How far from the middle of a tree they gnaw at it, in blocks, and seconds between two.
 const GNAWS_FROM: f32 = 1.4;
+/// How much fuller it is once it gnawed through a trunk, 0 to 1.
+pub(crate) const GNAWED: f32 = 0.2;
 const UNTIL_NEXT: f32 = 45.0;
 /// How many ticks it takes to pick up a log, about.
 const PICKS_UP: u32 = 21;
@@ -715,13 +717,13 @@ impl Sim {
     /// A beaver breaks the ice in a cell, if there is any. Returns whether there's none left: what carries something takes
     /// it a while.
     fn break_through(&mut self, animal: &mut Animal, p: IVec3) -> bool {
-        match self.world.at(p) {
+        match self.world.ice_in(p) {
             Some(Block::ThinIce) => {
                 self.block_noise(Sound::Break, Block::ThinIce, p);
                 self.world.break_ice(p);
                 true
             }
-            Some(block) if block.is_ice() => self.dig_and(animal, p, |sim, p| sim.world.break_ice(p)) == Dug::Through,
+            Some(_) => self.dig_ice(animal, p) == Dug::Through,
             _ => true,
         }
     }
@@ -734,7 +736,7 @@ impl Sim {
             beavers.filter_map(|a| lodges.home(a.pos.xz())).filter(|&i| !lodges.all[i].unfinished).collect();
         let holes: Vec<_> = lived_in.into_iter().flat_map(|i| lodges.all[i].holes()).collect();
         for p in holes {
-            if self.world.at(p).is_some_and(Block::is_frozen) {
+            if self.world.ice_in(p).is_some() {
                 self.world.open_ice(p);
             }
         }
@@ -987,7 +989,7 @@ impl Sim {
         // Whoever breaks in finds that they've left underwater.
         let brings = animal.carries.is_some();
         // It gets up to break ice, unless that's on its way back in.
-        let [inner, outer] = lodge.holes().map(|p| self.world.at(p).is_some_and(Block::is_ice));
+        let [inner, outer] = lodge.holes().map(|p| self.world.ice_in(p).is_some_and(Block::is_ice));
         let is_inside = den.far < length(&way[..3]) - 0.5;
         let iced = outer || (inner && is_inside);
         let wants_pile = scared || brings || iced || (winter && !tired && den.wait <= 0.0);
@@ -1175,13 +1177,12 @@ impl Sim {
             return None;
         };
         animal.turn_to(to);
-        // What was on it comes down.
-        self.dig_and(animal, tree, |sim, p| sim.world.set(p, Block::Stump));
+        let eaten = self.eat_trunk(animal, tree);
+        animal.eats(eaten);
         if self.world.at(tree) == Some(Block::Stump) {
             animal.felling = None;
             // First comes what falls.
             animal.until_fell = UNTIL_NEXT;
-            animal.food = (animal.food + 0.2).min(1.0);
             self.block_noise(Sound::Break, log, tree);
         }
         Some(Vec3::ZERO)

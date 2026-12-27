@@ -29,8 +29,7 @@ impl World {
     /// Whether there's a lake or river in a column, also if it's frozen.
     fn is_lake(&self, p: Point) -> bool {
         let p = p.floor().as_ivec3();
-        let top = p.with_y(self.water_top(p.x, p.z));
-        self.is_wet_at(top)
+        self.is_wet_at(self.surface_in(p.x, p.z))
     }
 
     /// Whether beavers get as far as this from water.
@@ -42,7 +41,8 @@ impl World {
     /// Somewhere for a beaver or a goose to swim, in a column.
     pub fn place_to_float(&self, at: Flat) -> Option<Point> {
         let (x, z) = (at.x.floor() as i32, at.z.floor() as i32);
-        let p = IVec3::new(x, self.water_top(x, z), z);
+        // Not under a block that's in the water, which may be in ice.
+        let p = self.surface_in(x, z);
         let wet = self.at(p).is_some_and(Block::is_water);
         wet.then(|| p.as_vec3() + Vec3::new(0.5, FLOATS, 0.5)).map(Point::from)
     }

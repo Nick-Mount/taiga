@@ -261,7 +261,7 @@ impl Sim {
             }
             self.forget_things(spot.cell(cell));
             let to = spot.cell(cell);
-            let was_wet = stays_wet && self.world.has_water(to);
+            let was_wet = stays_wet && self.world.is_wet_at(to);
             let fill = soaked.get(&cell).copied().or_else(|| was_wet.then(|| (self.world.fill(to) * 16.0) as u8));
             self.world.set_soaked(to, block.spun(turns), fill);
             // Snow that was there isn't around it now.
@@ -555,9 +555,15 @@ mod tests {
         soak(&mut sim);
         sim.paste(&all, to, 0, &[]).unwrap();
         assert_eq!(now(&sim), [(Block::Fence, Some(9)), (Block::Fence, None), (Block::Air, None)]);
-        soak(&mut sim);
-        sim.paste(&all, to, 0, &[Block::Air]).unwrap();
-        assert_eq!(now(&sim), [(Block::Fence, Some(9)), (Block::Fence, Some(14)), (Block::Slab, Some(14))]);
+        for is_frozen in [false, true] {
+            soak(&mut sim);
+            if is_frozen {
+                (0..3).for_each(|x| sim.world.freeze(to + IVec3::X * x, Block::Ice));
+                assert!(sim.world.ice_in(to).is_some());
+            }
+            sim.paste(&all, to, 0, &[Block::Air]).unwrap();
+            assert_eq!(now(&sim), [(Block::Fence, Some(9)), (Block::Fence, Some(14)), (Block::Slab, Some(14))]);
+        }
     }
 
     #[test]

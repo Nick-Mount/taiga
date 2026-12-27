@@ -6,6 +6,7 @@ use crate::book::Book;
 use crate::chat::Chat;
 use crate::clicks::Button;
 use crate::command::Command;
+use crate::graphics::Graphics;
 use crate::hud;
 use crate::keys;
 use crate::map::Map;
@@ -188,6 +189,8 @@ struct App {
     is_playing: bool,
     /// What was said in it.
     chat: Chat,
+    /// Whether it was told there which graphics card is used, if there's a faster one.
+    has_told_card: bool,
     audio: Audio,
     screen: Option<Screen>,
     /// What's held down, and what each was when it was pressed: the keyboard's layout may change before it's released.
@@ -228,7 +231,8 @@ impl Screen {
         config.format = formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(config.format);
         config.present_mode = wgpu::PresentMode::AutoVsync;
         surface.configure(&device, &config);
-        let renderer = Renderer::new(device, queue, land, config.format, config.width, config.height);
+        let mut renderer = Renderer::new(device, queue, land, config.format, config.width, config.height);
+        renderer.graphics = Graphics::of(&instance, &adapter);
         Self { window, surface, config, renderer }
     }
 
@@ -240,9 +244,10 @@ impl Screen {
         }
     }
 
-    fn draw(&mut self, client: &mut Client, mode: &mut hud::Screen, audio: &mut Audio, chat: &Chat) {
+    /// Draw a frame, so many seconds after the last.
+    fn draw(&mut self, client: &mut Client, mode: &mut hud::Screen, audio: &mut Audio, chat: &Chat, passed: f32) {
         use wgpu::CurrentSurfaceTexture as Frame;
-        for answer in self.renderer.follow(client) {
+        for answer in self.renderer.follow(client, passed) {
             if let (Answer::Bed(bed), hud::Screen::Map(map)) = (&answer, &mut *mode) {
                 map.bed = *bed;
             }
@@ -308,6 +313,7 @@ impl App {
             client: Client::start(behind, load_radius, UNNAMED).expect("couldn't start a world"),
             is_playing: false,
             chat: Chat::default(),
+            has_told_card: false,
             audio,
             screen: None,
             keys: HashMap::new(),
@@ -438,6 +444,7 @@ impl App {
     fn tell_menu(&mut self, menu: &mut Menu) {
         (menu.is_guest, menu.is_paused) = (self.client.is_guest(), self.client.can_pause());
         menu.is_joining = self.joining.is_some();
+        menu.slow_card = self.screen.as_ref().map_or_else(Vec::new, |screen| screen.renderer.graphics.warning());
         menu.opens_in = self.opens.map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now()));
         menu.joins = self.joining.as_ref().and_then(|joining| Some(joining.to.as_ref()?.address.clone()));
         if let Some(lookout) = &mut self.lookout {
@@ -1294,6 +1301,15 @@ impl App {
             self.open_writing(at);
         }
         self.chat.hear(self.client.said());
+        // Not behind a menu, or it could fade before it's seen.
+        if let Some(screen) = self
+            .screen
+            .as_ref()
+            .filter(|_| self.is_playing && !self.has_told_card && matches!(self.mode, hud::Screen::Playing))
+        {
+            self.has_told_card = true;
+            self.chat.hear(screen.renderer.graphics.told().into_iter().collect());
+        }
         self.watch_friends();
         let mut mode = std::mem::replace(&mut self.mode, hud::Screen::Playing);
         if let hud::Screen::Menu(menu) = &mut mode {
@@ -1333,7 +1349,7 @@ impl App {
             } else if self.is_playing {
                 screen.renderer.prepare_map(&self.client);
             }
-            screen.draw(&mut self.client, &mut self.mode, &mut self.audio, &self.chat);
+            screen.draw(&mut self.client, &mut self.mode, &mut self.audio, &self.chat, passed);
             screen.window.request_redraw();
         }
     }

@@ -383,7 +383,8 @@ impl Sim {
                 let layers = self.world.snow_at(p).map_or(0, |snow| snow.0);
                 in_snow(vec![], layers).into_iter().map(|snow| snow.moved(p.as_vec3())).collect()
             };
-            parts.into_iter().filter_map(|part| Some(part.hit(from, way)?.0)).min_by(f32::total_cmp)
+            let parts = parts.into_iter().chain(self.world.ice_shape(p));
+            parts.filter_map(|part| Some(part.hit(from, way)?.0)).min_by(f32::total_cmp)
         };
         let entered = march(from, way, reach).map(|step| (step.pos, step.enters));
         std::iter::once((from.floor().as_ivec3(), 0.0)).chain(entered).find_map(hit).map_or(reach, |far| far.min(reach))
@@ -940,6 +941,33 @@ mod tests {
         friend(&mut sim, Sim::respawn);
         ticks(&mut sim, 5);
         assert_eq!(sim.those_up().count(), 2);
+    }
+
+    #[test]
+    fn what_the_dead_had_is_there_for_others_at_once() {
+        let mut sim = two(6.0);
+        let at = friend(&mut sim, |sim| {
+            sim.inventory.add(Item::Stick, 3);
+            sim.damage_player(Damage::Pure, 1000.0, vitals::FELL);
+            sim.live(false);
+            assert!(sim.death.is_some() && sim.inventory.count(Item::Stick) == 0);
+            sim.player.pos
+        });
+        let sticks = |sim: &Sim| -> u32 {
+            sim.drops.iter().filter(|d| d.item == Item::Stick && d.pos.distance(at) < 2.0).map(|d| d.batch.count).sum()
+        };
+        assert_eq!(sticks(&sim), 3);
+        sim.player.pos = at;
+        ticks(&mut sim, 60);
+        assert_eq!((sim.inventory.count(Item::Stick), sticks(&sim)), (3, 0));
+        // In older saves, the dead still have their things.
+        friend(&mut sim, |sim| {
+            assert!(sim.death.is_some());
+            sim.inventory.add(Item::Stick, 2);
+            sim.respawn();
+            assert_eq!(sim.inventory.count(Item::Stick), 0);
+        });
+        assert_eq!(sticks(&sim), 2);
     }
 
     #[test]

@@ -1181,6 +1181,11 @@ impl Block {
         self.is_low_slab() || self.stairs().is_some_and(|stairs| !stairs.upside_down)
     }
 
+    /// Whether snow lies on top of it, and not around it or in it.
+    pub(crate) fn bears_snow(self) -> bool {
+        self.is_solid() && !self.stands_in_snow() && !self.is_twigs()
+    }
+
     /// Whether what's put on it stands right on it, as its top is at the top of its cell, and stays there. Those with
     /// slots have things in them instead.
     pub(crate) fn is_level(self) -> bool {
@@ -1332,6 +1337,11 @@ impl Block {
 
     pub fn is_log(self) -> bool {
         self.is_full_log() || self.is_thin_log()
+    }
+
+    /// Whether it's one that a trunk is made of.
+    pub(crate) fn is_upright_log(self) -> bool {
+        self.is_log() && self.axis() == IVec3::Y
     }
 
     pub fn is_full_log(self) -> bool {

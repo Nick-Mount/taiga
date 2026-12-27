@@ -44,7 +44,7 @@ use crate::torches::{Placed, TorchKind};
 use crate::torus::{settle, settle_chunk};
 use crate::trains::{Link, Motor};
 use crate::vitals::death_named;
-use crate::water::{FULL, dry_under_water};
+use crate::water::{FULL, around_block, dry_under_water, kept, sixteenths};
 use crate::wood::Wood;
 use crate::world::{Restored, START};
 use crate::{
@@ -888,7 +888,9 @@ impl Restored {
         let runs = chunk.waters.iter().map(|w| (w.columns, water(w)));
         let waters: Vec<_> = runs.flat_map(|(n, water)| std::iter::repeat_n(water, n.into())).collect();
         let buried = chunk.buried.iter().filter(|(_, layers)| *layers > 0);
-        let mut fills: Places<_, _> = chunk.fills.iter().map(|&(at, fill)| (out_of(pos, at), fill.min(16))).collect();
+        // With the ice around blocks: under a roof, nothing else would put that back.
+        let fill = |saved: u8| kept(sixteenths(saved).min(16), around_block(saved));
+        let mut fills: Places<_, _> = chunk.fills.iter().map(|&(at, saved)| (out_of(pos, at), fill(saved))).collect();
         if !chunk.soaks && blocks.may_have(Block::holds_water) {
             let whole = blocks.chunk();
             let corner = IVec3::new(pos.x, 0, pos.z) * SIZE;
@@ -1381,6 +1383,26 @@ mod tests {
             ..Chunk::default()
         };
         (state, chunk)
+    }
+
+    #[test]
+    fn ice_around_blocks_is_still_there_under_what_is_built_on_it() {
+        let mut sim = crate::made::sim(1, 1);
+        sim.world.prepare(0, 0);
+        let p = IVec3::Y * (crate::made::GROUND + 20);
+        sim.world.set(p - IVec3::Y, Block::Stone);
+        sim.world.set(p, Block::Water);
+        sim.world.set(p, Block::Ladder);
+        sim.world.freeze(p, Block::Ice);
+        sim.world.set(p + IVec3::Y, Block::Planks);
+        let pos = ChunkPos::new(0, 0);
+        let saved = sim.world.parts(pos).unwrap().chunk();
+        let again = Restored::of(pos, &saved, false, false, &mut Vec::new()).unwrap();
+        assert_eq!(again.fills.get(&p).map(|&fill| (sixteenths(fill), around_block(fill))), Some((14, Block::Ice)));
+        // What isn't from the game doesn't overflow the cell.
+        let odd = Chunk { fills: vec![(within(p), 31)], ..saved };
+        let odd = Restored::of(pos, &odd, false, false, &mut Vec::new()).unwrap();
+        assert_eq!(odd.fills.get(&p), Some(&16));
     }
 
     #[test]

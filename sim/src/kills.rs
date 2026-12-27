@@ -5,6 +5,7 @@ use crate::animals::{Animal, is_clear, share_catch};
 use crate::carcasses::EATEN;
 use crate::dragons::FLIES;
 use crate::dragons::{Strike, reach};
+use crate::eating::eat_prey;
 use crate::lairs::Lair;
 use crate::{Point, Sim, Sound, TICK, World, eases};
 use glam::Vec3;
@@ -182,11 +183,11 @@ impl Sim {
             if is_done {
                 dragon.kill = None;
                 // Nothing is left of it, and it's gone in a moment.
-                (carcass.eaten, carcass.dead_for) = (true, EATEN / 2.0);
+                carcass.dead_for = EATEN / 2.0;
                 let (eater, pos) = ((dragon.kind, dragon.life), carcass.pos);
-                let kcal = carcass.kind.worth(&carcass.life);
+                let eaten = eat_prey(carcass);
                 // Its young get some too.
-                share_catch(all, (eater.0, &eater.1), kcal, pos);
+                share_catch(all, (eater.0, &eater.1), eaten, pos);
             }
         }
     }

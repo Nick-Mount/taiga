@@ -12,6 +12,7 @@
 //! All of it is in coordinates that land is bent from, so that rivers wind and shores are uneven: see `bend`. As that never
 //! folds, what doesn't cross here doesn't cross there.
 
+use crate::by_seed::BySeed;
 use crate::craters::{self, Crater};
 use crate::generate;
 use crate::geothermal;
@@ -26,7 +27,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::f32::consts::TAU;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 /// How far nodes are from each other, in blocks, and how many there are around the world.
 pub(crate) const APART: i32 = 128;
@@ -147,8 +148,7 @@ pub(crate) fn unbend(seed: u32, q: Vec2, near: Option<Vec2>) -> Vec2 {
 pub(crate) fn plan(seed: u32) -> Rc<Arc<Plan>> {
     /// Of how many worlds it's kept.
     const WORLDS: usize = 6;
-    type Known = Vec<(u32, Arc<OnceLock<Arc<Plan>>>)>;
-    static KNOWN: Mutex<Known> = Mutex::new(Vec::new());
+    static KNOWN: BySeed<Arc<Plan>> = BySeed::new(WORLDS);
     thread_local! {
         static LAST: RefCell<Option<Rc<Arc<Plan>>>> = const { RefCell::new(None) };
     }
@@ -156,18 +156,7 @@ pub(crate) fn plan(seed: u32) -> Rc<Arc<Plan>> {
         if let Some(plan) = last.as_ref().filter(|p| p.seed == seed) {
             return plan.clone();
         }
-        let slot = {
-            let mut known = KNOWN.lock().unwrap();
-            let slot = known.iter().find(|k| k.0 == seed).map(|k| k.1.clone()).unwrap_or_else(|| {
-                if known.len() >= WORLDS {
-                    known.remove(0);
-                }
-                known.push((seed, Arc::default()));
-                known[known.len() - 1].1.clone()
-            });
-            slot
-        };
-        let plan = Rc::new(slot.get_or_init(|| Arc::new(Plan::new(seed))).clone());
+        let plan = Rc::new(KNOWN.get(seed, || Arc::new(Plan::new(seed))));
         *last = Some(plan.clone());
         plan
     })

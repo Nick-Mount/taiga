@@ -1,4 +1,4 @@
-"""Makes font.woff2 of the game's letters, which are those of the font8x8 crate: python3 font.py path/to/font8x8/src/legacy.rs
+"""Makes font.woff2, and launcher/font.ttf, of the game's letters, which are those of the font8x8 crate: python3 font.py path/to/font8x8/src/legacy.rs
 
 Takes fonttools and brotli."""
 
@@ -56,5 +56,6 @@ font.setupHorizontalHeader(ascent=ABOVE * PIXEL, descent=-PIXEL)
 font.setupNameTable({"familyName": "taiga", "styleName": "Regular"})
 font.setupOS2(sTypoAscender=ABOVE * PIXEL, sTypoDescender=-PIXEL, sTypoLineGap=0, usWinAscent=ABOVE * PIXEL, usWinDescent=PIXEL)
 font.setupPost()
+font.save("../launcher/font.ttf")
 font.font.flavor = "woff2"
 font.save("font.woff2")

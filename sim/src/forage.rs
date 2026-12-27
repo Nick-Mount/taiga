@@ -389,7 +389,7 @@ impl World {
                 break;
             }
             if luck() < kcal / worth {
-                self.eat(p, is_tree);
+                self.lose_growth(p, is_tree);
             }
             kcal -= worth;
         }
@@ -644,12 +644,12 @@ impl World {
     /// there was any.
     pub(crate) fn peel(&mut self, p: IVec3) -> bool {
         let Some(bottom) = self.bark_at(p) else { return false };
-        self.eat(bottom, true);
+        self.lose_growth(bottom, true);
         true
     }
 
-    /// Eat what was found near an animal.
-    pub(crate) fn eat(&mut self, p: IVec3, is_tree: bool) {
+    /// A plant that was found is gone, or the bark of a tree.
+    pub(crate) fn lose_growth(&mut self, p: IVec3, is_tree: bool) {
         if is_tree {
             return self.set_stripped(p, true);
         }
@@ -665,6 +665,7 @@ mod tests {
     use super::*;
     use crate::animals::{Kind, Meal};
     use crate::climate::YEAR;
+    use crate::eating::Mouthful;
     use crate::{Animal, Berry, DAY, Input, Sim, made};
     use glam::Vec3;
 
@@ -894,7 +895,8 @@ mod tests {
         let growth = Growth { p, block: Block::ThinBirchLog, rank: 0.5 };
         sim.world.forage.trees.entry(ChunkPos::of_block(p.x, p.z)).or_default().push(growth);
         assert!(sim.world.has_bark_left(p));
-        sim.world.eat(p, true);
+        assert_eq!(sim.world.eat_bark(p, false), sim.world.eat_bark(p, true));
+        assert_eq!(sim.world.eat_bark(p, true), Mouthful::NOTHING);
         assert!(!sim.world.has_bark_left(p));
         let p = p + IVec3::X;
         sim.world.set(p, Block::Shrub);
@@ -902,7 +904,8 @@ mod tests {
         sim.world.forage.plants.clear();
         sim.world.forage.plants.entry(ChunkPos::of_block(p.x, p.z)).or_default().push(growth);
         assert!(sim.world.has_plant(p, f32::INFINITY));
-        sim.world.eat(p, false);
+        assert_eq!(sim.world.eat_plant(p, false), sim.world.eat_plant(p, true));
+        assert_eq!(sim.world.eat_plant(p, true), Mouthful::NOTHING);
         assert!(!sim.world.has_plant(p, f32::INFINITY));
     }
 
@@ -993,7 +996,7 @@ mod tests {
             if !plants_left {
                 let all: Vec<_> = sim.world.forage.plants.values().flatten().map(|g| g.p).collect();
                 // What had something on it, too.
-                (0..2).for_each(|_| all.iter().for_each(|&p| sim.world.eat(p, false)));
+                (0..2).for_each(|_| all.iter().for_each(|&p| sim.world.lose_growth(p, false)));
             }
             // By a birch, where there's nothing in its way.
             let distance = |g: &Growth| (g.p.as_vec3() - sim.player.pos).with_y(0.0).length();

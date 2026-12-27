@@ -12,6 +12,7 @@ use crate::flames;
 use crate::flow::{self, Flow};
 use crate::friends;
 use crate::globe;
+use crate::graphics::Graphics;
 use crate::hud;
 use crate::light::{self, Lights};
 use crate::map::{self, Cartographer};
@@ -95,8 +96,8 @@ const MAX_MESHING: usize = 3 * MESH_THREADS;
 const MAX_ANEW: usize = 2 * MESH_THREADS;
 /// How long changes in a chunk that isn't near add up before it's drawn anew once more, in seconds.
 const ADD_UP: f32 = 0.5;
-/// How much farther chunks may be shown than the frame before, in blocks, so that the change is gradual.
-const NEAR_GROWTH: f32 = 2.0;
+/// How much farther chunks may be shown each second, in blocks, so that the change is gradual.
+const NEAR_GROWTH: f32 = 120.0;
 
 /// How many samples each pixel has, for edges to be smooth.
 fn samples(low: bool) -> u32 {
@@ -196,7 +197,7 @@ pub struct Camera {
 impl Camera {
     /// What the player sees, `t` (0 to 1) of the way from the last tick to this one. `playing` is whether they're
     /// in the world, rather than its being only the view behind a menu. `flow` is what's known of the water around, and
-    /// `from` is as of `Renderer::here`.
+    /// `from` is as of `Renderer::here`. The size of the window is in pixels.
     pub fn of_player(
         sim: &Sim,
         lights: &Lights,
@@ -206,10 +207,12 @@ impl Camera {
         perspective: Perspective,
         t: f32,
         playing: bool,
+        window: (u32, u32),
     ) -> Self {
         let wider = (field_of_view / 2.0).to_radians().tan() / (HANDS_FIELD_OF_VIEW / 2.0).to_radians().tan();
         let view = Viewpoint::new(sim, perspective, wider, t);
         let seen_from = view.eye;
+        let screen = needs::Screen::new(&view, field_of_view, window);
         let eye = going_on(from, seen_from);
         let mut cold = Cold::of_player(sim, t);
         if !view.is_first() {
@@ -255,7 +258,7 @@ impl Camera {
             creatures: [friends::paint(sim, lights, &view, t), dragons::bolts(sim, lights, t)].concat(),
             names: friends::names(sim, seen_from, t)
                 .into_iter()
-                .chain(if playing { needs::names(sim, seen_from, t) } else { Vec::new() })
+                .chain(if playing { needs::names(sim, &screen, t) } else { Vec::new() })
                 .map(|(from_eye, name)| (eye + from_eye, name))
                 .collect(),
             hitboxes: Vec::new(),
@@ -271,7 +274,7 @@ impl Camera {
                 flames::sparks(sim, seen_from, t),
                 falling::paint(sim, lights, seen_from, t),
                 bees::paint(sim, lights, seen_from, t),
-                if playing { needs::paint(sim, lights, seen_from, t) } else { Vec::new() },
+                if playing { needs::paint(sim, lights, &screen, t) } else { Vec::new() },
             ]
             .concat(),
             lids: boats::lids(sim, seen_from, t),
@@ -489,6 +492,7 @@ pub struct Renderer {
     pub sight: Sight,
     pub perspective: Perspective,
     pub debug: Debug,
+    pub graphics: Graphics,
     /// Whether to show who's on the server.
     pub lists_players: bool,
     thermal: Thermal,
@@ -571,6 +575,7 @@ impl Renderer {
             sight: Sight::default(),
             perspective: Perspective::default(),
             debug: Debug::default(),
+            graphics: Graphics::default(),
             lists_players: false,
             thermal,
             stress,
@@ -655,8 +660,8 @@ impl Renderer {
         }
     }
 
-    /// Catch up with the world: which chunks there are to draw. Doesn't block.
-    pub fn update(&mut self, sim: &Sim) {
+    /// Catch up with the world, so many seconds after the last time: which chunks there are to draw. Doesn't block.
+    pub fn update(&mut self, sim: &Sim, passed: f32) {
         let (world, player) = (&sim.world, &sim.player);
         self.here = going_on(self.here, player.pos);
         let here = ChunkPos::containing(self.here);
@@ -680,7 +685,7 @@ impl Renderer {
         }
         let Self { device, indices, index_faces, .. } = self;
         let distance = self.settings.view_distance();
-        self.far.update(here, distance, low, |mesh| {
+        self.far.update(here, distance, low, passed, |mesh| {
             let faces = upload(device, indices, index_faces, &mesh.vertices())?;
             Some(FarTile { faces, counts: mesh.counts() })
         });
@@ -692,7 +697,7 @@ impl Renderer {
         let most = ((radius - 3) * SIZE) as f32;
         let missing = nearby.iter().filter(|pos| !self.chunks.contains_key(pos));
         let reach = missing.map(|&pos| distance_to(pos, self.here)).fold(most, f32::min);
-        self.near_distance = reach.min(self.near_distance + NEAR_GROWTH);
+        self.near_distance = grown(self.near_distance, reach, passed);
         self.near_settled = self.near_distance == most;
 
         // Blocks also decide how those next to them look, which can be in the next chunk, and how far light gets.
@@ -744,10 +749,10 @@ impl Renderer {
         }
     }
 
-    /// Catch up with what a client knows by now: a new frame starts. Returns the answers there were to what it asked, for
-    /// whoever else asked any of it.
-    pub fn follow(&mut self, client: &mut Client) -> Vec<Answer> {
-        self.update(client);
+    /// Catch up with what a client knows by now: a new frame starts, so many seconds after the last. Returns
+    /// the answers there were to what it asked, for whoever else asked any of it.
+    pub fn follow(&mut self, client: &mut Client, passed: f32) -> Vec<Answer> {
+        self.update(client, passed);
         let answers = client.answers();
         answers.iter().for_each(|answer| self.learn(answer));
         answers
@@ -849,18 +854,21 @@ impl Renderer {
     /// What the player sees, `t` (0 to 1) of the way from the last tick to this one. `playing` as in `Camera::of_player`.
     pub fn camera(&self, sim: &Sim, t: f32, playing: bool) -> Camera {
         let field_of_view = self.settings.field_of_view();
+        let (lights, flow, perspective) = (&self.lights, &self.flow, self.perspective);
         let mut camera =
-            Camera::of_player(sim, &self.lights, &self.flow, self.here, field_of_view, self.perspective, t, playing);
+            Camera::of_player(sim, lights, flow, self.here, field_of_view, perspective, t, playing, self.size);
         camera.cold.glow = self.glow.shown;
         let View { from_eye, .. } = camera.view(field_of_view, self.aspect());
         let eye = camera.from.eye;
+        let mut creatures = std::mem::take(&mut camera.creatures);
         let is_seen = |animal: &Animal| {
             let (at, reach) = (animal.pos - eye, Vec3::splat(animals::reach(animal)));
             let (min, max) = (at - reach, at + reach);
             is_visible((min, max), &from_eye) && !camera.is_hidden((camera.eye + min, camera.eye + max))
         };
-        let animals = animals::paint(sim, &self.lights, t, is_seen);
-        camera.creatures.extend(animals);
+        let pixel = 2.0 * (field_of_view.to_radians() / 2.0).tan() / self.size.1 as f32;
+        animals::paint(&mut creatures, sim, &self.lights, (eye, camera.from.direction), pixel, t, is_seen);
+        camera.creatures = creatures;
         // Nor can names be read where snow hides who has them.
         let mut names = std::mem::take(&mut camera.names);
         names.retain(|&(at, _)| !camera.is_hidden((at, at)));
@@ -882,11 +890,11 @@ impl Renderer {
     ) {
         let told = self.told(sim);
         self.debug.frames.count(Instant::now());
-        let (debug, lists_players) = (self.debug, self.lists_players);
+        let (debug, lists_players, card) = (self.debug, self.lists_players, self.graphics.card.clone());
         self.draw(target, camera, |size, view| {
             let Some(screen) = screen else { return Vec::new() };
             // Under all else.
-            let mut out = debug::paint(debug, sim, screen, size, view, &camera.hitboxes);
+            let mut out = debug::paint(debug, &card, sim, screen, size, view, &camera.hitboxes);
             out.extend(hud::paint(sim, screen, size, view, &camera.from, &camera.names, told, chat));
             if lists_players {
                 let mut ui = hud::Painter::new(size);
@@ -1237,6 +1245,11 @@ fn distance_to(chunk: ChunkPos, from: Vec3) -> f32 {
 fn bounds(chunk: ChunkPos, from: Vec3) -> (Vec3, Vec3) {
     let min = near(IVec3::new(chunk.x * SIZE, 0, chunk.z * SIZE), from.as_ivec3());
     (min.as_vec3(), (min + IVec3::new(SIZE, HEIGHT, SIZE)).as_vec3())
+}
+
+/// How far chunks are shown, if that was `shown` so many seconds ago, and there are chunks to show as far as `reach`.
+fn grown(shown: f32, reach: f32, passed: f32) -> f32 {
+    reach.min(shown + NEAR_GROWTH * passed)
 }
 
 /// Whether a chunk that changed may be drawn anew yet, while so many are being drawn, and if it was drawn anew just before.
@@ -1727,6 +1740,15 @@ mod tests {
         assert!(!may_draw_anew(false, 0, true), "changes add up first");
         assert!(!may_draw_anew(false, MAX_ANEW, false));
         const { assert!(MAX_ANEW < MAX_MESHING, "there's room for new land") };
+    }
+
+    #[test]
+    fn land_appears_as_fast_at_any_frame_rate() {
+        for rate in [30, 60, 144] {
+            let shown = (0..rate).fold(0.0, |shown, _| grown(shown, 1000.0, 1.0 / rate as f32));
+            assert!((shown - NEAR_GROWTH).abs() < 0.1, "{shown} at {rate}");
+        }
+        assert_eq!(grown(100.0, 50.0, 0.01), 50.0, "a missing chunk is never shown");
     }
 
     #[test]

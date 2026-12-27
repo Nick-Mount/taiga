@@ -57,7 +57,7 @@ fn add_sheet(out: &mut Vec<Vertex>, corners: [Vec3; 4], layer: u16, lit: Lit, pl
 /// `t` (0 to 1) of the way from the last tick to this one.
 pub fn paint(sim: &Sim, lights: &Lights, eye: Point, t: f32) -> Vec<Vertex> {
     let mut out = Vec::new();
-    for (n, boat) in sim.boats.iter().enumerate() {
+    for boat in &sim.boats {
         let (pos, yaw) = boat.drawn(t);
         if pos.distance(eye) > SEEN {
             continue;
@@ -77,8 +77,7 @@ pub fn paint(sim: &Sim, lights: &Lights, eye: Point, t: f32) -> Vec<Vertex> {
                         let on = |p: Vec3| place(at + (p - Vec3::new(0.5, 0.0, 0.5)) * CRATE_SIZE);
                         crate_or_chest(&mut out, loaded.block(), lit, on);
                         if let Some(stored) = &loaded.stored {
-                            let cell = IVec3::new(n as i32, i as i32 + 1, k as i32);
-                            crates::fill(&mut out, stored, cell, lit, on);
+                            crates::fill(&mut out, stored, lit, on);
                         }
                     }
                     None => {}

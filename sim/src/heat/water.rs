@@ -177,11 +177,15 @@ impl World {
         self.waters.get_mut(&ChunkPos::of_block(p.x, p.z))?.get_mut(nth_column(p.x, p.z))
     }
 
-    /// The top of every column of water there could be in a chunk.
+    /// The top of every column of water there could be in a chunk, also if there's a block in that.
     fn surface(&self, pos: ChunkPos) -> impl Iterator<Item = IVec3> + use<> {
         let chunk = self.chunks.get(&pos).cloned();
+        let mut soaked = [None; (SIZE * SIZE) as usize];
+        for ((x, z), (y, _)) in self.soaked_tops(pos) {
+            soaked[nth_column(x, z)] = Some(y);
+        }
         (0..SIZE * SIZE).map(|i| (i / SIZE, i % SIZE)).map(move |(x, z)| {
-            let y = chunk.as_ref().map_or(WATER_LEVEL, |c| c.water_top(x, z));
+            let y = chunk.as_ref().map_or(WATER_LEVEL, |c| c.water_top_with(x, z, soaked[nth_column(x, z)]));
             IVec3::new(pos.x * SIZE + x, y, pos.z * SIZE + z)
         })
     }
@@ -192,24 +196,17 @@ impl World {
         Vec3::new((pos.x * SIZE + SIZE / 2) as f32, y as f32, (pos.z * SIZE + SIZE / 2) as f32)
     }
 
-    /// How deep the water in a column is, frozen or not, if it's open to the air. Snow doesn't matter.
-    pub(crate) fn open_water(&self, p: IVec3) -> Option<i32> {
-        self.at(p).filter(|b| b.is_wet())?;
-        // Around what stands in it, it stays open.
-        self.at(p + IVec3::Y).filter(|&b| (lets_air_by(b) || b.is_snow()) && !self.is_soaked_with(p + IVec3::Y, b))?;
-        let below = (1..DEEPEST).take_while(|&y| self.is_wet_at(p - IVec3::Y * y));
-        Some(1 + below.count() as i32)
+    /// Whether there's air over a cell of water, or snow, and no more water.
+    pub(crate) fn has_air_over(&self, p: IVec3) -> bool {
+        let above = p + IVec3::Y;
+        self.at(above).is_some_and(|b| (lets_air_by(b) || b.is_snow()) && !self.is_soaked_with(above, b))
     }
 
-    /// Where water that doesn't freeze, as blocks stand in its surface, is open to the air, and how deep it is there. `p`
-    /// is the topmost without a block in it.
-    fn open_around(&self, p: IVec3) -> Option<(IVec3, i32)> {
-        let up = (1..).take_while(|&y| self.is_soaked(p + IVec3::Y * y)).count() as i32;
-        let top = p + IVec3::Y * up;
-        self.at(top + IVec3::Y).filter(|&b| self.is_soaked(top) && (lets_air_by(b) || b.is_snow()))?;
-        self.at(p).filter(|b| !b.is_frozen())?;
-        let below = (1..DEEPEST).take_while(|&y| self.is_wet_at(top - IVec3::Y * y));
-        Some((top, 1 + below.count() as i32))
+    /// How deep the water in a column is, frozen or not, if it's open to the air. Snow doesn't matter.
+    pub(crate) fn open_water(&self, p: IVec3) -> Option<i32> {
+        self.at(p).filter(|_| self.is_wet_at(p) && self.has_air_over(p))?;
+        let below = (1..DEEPEST).take_while(|&y| self.is_wet_at(p - IVec3::Y * y));
+        Some(1 + below.count() as i32)
     }
 
     /// Water in a chunk freezes or thaws, by the air outdoors or in a room over it, the sun, and the flames in sight of it.
@@ -246,7 +243,7 @@ impl World {
 
     /// How many layers of snow fell on each block of ice in a chunk since it was there.
     pub(crate) fn snow_on_ice(&self, pos: ChunkPos, past: &Past) -> Places<IVec3, f32> {
-        let ice: Vec<_> = self.surface(pos).filter(|&p| self.at(p).is_some_and(Block::is_ice)).collect();
+        let ice: Vec<_> = self.surface(pos).filter(|&p| self.ice_in(p).is_some_and(Block::is_ice)).collect();
         if ice.is_empty() {
             return Places::default();
         }
@@ -268,14 +265,6 @@ impl World {
         for p in self.surface(pos) {
             let warm = self.flow.warm(p);
             let Some(depth) = self.open_water(p) else {
-                if let Some((top, depth)) = self.open_around(p) {
-                    any = true;
-                    waters.resize((SIZE * SIZE) as usize, Water::default());
-                    let water = &mut waters[nth_column(p.x, p.z)];
-                    water.warm = warm.unwrap_or(water.warm);
-                    *water = Water { ice: 0.0, ..becomes(self, top, depth, *water, 0.0) };
-                    continue;
-                }
                 // Roofed over, it stays as it is. Where there's no water yet, any that comes in is as warm as the rest.
                 if let Some(water) = waters.get_mut(nth_column(p.x, p.z)) {
                     water.warm = warm.unwrap_or(water.warm);
@@ -381,22 +370,249 @@ mod tests {
         assert!(frozen(come_back(7.0 + passed / DAY + 1.0).0.ice).is_ice());
     }
 
-    #[test]
-    fn water_around_a_block_cools_and_warms_but_does_not_freeze() {
+    /// A cell of water on stone, with a block in it, and what makes the water there this warm and its ice this thick.
+    fn around(block: Block) -> (crate::Sim, IVec3, impl Fn(&mut World, f32, f32)) {
         let mut sim = crate::made::sim(1, 1);
         sim.world.prepare(0, 0);
         let p = IVec3::Y * (crate::made::GROUND + 20);
+        sim.world.set(p - IVec3::Y, Block::Stone);
         sim.world.set(p, Block::Water);
-        sim.world.set(p, Block::Fence);
-        for becomes in [0.0, 15.0] {
-            // As it'd be without the fence.
-            let would = |_: &World, _, _, water: Water, _| Water { top: becomes, ice: 1.0, ..water };
-            sim.world.change_water(ChunkPos::new(0, 0), would);
-            let water = sim.world.water_in(p);
-            assert_eq!((water.top, water.ice), (becomes, 0.0));
-            assert_eq!(sim.world.at(p), Some(Block::Fence));
+        sim.world.set(p, block);
+        let becomes = |world: &mut World, top: f32, ice: f32| {
+            world.change_water(ChunkPos::new(0, 0), |_, _, _, water, _| Water { top, ice, ..water });
+        };
+        (sim, p, becomes)
+    }
+
+    #[test]
+    fn water_around_a_block_freezes_and_thaws() {
+        for block in [Block::Fence, Block::Slab, Block::Ladder] {
+            let (mut sim, p, becomes) = around(block);
+            let world = &mut sim.world;
+            becomes(world, 5.0, 0.0);
+            assert!(world.water_in(p).top == 5.0 && world.has_water(p) && world.ice_in(p).is_none());
+            becomes(world, 0.0, 0.1);
+            assert!(world.has_water(p) && world.ice_in(p) == Some(Block::ThinIce), "{block:?}");
+            becomes(world, 0.0, 1.5);
+            assert!(!world.has_water(p) && world.ice_in(p).is_some_and(Block::is_ice), "{block:?}");
+            assert!(world.at(p) == Some(block) && world.standing_height(p.x, p.y, p.z) >= crate::water::FULL);
+            let on_top = world.top_of_item_holder(p.as_vec3().into()).map(|top| top - p.y as f32);
+            assert!(on_top.is_some_and(|up| up >= crate::water::FULL), "{block:?}: what lies there is on it");
+            // Snow lies on it, and not in it.
+            world.pile(p, 3);
+            assert_eq!((world.buried(p), world.snow_on(p)), (0, 3), "{block:?}");
+            becomes(world, 5.0, 0.0);
+            assert!(world.at(p) == Some(block) && world.has_water(p) && world.snow_on(p) == 0, "{block:?}");
         }
-        assert_eq!(sim.world.open_around(p + IVec3::Y), None);
+    }
+
+    #[test]
+    fn ice_around_a_block_carries_who_stands_on_it_until_it_is_too_thin() {
+        [Block::Slab, Block::Ladder].map(carries_until_it_is_too_thin);
+    }
+
+    fn carries_until_it_is_too_thin(block: Block) {
+        let (mut sim, p, becomes) = around(Block::Fence);
+        sim.world.set(p, block);
+        sim.inventory.add(crate::Item::Block(Block::SpruceLog), 30);
+        sim.player = crate::Player::at(p.as_vec3() + Vec3::new(0.5, crate::water::FULL, 0.5));
+        let mut step = |ice: f32| {
+            becomes(&mut sim.world, 0.0, ice);
+            sim.fall_through_ice();
+            let loads = sim.loads_that_strain();
+            sim.strain_ice(&loads);
+            sim.world.ice_in(p).is_some()
+        };
+        assert!(step(1.5), "{block:?} carries");
+        assert!(!step(CARRIES), "it doesn't carry someone with a load");
+    }
+
+    #[test]
+    fn ice_around_a_post_does_not_bear_who_stands_on_top_of_that() {
+        let (mut sim, p, becomes) = around(Block::Fence);
+        sim.inventory.add(crate::Item::Block(Block::SpruceLog), 30);
+        let top = Block::Fence.standing_height();
+        sim.player = crate::Player::at(p.as_vec3() + Vec3::new(0.5, top, 0.5));
+        becomes(&mut sim.world, 0.0, CARRIES);
+        let loads = sim.loads_that_strain();
+        sim.strain_ice(&loads);
+        assert_eq!(sim.world.ice_in(p), Some(Block::Ice));
+    }
+
+    #[test]
+    fn a_train_on_posts_in_ice_does_not_strain_that() {
+        let (mut sim, p, becomes) = around(Block::ThinSpruceLog);
+        sim.world.set(p + IVec3::Y, Block::Rails);
+        becomes(&mut sim.world, 0.0, CARRIES);
+        assert_eq!(sim.world.ice_in(p), Some(Block::Ice));
+        sim.player.pos = (p.as_vec3() + Vec3::Y * 9.0).into();
+        let on_rails = Vec3::new(0.5, 1.0 + crate::rails::RAIL + crate::body::GAP, 0.5);
+        sim.sleds.push(crate::Sled::cart_at(p.as_vec3() + on_rails, 0.0));
+        let loads = sim.loads_that_strain();
+        assert!(!loads.is_empty() && loads.iter().all(|load| load.blocks.is_empty() && !load.rails.is_empty()));
+    }
+
+    #[test]
+    fn ice_around_a_ladder_bears_as_much_of_a_sled_as_other_ice() {
+        let (mut sim, p, becomes) = around(Block::Ladder);
+        becomes(&mut sim.world, 0.0, 1.5);
+        sim.world.set(p + IVec3::X, Block::Planks);
+        let on = |x: f32, y: f32| {
+            let pos = p.as_vec3() + Vec3::new(x, y + crate::body::GAP, 0.5);
+            crate::Sled::at(pos, 0.0).body().rests_on(&sim.world).into_iter().map(|on| on.1).sum::<f32>()
+        };
+        let (ice, planks) = (on(0.5, crate::water::FULL), on(1.5, 1.0));
+        assert!(ice > 0.0 && (ice - planks).abs() < 0.01, "{ice}, {planks}");
+    }
+
+    #[test]
+    fn nothing_is_put_or_hunted_under_ice_around_a_block() {
+        let (mut sim, p, becomes) = around(Block::Fence);
+        let under = p - IVec3::Y;
+        sim.world.set(under, Block::Water);
+        let fish = crate::Point::from(under.as_vec3() + Vec3::new(0.5, 0.9, 0.5));
+        becomes(&mut sim.world, 5.0, 0.0);
+        assert!(sim.world.is_in_shallows(fish));
+        becomes(&mut sim.world, 0.0, 1.5);
+        assert!(!sim.world.is_in_shallows(fish) && sim.world.place_to_float(fish.xz()).is_none());
+        // Without that, there's open water.
+        sim.world.break_ice(p);
+        sim.world.set(p, Block::Air);
+        assert!(sim.world.place_to_float(fish.xz()).is_some());
+    }
+
+    #[test]
+    fn snow_lies_as_high_on_ice_around_a_slab_as_on_other_ice() {
+        let (mut sim, p, becomes) = around(Block::Slab);
+        let on = |world: &World| (world.ground_layers(p), world.room_for_snow(p));
+        becomes(&mut sim.world, 0.0, 1.5);
+        assert!(sim.world.ice_in(p).is_some());
+        let iced = on(&sim.world);
+        sim.world.set(p, Block::Air);
+        assert_eq!((sim.world.at(p).map(Block::is_ice), on(&sim.world)), (Some(true), iced));
+    }
+
+    #[test]
+    fn water_is_under_the_ice_around_the_topmost_of_ladders_in_it() {
+        let (mut sim, p, becomes) = around(Block::Ladder);
+        let [below, bottom] = [1, 2].map(|y| p - IVec3::Y * y);
+        for p in [below, bottom] {
+            sim.world.set(p, Block::Water);
+        }
+        sim.world.set(below, Block::Ladder);
+        becomes(&mut sim.world, 5.0, 0.0);
+        assert!(sim.world.has_water(below) && !sim.world.is_under_ice(bottom));
+        becomes(&mut sim.world, 0.0, 0.5);
+        assert!(sim.world.has_water(below) && sim.world.is_under_ice(bottom) && !sim.world.is_under_ice(p));
+    }
+
+    #[test]
+    fn nothing_hits_through_ice_around_a_ladder_but_over_it() {
+        let (mut sim, p, becomes) = around(Block::Ladder);
+        let at = |x: f32, y: f32| crate::Point::from(p.as_vec3() + Vec3::new(x, y, 0.5));
+        sim.world.set(p - IVec3::Y, Block::Water);
+        // From over it to below it, and to the feet of someone who stands on it.
+        let clear =
+            |world: &World| [at(0.5, -0.5), at(0.5, 0.9)].map(|to| crate::animals::is_clear(world, at(1.5, 1.8), to));
+        becomes(&mut sim.world, 5.0, 0.0);
+        assert_eq!(clear(&sim.world), [true, true]);
+        becomes(&mut sim.world, 0.0, 1.5);
+        assert_eq!(clear(&sim.world), [false, true]);
+        // From right over it, in the same cell, it's as far as to the ice itself.
+        let (far, cell) = sim.world.ice_between(at(0.5, 0.95), at(0.5, 0.5)).unwrap();
+        assert!(cell == p && (far - (0.95 - crate::water::FULL)).abs() < 1e-3, "{far}");
+        assert_eq!(sim.world.ice_between(at(0.2, 0.95), at(0.8, 0.9)), None);
+    }
+
+    #[test]
+    fn ice_around_a_ladder_holds_what_is_built_on_it_and_stops_what_falls() {
+        let (mut sim, p, becomes) = around(Block::Ladder);
+        let mut on_it = |top: f32, ice: f32| {
+            becomes(&mut sim.world, top, ice);
+            (sim.world.stress_with(&[(p + IVec3::Y, Block::Planks)]) < 1.0, sim.world.stops_falling(p))
+        };
+        assert_eq!((on_it(5.0, 0.0), on_it(0.0, 1.5)), ((false, false), (true, true)));
+        // Nor does a wheel turn through it.
+        assert!(sim.world.is_firm(p) && !sim.world.lets_turn(p + IVec3::Y, Block::WaterWheel));
+        // Once that thaws, it's to be looked at again.
+        sim.world.set(p + IVec3::Y, Block::Planks);
+        sim.world.disturbed.clear();
+        sim.world.open_ice(p);
+        assert!(!sim.world.disturbed.is_empty());
+    }
+
+    #[test]
+    fn ice_around_a_block_stops_snow_and_the_camera() {
+        for block in [Block::Fence, Block::Ladder] {
+            let (mut sim, p, becomes) = around(block);
+            let beside = p + IVec3::X;
+            sim.world.set(beside, Block::Stone);
+            let above = p + IVec3::Y * 3;
+            // Not right over the post.
+            let from = above.as_vec3() + Vec3::new(0.15, 0.0, 0.15);
+            becomes(&mut sim.world, 5.0, 0.0);
+            assert_ne!(sim.world.floor_under(above), p, "{block:?}");
+            becomes(&mut sim.world, 0.0, 1.5);
+            assert_eq!(sim.world.floor_under(above), p, "{block:?}");
+            assert_eq!(sim.world.floor_beside(beside, IVec3::NEG_X), Some((p, false)), "{block:?}");
+            let far = sim.room_toward(from.into(), Vec3::NEG_Y, 9.0, 0.01);
+            assert!((far - 2.0 - (1.0 - crate::water::FULL)).abs() < 0.05, "{block:?}: {far}");
+        }
+    }
+
+    #[test]
+    fn ice_stays_in_the_cell_it_formed_in_with_blocks_in_the_water() {
+        for (lower, upper) in [(Block::Fence, None), (Block::Air, Some(Block::Fence))] {
+            let (mut sim, p, becomes) = around(Block::Fence);
+            let (world, top) = (&mut sim.world, p + IVec3::Y);
+            world.set(p, lower);
+            world.set(top, Block::Water);
+            world.set_fill(top, Some(5));
+            if let Some(block) = upper {
+                world.set_soaked(top, block, Some(5));
+            }
+            for _ in 0..3 {
+                becomes(world, 0.0, 0.5);
+                let ice = [p, top].map(|p| world.ice_in(p));
+                assert_eq!(ice, [Some(Block::Ice), None], "{lower:?}, {upper:?}");
+            }
+            assert_eq!(world.has_water(top), upper.is_some());
+            becomes(world, 5.0, 0.0);
+            assert!(world.has_water(p) && world.has_water(top) && world.fill(top) < 0.5);
+        }
+    }
+
+    #[test]
+    fn what_a_block_in_water_bears_stays_when_that_changes() {
+        let (mut sim, p, becomes) = around(Block::TopSlab);
+        let world = &mut sim.world;
+        world.pile(p, 3);
+        becomes(world, 5.0, 0.0);
+        assert_eq!(world.snow_on(p), 3);
+        // So does what was put on something that snow lies around.
+        let (mut sim, p, becomes) = around(Block::ThinSpruceLog);
+        let (world, above) = (&mut sim.world, p + IVec3::Y);
+        world.set(above, Block::Rug);
+        becomes(world, 0.0, 1.5);
+        becomes(world, 5.0, 0.0);
+        assert_eq!(world.at(above), Some(Block::Rug));
+    }
+
+    #[test]
+    fn a_block_taken_out_of_ice_leaves_it_and_ice_that_breaks_leaves_the_block() {
+        let (mut sim, p, becomes) = around(Block::Fence);
+        becomes(&mut sim.world, 0.0, 1.5);
+        sim.world.break_ice(p);
+        assert!(sim.world.at(p) == Some(Block::Fence) && sim.world.has_water(p));
+        becomes(&mut sim.world, 0.0, 1.5);
+        sim.world.set(p, Block::Gate);
+        assert!(sim.world.ice_in(p).is_some_and(Block::is_ice), "it's still in it");
+        sim.world.set(p, Block::Air);
+        assert!(sim.world.at(p).is_some_and(Block::is_ice));
+        // One that's put there again is in water at first.
+        sim.world.break_ice(p);
+        sim.world.set(p, Block::Fence);
+        assert!(sim.world.has_water(p) && sim.world.ice_in(p).is_none());
     }
 
     #[test]

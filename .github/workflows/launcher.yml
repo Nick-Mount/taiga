@@ -1,0 +1,159 @@
+name: Launcher
+
+# The launcher, on its own: the game's releases don't build it. Only by hand: Actions → Launcher → Run workflow, or
+# `gh workflow run launcher.yml -f version=1.0.0 -f news="- Snow"`. On a PR, it's built and tried out on every system, but
+# not released.
+on:
+  pull_request:
+    paths: [launcher/**, .github/workflows/launcher.yml]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version, like 1.0.0
+        required: true
+      news:
+        description: What's new, in Markdown
+
+permissions:
+  contents: read
+
+concurrency:
+  group: launcher-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Through the environment, so that nothing in it is run.
+  VERSION: ${{ inputs.version || '0.0.2' }}
+  TAG: launcher-v${{ inputs.version }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: The version is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo '::error::The version has to be three numbers, like 1.0.0.'
+            exit 1
+          fi
+          newest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags" --jq '.[].name' | sed -n 's/^launcher-v//p' | sort -V | tail -n 1)
+          # Otherwise nobody would get it.
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] && [ -n "$newest" ] &&
+            { [ "$newest" = "$VERSION" ] || [ "$(printf '%s\n' "$newest" "$VERSION" | sort -V | tail -n 1)" != "$VERSION" ]; }; then
+            echo "::error::There's already a launcher $newest."
+            exit 1
+          fi
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: windows, runner: windows-2025, targets: x86_64-pc-windows-msvc }
+          - { system: linux, runner: ubuntu-24.04, targets: x86_64-unknown-linux-gnu }
+          # One program for both Apple's own processors and Intel's.
+          - { system: mac, runner: macos-15, targets: aarch64-apple-darwin x86_64-apple-darwin }
+    name: build (${{ matrix.system }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      TARGETS: ${{ matrix.targets }}
+      # Otherwise it only starts where Visual C++'s libraries have been installed.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add $TARGETS
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: launcher
+      - name: Build
+        # And an old one, to try out that it updates itself.
+        run: |
+          build() { TAIGA_LAUNCHER_RELEASE=$1 cargo build --release --locked -p taiga-launcher --target "$2"; }
+          mkdir download old new
+          end=$([ "$RUNNER_OS" = Windows ] && echo .exe || true)
+          first=${TARGETS%% *}
+          build 0.0.1 "$first"
+          cp "target/$first/release/taiga-launcher$end" old/
+          for target in $TARGETS; do build "$VERSION" "$target"; done
+          if [ "$RUNNER_OS" != macOS ]; then cp "target/$first/release/taiga-launcher$end" new/; fi
+      - name: Pack
+        run: |
+          case "$RUNNER_OS" in
+            Windows)
+              cp new/taiga-launcher.exe download/taiga-launcher-windows.exe
+              ;;
+            Linux)
+              tar -czf download/taiga-launcher-linux.tar.gz -C new taiga-launcher
+              ;;
+            macOS)
+              launcher/mac.sh "$VERSION" new target/*-apple-darwin/release/taiga-launcher
+              ditto -c -k --keepParent "new/Taiga Launcher.app" download/taiga-launcher-mac.zip
+              ;;
+          esac
+          ls -l download
+      - name: It works, updates itself, and goes back when that's broken
+        timeout-minutes: 10
+        run: |
+          case "$RUNNER_OS" in
+            Windows) python launcher/try.py old/taiga-launcher.exe new/taiga-launcher.exe "$VERSION" download/* --window ;;
+            macOS)
+              # As if a browser had downloaded it. What it downloads itself may not be marked like this.
+              xattr -w com.apple.quarantine "0081;00000000;Safari;" old/taiga-launcher
+              python3 launcher/try.py old/taiga-launcher "new/Taiga Launcher.app/Contents/MacOS/taiga-launcher" "$VERSION" download/* --window
+              ;;
+            Linux)
+              sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers xvfb libxkbcommon-x11-0 libxcursor1 libxi6
+              xvfb-run python3 launcher/try.py old/taiga-launcher new/taiga-launcher "$VERSION" download/* --window
+              ;;
+          esac
+      - uses: actions/upload-artifact@v7
+        with:
+          name: launcher-${{ matrix.system }}
+          path: download/*
+          if-no-files-found: error
+
+  # All at once, as those that are out look for the newest.
+  publish:
+    needs: build
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: launcher-*
+          merge-multiple: true
+          path: downloads
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEWS: ${{ inputs.news }}
+          NOTES: |
+            Gets the game, keeps it up to date, and starts it. Download it once: after that, it updates itself.
+
+            - **Windows:** if it says that it protected your PC, choose “More info”, then “Run anyway”.
+            - **Mac:** it won't open at first, as Apple hasn't checked it. Try once, then choose “Open Anyway” in System Settings → Privacy & Security. The game never needs that.
+            - **Linux:** for x86-64, and as new as Ubuntu 24.04.
+        run: |
+          ls -l downloads
+          test "$(ls downloads | wc -l)" = 3
+          if [ -n "$NEWS" ]; then NOTES="$NEWS"$'\n\n'"$NOTES"; fi
+          # The latest is the game's.
+          gh release create "$TAG" downloads/* --latest=false --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Taiga Launcher $VERSION" --notes "$NOTES"
