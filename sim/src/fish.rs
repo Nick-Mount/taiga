@@ -98,7 +98,7 @@ impl World {
     fn water_around(&self, middle: Point, tall: f32) -> Water {
         let cell = middle.floor().as_ivec3();
         let wet = |y: &i32| self.at(cell.with_y(*y)).is_some_and(Block::is_water);
-        let level = self.water_top(cell.x, cell.z);
+        let level = self.surface_in(cell.x, cell.z).y;
         let bottom = (0..cell.y).rev().take_while(wet).last().unwrap_or(cell.y) as f32;
         let top = (cell.y + 1..=level).take_while(wet).last().unwrap_or(cell.y);
         let fill = self.fill(cell.with_y(top));

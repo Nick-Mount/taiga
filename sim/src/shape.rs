@@ -8,6 +8,7 @@ use crate::noise::place_hash01;
 use crate::rails::{RAIL, Route, Track};
 use crate::signs::Sign;
 use crate::torches::TorchKind;
+use crate::water::FULL;
 use crate::{Berry, Block, Bush, World};
 use glam::{IVec3, Mat3, Vec2, Vec3};
 use std::f32::consts::TAU;
@@ -79,7 +80,7 @@ impl World {
     /// What can be pointed at, which is also what's between some of the parts.
     pub(crate) fn aimed_at(&self, p: IVec3) -> Vec<Part> {
         let shape = self.shape(p);
-        match self.at(p) {
+        let mut aimed_at = match self.at(p) {
             // Also what stands on it, and where that could.
             Some(block) if let Some(back) = block.shelf().filter(|_| self.buried(p) == 0) => {
                 vec![against(back, (0.0, SHELF_DEPTH), (0.0, 0.99), (-0.5, 0.5)).moved(p.as_vec3())]
@@ -92,7 +93,16 @@ impl World {
                 shape.into_iter().reduce(Part::around).into_iter().collect()
             }
             _ => shape,
-        }
+        };
+        // The block in the ice has to come out first.
+        aimed_at.extend(self.ice_shape(p));
+        aimed_at
+    }
+
+    /// The ice around the block in a cell, if there's some that carries.
+    pub(crate) fn ice_shape(&self, p: IVec3) -> Option<Part> {
+        let is_iced = self.at(p).is_some_and(|block| self.is_iced_with(p, block));
+        is_iced.then(|| Part::between(Vec3::ZERO, Vec3::ONE.with_y(FULL)).moved(p.as_vec3()))
     }
 }
 

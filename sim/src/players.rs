@@ -383,7 +383,8 @@ impl Sim {
                 let layers = self.world.snow_at(p).map_or(0, |snow| snow.0);
                 in_snow(vec![], layers).into_iter().map(|snow| snow.moved(p.as_vec3())).collect()
             };
-            parts.into_iter().filter_map(|part| Some(part.hit(from, way)?.0)).min_by(f32::total_cmp)
+            let parts = parts.into_iter().chain(self.world.ice_shape(p));
+            parts.filter_map(|part| Some(part.hit(from, way)?.0)).min_by(f32::total_cmp)
         };
         let entered = march(from, way, reach).map(|step| (step.pos, step.enters));
         std::iter::once((from.floor().as_ivec3(), 0.0)).chain(entered).find_map(hit).map_or(reach, |far| far.min(reach))

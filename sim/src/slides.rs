@@ -245,8 +245,8 @@ impl Slopes {
 
 impl World {
     /// How high the top of a block is, in layers.
-    fn ground_layers(&self, under: IVec3) -> i32 {
-        8 * under.y + if self.at(under).is_some_and(Block::is_low_slab) { 4 } else { 8 }
+    pub(crate) fn ground_layers(&self, under: IVec3) -> i32 {
+        8 * under.y + if self.has_step(under) && self.at(under).is_some_and(Block::is_low_slab) { 4 } else { 8 }
     }
 
     /// Whether hardly any snow stays on a block: on a slope, or on what's only a block wide. It does stay at the edge of
@@ -279,12 +279,14 @@ impl World {
 
     /// Whether snow gets through a cell, or lies in it.
     fn lets_snow_past(&self, p: IVec3) -> bool {
-        self.at(p).is_some_and(|b| lets_snow_by(b) || self.covering(p).is_some())
+        // Ice around a block doesn't.
+        self.at(p).is_some_and(|b| (lets_snow_by(b) || self.covering(p).is_some()) && !self.is_iced_with(p, b))
     }
 
     /// What it lands on from there, and what's under the snow that's there already.
-    fn floor_under(&self, mut p: IVec3) -> IVec3 {
-        while p.y > 0 && (self.lets_snow_past(p) || self.lets_fall_past(p)) {
+    pub(crate) fn floor_under(&self, mut p: IVec3) -> IVec3 {
+        let is_iced = |p: IVec3| self.at(p).is_some_and(|b| self.is_iced_with(p, b));
+        while p.y > 0 && !is_iced(p) && (self.lets_snow_past(p) || self.lets_fall_past(p)) {
             p.y -= 1;
         }
         p
@@ -295,7 +297,7 @@ impl World {
         let kind = match self.at(under) {
             _ if !self.is_snowed(pos) => Kind::Unknown,
             Some(b) if b.is_water() || b.is_spring() || b == Block::RockSalt => Kind::Melts,
-            Some(b) if b.is_solid() || b.is_ice() => Kind::Ground,
+            Some(b) if b.is_solid() || b.is_ice() || self.is_iced_with(under, b) => Kind::Ground,
             _ => Kind::Wall,
         };
         let cells = (1..=DEEPEST).map_while(|y| self.covering(under + IVec3::Y * y));
@@ -318,9 +320,9 @@ impl World {
     }
 
     /// The most layers that fit on top of a block.
-    fn room_for_snow(&self, under: IVec3) -> i32 {
+    pub(crate) fn room_for_snow(&self, under: IVec3) -> i32 {
         let cells = (1..=DEEPEST).take_while(|&y| self.lets_snow_in(under + IVec3::Y * y)).count() as i32;
-        8 * cells + if self.at(under).is_some_and(Block::has_step) { 4 } else { 0 }
+        8 * cells + if self.has_step(under) { 4 } else { 0 }
     }
 
     /// Put the layers that slid where they ended up.

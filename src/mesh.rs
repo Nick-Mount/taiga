@@ -15,7 +15,7 @@ use taiga_sim::rails::Track;
 use taiga_sim::shape::{self, Beam, CROSS, Flap, Hung, Part, Steps};
 use taiga_sim::torches::TorchKind;
 use taiga_sim::trapdoors::{LID, Trapdoor};
-use taiga_sim::water::FULL;
+use taiga_sim::water::{FULL, around_block, sixteenths};
 use taiga_sim::{Block, Chunk, ChunkPos, Item, World};
 
 #[repr(C)]
@@ -152,8 +152,25 @@ impl Neighborhood {
                     let block = blocks.get(p);
                     if block != Block::Air {
                         let at = IVec3::new(self.pos.x * SIZE, 0, self.pos.z * SIZE) + p;
-                        if blocks.is_soaked(p) {
-                            add_block(&mut mesh, &blocks, self.pos, p, Block::Water, 0);
+                        match blocks.around(p) {
+                            Some(ice) if ice.is_ice() => {
+                                let base = at.as_vec3();
+                                // It's a bit lower than other ice, so that what's in it shows. Snow lies on both.
+                                let is_buried = self.buried.get(&(at + IVec3::Y)).is_some_and(|&layers| layers > 0);
+                                let is_under_snow = is_buried || blocks.get(p + IVec3::Y).snow().is_some();
+                                let high = if is_under_snow { 1.0 - ICE_ENDS } else { FULL };
+                                // It's dark in what's right on the block in it.
+                                let is_under_block = blocks.get(p + IVec3::Y).is_opaque();
+                                let lit_at = if is_under_block { p } else { p + IVec3::Y };
+                                let (light, layer) = (plain_light(&blocks, lit_at), textures::layer(ice, 1));
+                                // It ends right before the sides of the cell, where those of the block in it may be.
+                                let ends = |out: IVec3| if blocks.has_ice(p + out) { 0.0 } else { ICE_ENDS };
+                                let from = Vec3::new(ends(IVec3::NEG_X), ends(IVec3::NEG_Y), ends(IVec3::NEG_Z));
+                                let to = Vec3::new(1.0 - ends(IVec3::X), high, 1.0 - ends(IVec3::Z));
+                                add_box(&mut mesh.solid, from, to, layer, light, |p| base + p);
+                            }
+                            Some(water) => add_block(&mut mesh, &blocks, self.pos, p, water, 0),
+                            None => {}
                         }
                         let start = mesh.solid.len();
                         let buried = if block.stands_in_snow() { self.buried.get(&at).copied() } else { None };
@@ -286,14 +303,19 @@ impl Padded {
         Self { blocks, tops: flat(), shade: flat(), levels: flat(), light, fills }
     }
 
-    /// Whether there's water in a cell along with a block.
-    fn is_soaked(&self, p: IVec3) -> bool {
-        self.get(p).holds_water() && self.fills.contains_key(&p)
+    /// What there is around the block in a cell, if that's in water: that, or some kind of ice.
+    fn around(&self, p: IVec3) -> Option<Block> {
+        self.fills.get(&p).filter(|_| self.get(p).holds_water()).map(|&fill| around_block(fill))
     }
 
-    /// Whether there's water in a cell that isn't frozen, with a block in it or not.
+    /// Whether there's water in a cell, even if there's thin ice on it, with a block in it or not.
     fn has_water(&self, p: IVec3) -> bool {
-        self.get(p).is_water() || self.is_soaked(p)
+        self.around(p).unwrap_or(self.get(p)).is_water()
+    }
+
+    /// Whether there's ice that carries what's on it, with a block in it or not.
+    fn has_ice(&self, p: IVec3) -> bool {
+        self.around(p).unwrap_or(self.get(p)).is_ice()
     }
 
     /// Whether a block moves in the wind: leaves do, and what lies on them. Logs don't, nor do the hives on them.
@@ -444,22 +466,26 @@ impl Looseness {
     }
 }
 
+/// How far ice around a block is from the sides of its cell, or it'd flicker where the block gets there too. Thin logs end a bit
+/// before those themselves.
+const ICE_ENDS: f32 = 0.008;
+
 /// Whether there's air over water. Also under a block that's right over a lake, as the surface is a bit lower than that.
 /// But not under one that's down in it: water is pressed against that, unless it's known to be less full.
 fn is_surface(blocks: &Padded, p: IVec3) -> bool {
     let above = blocks.get(p + IVec3::Y);
     // Water around a block is always recorded, as `FULL` if nothing happened to it, however deep it is.
-    let usual = if blocks.is_soaked(p) { (FULL * 16.0) as u8 } else { 16 };
-    let is_part_full = blocks.fills.get(&p).is_some_and(|&fill| fill < 16 && fill != usual);
+    let usual = if blocks.around(p).is_some() { (FULL * 16.0) as u8 } else { 16 };
+    let is_part_full = blocks.fills.get(&p).map(|&f| sixteenths(f)).is_some_and(|fill| fill < 16 && fill != usual);
     // Big lakes are always as high, also if water that was poured on one once stood higher.
     let is_lake = p.y == WATER_LEVEL;
     let is_pressed = above.is_opaque() && !is_lake && !is_part_full && p.y < blocks.levels[Padded::column(p) as usize];
-    blocks.has_water(p) && !blocks.has_water(p + IVec3::Y) && !above.is_ice() && !is_pressed
+    blocks.has_water(p) && !blocks.has_water(p + IVec3::Y) && !blocks.has_ice(p + IVec3::Y) && !is_pressed
 }
 
 /// How full a cell of water at the surface is.
 fn fill(blocks: &Padded, p: IVec3) -> f32 {
-    blocks.fills.get(&p).map_or(FULL, |&fill| f32::from(fill) / 16.0)
+    blocks.fills.get(&p).map_or(FULL, |&fill| f32::from(sixteenths(fill)) / 16.0)
 }
 
 /// Where the surface in a cell goes on in the column of another one beside it, at most a block higher or lower. Not if
@@ -497,11 +523,11 @@ fn water_height(blocks: &Padded, p: IVec3, corner: IVec3) -> f32 {
         sum += up + fill(blocks, q);
         count += 1.0;
         for beside in [(i + 1) % 4, (i + 3) % 4].map(|i| columns[i].with_y(q.y)) {
-            if blocks.has_water(beside) && blocks.get(beside + IVec3::Y).is_ice() {
+            if blocks.has_water(beside) && blocks.has_ice(beside + IVec3::Y) {
                 // It's up against the ice over there.
                 return up + 1.0;
             }
-            let dry = !blocks.has_water(beside) && !blocks.get(beside).is_opaque();
+            let dry = !blocks.has_water(beside) && !blocks.has_ice(beside) && !blocks.get(beside).is_opaque();
             if dry && blocks.has_water(beside - IVec3::Y) && goes_on(blocks, q, beside).is_none() {
                 // It runs over an edge.
                 sum += up + 0.4 * fill(blocks, q);
@@ -664,7 +690,7 @@ fn add_block(mesh: &mut Mesh, blocks: &Padded, chunk: ChunkPos, p: IVec3, block:
         && (0..p.y)
             .rev()
             .map(|y| p.with_y(y))
-            .find(|&p| blocks.get(p) != Block::Water && !blocks.is_soaked(p))
+            .find(|&p| blocks.get(p) != Block::Water && blocks.around(p).is_none())
             .is_some_and(|p| blocks.get(p).darkens_water());
     for (out, right, up, face_light) in FACES {
         let front = blocks.get(p + out);
@@ -672,7 +698,7 @@ fn add_block(mesh: &mut Mesh, blocks: &Padded, chunk: ChunkPos, p: IVec3, block:
         // Where it's a step down to other water, that's a bit lower than its block.
         let steps = is_water && out.y == 0 && is_surface(blocks, p + out) && !is_surface(blocks, p);
         // And where it runs over an edge, down to whatever is below that. If there's water under it, that has sides too.
-        let falls = is_water && out.y == 0 && !is_by_water && !front.is_wall();
+        let falls = is_water && out.y == 0 && !is_by_water && !front.is_wall() && !blocks.has_ice(p + out);
         let lowest = if falls && !blocks.has_water(p - IVec3::Y) {
             (1..p.y).find(|&y| blocks.get(p + out - IVec3::Y * y) != Block::Air)
         } else {
@@ -1574,6 +1600,7 @@ mod tests {
     use taiga_sim::chunk::all_columns;
     use taiga_sim::hash::HashMap;
     use taiga_sim::shape::in_snow;
+    use taiga_sim::water::kept;
 
     const P: IVec3 = IVec3::splat(8);
     /// It takes long to make.
@@ -2037,6 +2064,7 @@ mod tests {
         other: Block,
         places: &'static [IVec3],
         layers: u8,
+        in_ice: bool,
     }
 
     impl Setting {
@@ -2061,7 +2089,11 @@ mod tests {
                         let most = if block.stands_in_snow() { 8 } else { 0 };
                         // Not all that there are, which would take long.
                         for layers in [0, 1, 3, 4, 8].into_iter().filter(|&n| n <= most) {
-                            all.push(Self { block, other, places, layers });
+                            all.push(Self { block, other, places, layers, in_ice: false });
+                            // In ice, it's enough to look at it by itself.
+                            if block.holds_water() && places.is_empty() && layers == 0 {
+                                all.push(Self { block, other, places, layers, in_ice: true });
+                            }
                         }
                     }
                 }
@@ -2077,7 +2109,7 @@ mod tests {
 
         /// Put it there. The ground under it isn't drawn, but hides what's there, like whole blocks and snow do.
         fn put(&self, p: IVec3, chunk: &mut Chunk, buried: &mut Places<IVec3, u8>, solids: &mut Vec<flicker::Solid>) {
-            let &Self { block, other, places, layers } = self;
+            let &Self { block, other, places, layers, .. } = self;
             chunk.set(p.x, p.y, p.z, block);
             let below = p.as_vec3() - Vec3::Y;
             solids.push(flicker::Solid::new(below - 2.0, below + Vec3::new(3.0, 1.0, 3.0)));
@@ -2132,16 +2164,12 @@ mod tests {
         for (p, setting) in &settings {
             setting.put(*p, &mut chunk, &mut buried, &mut solids);
         }
+        let iced = settings.iter().filter(|(_, setting)| setting.in_ice);
+        let fills = iced.map(|&(p, _)| (p, kept(14, Block::Ice))).collect();
         let air = &*AIR;
         let mut chunks: [_; 9] = std::array::from_fn(|_| air.clone());
         chunks[4] = Arc::new(chunk);
-        let around = Neighborhood {
-            pos: ChunkPos::new(0, 0),
-            chunks,
-            buried,
-            fills: Places::default(),
-            stripped: PlaceSet::default(),
-        };
+        let around = Neighborhood { pos: ChunkPos::new(0, 0), chunks, buried, fills, stripped: PlaceSet::default() };
         let mut found = flicker::find(&around.mesh_in(Light::unlit(&around.chunks)).solid, solids);
         // What's on the ground isn't seen from below.
         found.retain(|(at, way, _)| way.y >= -0.9 || !(0.48..0.52).contains(&(at.y + 0.5).fract()));
@@ -2155,6 +2183,26 @@ mod tests {
 
     /// Up to where water could be, everything is drawn anyway.
     const OVER_WATER: i32 = WATER_LEVEL;
+
+    #[test]
+    fn ice_around_a_post_is_not_dark_under_what_is_on_that() {
+        let p = IVec3::new(8, OVER_WATER, 8);
+        let mut chunk = Chunk::default();
+        chunk.set(p.x, p.y, p.z, Block::Fence);
+        chunk.set(p.x, p.y + 1, p.z, Block::Planks);
+        let mut chunks: [_; 9] = std::array::from_fn(|_| AIR.clone());
+        chunks[4] = Arc::new(chunk);
+        let mesh = Neighborhood {
+            pos: ChunkPos::new(0, 0),
+            chunks,
+            buried: Places::default(),
+            fills: [(p, kept(14, Block::Ice))].into_iter().collect(),
+            stripped: PlaceSet::default(),
+        }
+        .mesh();
+        let ice: Vec<_> = mesh.solid.iter().filter(|v| v.layer() == textures::layer(Block::Ice, 1)).collect();
+        assert!(!ice.is_empty() && ice.iter().all(|v| v.level[0] > 100), "{:?}", ice.first().map(|v| v.level));
+    }
 
     #[test]
     fn open_gates_and_doors_are_seen_however_high_they_are_stacked() {

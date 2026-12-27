@@ -125,7 +125,23 @@ impl Sim {
 
     /// The same, but `take` is what takes the block away once it's dug. Snow that buries it comes off first.
     pub(crate) fn dig_and(&mut self, animal: &mut Animal, p: IVec3, take: impl FnOnce(&mut Self, IVec3)) -> Dug {
-        let Some(block) = self.world.outermost(p) else { return Dug::NotYet };
+        self.dig_at(animal, p, World::outermost, take)
+    }
+
+    /// The same for the ice in a cell, and not the block that may be in that.
+    pub(crate) fn dig_ice(&mut self, animal: &mut Animal, p: IVec3) -> Dug {
+        self.dig_at(animal, p, World::ice_in, |sim, p| sim.world.break_ice(p))
+    }
+
+    /// `there` is what's still to be dug in a cell.
+    fn dig_at(
+        &mut self,
+        animal: &mut Animal,
+        p: IVec3,
+        there: fn(&World, IVec3) -> Option<Block>,
+        take: impl FnOnce(&mut Self, IVec3),
+    ) -> Dug {
+        let Some(block) = there(&self.world, p) else { return Dug::NotYet };
         if block.is_water() {
             return Dug::Never;
         }
@@ -161,7 +177,7 @@ impl Sim {
         } else {
             take(self, p);
         }
-        if self.world.outermost(p).is_some_and(Block::is_in_the_way) {
+        if there(&self.world, p).is_some_and(Block::is_in_the_way) {
             // There's more of the snow, which would rattle.
             if is_heard && is_time {
                 self.block_noise(sounds[0], block, p);
@@ -177,7 +193,7 @@ impl Sim {
     /// Where a block has changed, what's there now is whole.
     pub(crate) fn forget_dug(&mut self) {
         let world = &self.world;
-        self.animals.dug.retain(|p, (block, _)| world.outermost(*p) == Some(*block));
+        self.animals.dug.retain(|p, (block, _)| [world.outermost(*p), world.ice_in(*p)].contains(&Some(*block)));
     }
 }
 
@@ -308,6 +324,26 @@ mod tests {
         (0..60 * 60).find(|_| sim.dig_through(&mut spider, p) == Dug::Through).expect("it gets through");
         let dropped = |item| sim.drops.iter().filter(|d| d.item == item).map(|d| d.batch.count).sum::<u32>();
         assert_eq!([Item::Rock, Item::Block(Block::Rails)].map(dropped), [7, 1]);
+    }
+
+    #[test]
+    fn ice_takes_as_long_to_dig_with_a_block_in_it() {
+        let took = |block: Block| {
+            let (mut sim, p) = bare();
+            sim.world.set_soaked(p, block, Some(14));
+            sim.world.freeze(p, Block::Ice);
+            let beaver = &mut Animal::at(Kind::Beaver, center(p - IVec3::X));
+            let ticks = (1..60 * 60).find(|_| {
+                sim.forget_dug();
+                sim.dig_ice(beaver, p) == Dug::Through
+            });
+            assert_eq!((sim.world.at(p), sim.world.ice_in(p)), (Some(block), None));
+            ticks.expect("it gets through") as f32 * TICK
+        };
+        let expected = Kind::Beaver.claws().time(Block::Ice).unwrap();
+        for block in [Block::Fence, Block::Ladder] {
+            assert!((took(block) - expected).abs() < 0.2, "{block:?}: {} s, and not {expected} s", took(block));
+        }
     }
 
     #[test]
