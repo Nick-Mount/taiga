@@ -4,10 +4,13 @@ use crate::FLAT_SIDES;
 use crate::block::{AXLE, Bed, Stairs, Torch, Turner, WAYS};
 use crate::chairs::SEAT;
 use crate::driving::driven_from;
+use crate::hands::march;
 use crate::noise::{place_hash, place_hash01};
 use crate::rails::{RAIL, Route, Track};
+use crate::signs::Sign;
 use crate::torches::TorchKind;
-use crate::{Berry, Block, Bush, World};
+use crate::water::FULL;
+use crate::{Berry, Block, Bush, Point, World};
 use glam::{IVec3, Mat3, Vec2, Vec3};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -78,7 +81,7 @@ impl World {
     /// What can be pointed at, which is also what's between some of the parts.
     pub(crate) fn aimed_at(&self, p: IVec3) -> Vec<Part> {
         let shape = self.shape(p);
-        match self.at(p) {
+        let mut aimed_at = match self.at(p) {
             // Also what stands on it, and where that could.
             Some(block) if let Some(back) = block.shelf().filter(|_| self.buried(p) == 0) => {
                 vec![against(back, (0.0, SHELF_DEPTH), (0.0, 0.99), (-0.5, 0.5)).moved(p.as_vec3())]
@@ -91,7 +94,25 @@ impl World {
                 shape.into_iter().reduce(Part::around).into_iter().collect()
             }
             _ => shape,
-        }
+        };
+        // The block in the ice has to come out first.
+        aimed_at.extend(self.ice_shape(p));
+        aimed_at
+    }
+
+    /// The first ice around a block that's in the way from one point to another: how far that is, and its cell. Whoever stands
+    /// on it has their feet in that cell, but over the ice.
+    pub(crate) fn ice_between(&self, from: Point, to: Point) -> Option<(f32, IVec3)> {
+        let (way, far) = ((to - from).normalize_or_zero(), from.distance(to));
+        let hit = |p: IVec3| Some((self.ice_shape(p)?.hit(from, way)?.0.max(0.0), p)).filter(|hit| hit.0 <= far);
+        // The first may be right over the ice.
+        std::iter::once(from.floor().as_ivec3()).chain(march(from, way, far).map(|step| step.pos)).find_map(hit)
+    }
+
+    /// The ice around the block in a cell, if there's some that carries.
+    pub(crate) fn ice_shape(&self, p: IVec3) -> Option<Part> {
+        let is_iced = self.at(p).is_some_and(|block| self.is_iced_with(p, block));
+        is_iced.then(|| Part::between(Vec3::ZERO, Vec3::ONE.with_y(FULL)).moved(p.as_vec3()))
     }
 }
 
@@ -110,6 +131,14 @@ pub fn in_snow(mut parts: Vec<Part>, layers: u8) -> Vec<Part> {
         }
     }
     parts
+}
+
+/// Whether there's no room around a block in its cell, by itself.
+pub(crate) fn fills_cell(block: Block) -> bool {
+    /// How far from the sides it may still be, as crates are.
+    const NEARLY: f32 = 0.02;
+    let is_whole = |part: &Part| part.min.max_element() <= NEARLY && part.max.min_element() >= 1.0 - NEARLY;
+    parts(block, IVec3::ZERO, |_| Block::Air).iter().any(is_whole)
 }
 
 /// The parts of a block at a position. `next` is the block that's some way from it. New blocks fill their cell until
@@ -145,6 +174,7 @@ pub fn parts(block: Block, at: IVec3, next: impl Fn(IVec3) -> Block) -> Vec<Part
             vec![Part::new(Vec3::new(0.01, 0.0, 0.01), Vec3::splat(0.99))]
         }
         Block::SpiderEggs => spider_eggs(at),
+        _ if let Some(count) = block.cones() => cones(count, at),
         Block::Web => vec![Part::new(Vec3::ZERO, Vec3::ONE)],
         _ if block.torch().is_some() => block.torch().into_iter().map(torch).collect(),
         _ if block.is_campfire() => campfire(at),
@@ -157,6 +187,7 @@ pub fn parts(block: Block, at: IVec3, next: impl Fn(IVec3) -> Block) -> Vec<Part
         _ if let Some(turner) = block.turner() => vec![self::turner(turner, block.axis() == IVec3::X)],
         _ if let Some(on) = block.ladder() => ladder(on, next(IVec3::Y).ladder() == Some(on)),
         _ if let Some(back) = block.chair() => chair(back),
+        _ if let Some(sign) = block.sign() => self::sign(sign),
         _ if block.is_door() => door(block, next),
         Block::Flap => {
             let flap = Flap::new(next);
@@ -446,6 +477,59 @@ fn spider_eggs(at: IVec3) -> Vec<Part> {
     sacs.into_iter().enumerate().flat_map(|(i, (at, wide))| sac(i as u32, at, wide)).collect()
 }
 
+/// Cones that hang on leaves, given what's around those: out of the bottom, and out of the sides, where there's room. They
+/// aren't in the way of anything.
+pub fn hanging_cones(at: IVec3, around: impl Fn(IVec3) -> Block) -> Vec<Part> {
+    let is_free = |to: IVec3| !around(to).is_solid() && !around(to).is_leaves();
+    let random = |salt: u32| place_hash01(salt ^ (at.y as u32) << 8, at.x, at.z);
+    let cone =
+        |middle: Vec3, long: f32| Part::new(middle - Vec3::new(0.08, long, 0.08), middle + Vec3::new(0.08, 0.0, 0.08));
+    let mut cones = Vec::new();
+    if is_free(IVec3::NEG_Y) {
+        for (i, (x, z)) in [(0.25, 0.3), (0.7, 0.65)].into_iter().enumerate() {
+            let off = |salt| (random(salt + i as u32) - 0.5) * 0.2;
+            cones.push(cone(Vec3::new(x + off(0xC1), 0.02, z + off(0xC3)), 0.28));
+        }
+    }
+    for (i, side) in FLAT_SIDES.into_iter().enumerate().filter(|(_, side)| is_free(*side)) {
+        let along = IVec3::new(side.z, 0, side.x).as_vec3() * (random(0xC5 + i as u32) - 0.5) * 0.6;
+        let up = 0.45 + 0.4 * random(0xCB + i as u32);
+        cones.push(cone(Vec3::new(0.5, up, 0.5) + side.as_vec3() * 0.57 + along, 0.28));
+    }
+    cones
+}
+
+/// Cones that a squirrel hoarded, which lie next to each other and on top, not the same everywhere.
+fn cones(count: u8, at: IVec3) -> Vec<Part> {
+    let random = |salt: u32| place_hash01(0xC04E ^ salt << 8, at.x, at.z);
+    // The middle of each, and whether it lies along x.
+    let places =
+        [((0.34, 0.0, 0.4), true), ((0.68, 0.0, 0.44), false), ((0.42, 0.0, 0.7), true), ((0.5, 0.15, 0.52), false)];
+    let cone = |(i, ((x, y, z), along_x)): (usize, ((f32, f32, f32), bool))| {
+        // Not so different that the top of one is level with some layers of snow, which would flicker.
+        let size = 0.95 + 0.08 * random(i as u32);
+        let turned = if random(i as u32 + 8) < 0.5 { -1.0 } else { 1.0 };
+        let middle = Vec3::new(x, y + 0.1 * size, z);
+        // How wide it is, from its stalk to its tip.
+        let scales = [
+            (0.06, -0.17, -0.13),
+            (0.1, -0.13, -0.04),
+            (0.085, -0.04, 0.0),
+            (0.095, 0.0, 0.07),
+            (0.065, 0.07, 0.13),
+            (0.04, 0.13, 0.18),
+        ];
+        scales.map(|(half, from, to)| {
+            let part = |along: f32, side: f32| {
+                let along = along * turned;
+                middle + if along_x { Vec3::new(along, side, side) } else { Vec3::new(side, side, along) } * size
+            };
+            Part::between(part(from, -half), part(to, half))
+        })
+    };
+    places.into_iter().enumerate().take(count.into()).flat_map(cone).collect()
+}
+
 /// All around it.
 fn torch(torch: Torch) -> Part {
     let (foot, turn) = torch_pose(torch);
@@ -693,6 +777,43 @@ fn chair(back: IVec3) -> Vec<Part> {
     // Thinner than the posts, or they'd flicker.
     let slats = [(0.64, 0.73), (0.8, 0.93)].map(|up| part((0.3, 0.35), up, (-0.25, 0.25), up.1 > 0.9));
     legs.chain([seat]).chain(slats).collect()
+}
+
+/// Half of how big the board of a sign is: across, up and thick.
+pub const SIGN_BOARD: Vec3 = Vec3::new(0.46, 0.25, 0.04);
+/// The same for what's written on, inside of its frame. That's thicker, so that its front sticks out a bit.
+pub const SIGN_FACE: Vec3 = Vec3::new(0.435, 0.225, 0.05);
+/// Half of how thick its post is.
+const SIGN_POST: f32 = 0.05;
+/// How many boxes a board that's turned is pointed at as.
+const SIGN_PIECES: usize = 8;
+
+/// The middle of the board of a sign, from the corner of its cell, and how it's turned: its front is along z.
+pub fn sign_board(sign: Sign) -> (Vec3, Mat3) {
+    // Neither is level with snow around it, which would flicker.
+    let middle = sign.on.map_or(Vec3::new(0.5, 0.72, 0.5), |on| out_from(on, 0.02 + SIGN_BOARD.z, 0.52, 0.0));
+    (middle, Mat3::from_rotation_y(-sign.angle()))
+}
+
+/// What a sign stands on, unless it's on a wall.
+pub fn sign_post(sign: Sign) -> Option<Part> {
+    let top = sign_board(sign).0.y - SIGN_BOARD.y;
+    let (min, max) = (0.5 - SIGN_POST, 0.5 + SIGN_POST);
+    sign.on.is_none().then(|| Part::new(Vec3::new(min, 0.0, min), Vec3::new(max, top, max)))
+}
+
+fn sign(sign: Sign) -> Vec<Part> {
+    let (middle, turn) = sign_board(sign);
+    let [along, front] = [turn.x_axis, turn.z_axis].map(Vec3::abs);
+    let is_straight = along.x.min(along.z) < 0.01;
+    let pieces = if is_straight { 1 } else { SIGN_PIECES };
+    let half = SIGN_BOARD.x / pieces as f32;
+    let reach = along * half + front * SIGN_BOARD.z + Vec3::Y * SIGN_BOARD.y;
+    let board = (0..pieces).map(|i| {
+        let at = middle + turn.x_axis * ((2 * i + 1) as f32 * half - SIGN_BOARD.x);
+        Part::new(at - reach, at + reach)
+    });
+    board.chain(sign_post(sign)).collect()
 }
 
 /// How high the top of a table is. Like that of a crate, it isn't level with snow around it, which would flicker.

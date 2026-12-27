@@ -1,7 +1,7 @@
 use crate::common::{self, BERRIES, click, load};
 use glam::{IVec3, Vec3};
 use taiga_sim::bees::Hive;
-use taiga_sim::{Block, DAY, Input, Item, Sim};
+use taiga_sim::{ARMOR, Block, DAY, Input, Item, Metal, Sim};
 
 /// Noon, in the first days.
 const SUMMER: f64 = 1.5 * DAY;
@@ -45,12 +45,14 @@ fn honey_is_taken_a_comb_at_a_time_and_bees_sting_unless_there_is_smoke() {
     sim.world.set(fire, Block::Air);
     sim.fires.clear();
     (sim.inventory, sim.hives[0].honey) = (Default::default(), 2.5);
-    assert_eq!(sim.world.at(p), Some(Block::Hive2));
+    sim.inventory.add(Item::Armor(Metal::Copper), 1);
+    sim.inventory.send_across(0);
     click(&mut sim);
     assert_eq!((sim.inventory.count(Item::Honey), sim.world.at(p)), (1, Some(Block::Hive1)));
     let health = sim.vitals.health;
     wait(&mut sim, 5.0);
     assert!(sim.vitals.health < health - 5.0);
+    assert!(sim.inventory.condition_in(ARMOR).unwrap() < 1.0, "armor helps against stings");
     click(&mut sim);
     click(&mut sim);
     assert_eq!((sim.inventory.count(Item::Honey), sim.world.at(p)), (2, Some(Block::Hive)));
@@ -90,7 +92,7 @@ fn honey_is_made_while_flowers_bloom_and_eaten_in_winter() {
 
 #[test]
 fn nests_are_saved_and_do_not_come_back_once_broken() {
-    let (mut sim, p) = at_hive(SUMMER, 2.5);
+    let (mut sim, p) = at_hive(SUMMER, 20.5);
     let loaded = load(&sim.save(), 2).unwrap();
     assert_eq!((loaded.hives[0].place, loaded.hives[0].honey), (p, sim.hives[0].honey));
     for _ in 0..90 {
@@ -98,7 +100,7 @@ fn nests_are_saved_and_do_not_come_back_once_broken() {
     }
     assert!(!sim.world.at(p).unwrap().is_hive() && sim.hives[0].gone && sim.hives[0].angry > 0.0);
     common::fetch(&mut sim);
-    assert_eq!([Item::Honey, Item::Wax].map(|item| sim.inventory.count(item)), [2; 2]);
+    assert_eq!([Item::Honey, Item::Wax].map(|item| sim.inventory.count(item)), [20; 2], "all that was in it");
     wait(&mut sim, 3.0);
     let mut loaded = load(&sim.save(), 2).unwrap();
     wait(&mut loaded, 3.0);
@@ -111,6 +113,7 @@ fn a_nest_comes_down_with_its_tree() {
     sim.world.set(p - IVec3::Z, Block::Air);
     wait(&mut sim, 1.1);
     assert!(sim.hives[0].gone && sim.world.at(p) == Some(Block::Air));
+    assert_eq!(sim.hives[0].honey, 0.0, "or it would be there again if bees come back");
     let dropped = |item: Item| sim.drops.iter().any(|d| d.item == item && d.batch.count == 2);
     assert!(dropped(Item::Honey) && dropped(Item::Wax));
 }

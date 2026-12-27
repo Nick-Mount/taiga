@@ -43,6 +43,8 @@ impl World {
                 self.fall_behind(pos);
                 continue;
             }
+            // Before it snows on them.
+            self.turn_leaves(pos);
             let seconds = TURN as f32 * TICK;
             self.pass_heat(pos, weather, heat, seconds);
             self.pass_snow(pos, weather, heat, seconds, tick / TURN);
@@ -68,18 +70,28 @@ impl World {
             // Before it snows on them.
             self.tend(pos);
             let before = (self.chunks[&pos].clone(), self.buried_in(pos));
+            self.fell_shares(pos);
             let from = self.snowed.remove(&pos);
             // What came up before the snow that lies by now is under that, and nothing comes up through it. It may have grown
             // for a bit after it stopped to get its snow.
             let grew = self.grown.get(&pos).copied().or(from).unwrap_or(f64::NEG_INFINITY);
             let bare = self.time - past.bare_ago(crate::climate::under_clouds(self.middle(pos).raw()));
-            self.grow_wild(pos, grew, bare.max(grew));
+            let anew = self.has_new_snow(pos, from);
+            self.turn_leaves(pos);
             // First, so that snow falls on it.
             self.catch_up_heat(pos, &past, from);
-            self.catch_up_snow(pos, &past, from);
+            // Before anything grows, or what lay here in spring would keep it from coming up all summer.
+            self.melt_old_snow(pos, &past, from, anew);
+            let grew = if anew { self.grow_in_snow(pos, grew, &past) } else { grew };
+            self.grow_wild(pos, grew, bare.max(grew));
+            self.catch_up_snow(pos, &past, from, anew);
             self.grow_wild(pos, bare.max(grew), self.time);
             self.eat_shares(pos);
             self.log_changes_since(pos, &before.0, &before.1);
+            if self.is_built_on(pos) {
+                // What held something up may have melted, or been taken away right before everyone left.
+                self.disturbed.insert(pos);
+            }
         }
         self.unslid.extend(chunks);
         self.shed_snow();

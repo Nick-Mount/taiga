@@ -1,11 +1,15 @@
 //! What's in a save, as it's written. See the top of `save` before changing anything here.
 
-use super::{Save, within};
+use super::Save;
 use crate::Block;
+use crate::chunk::in_chunk;
+use crate::chunk_manager::{Packed, Stored as Kept};
+use crate::dark::Hole;
 use glam::{DVec2, DVec3, IVec2, IVec3, Vec3};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::sync::Arc;
 
 /// Of a block, an item, a kind of animal and so on.
 pub type Name = Cow<'static, str>;
@@ -21,6 +25,35 @@ pub(crate) fn to_bytes(saved: &impl Serialize) -> Result<Vec<u8>, String> {
 pub(crate) fn from_bytes<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
     let bytes = zstd::decode_all(bytes).map_err(|error| error.to_string())?;
     rmp_serde::from_slice(&bytes).map_err(|error| error.to_string())
+}
+
+/// Many bytes take as little room as they do, unlike a list of numbers.
+pub(super) mod bytes {
+    use serde::de::{Deserializer, Error, Visitor};
+
+    pub fn serialize<S: serde::Serializer>(bytes: &[u8], to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_bytes(bytes)
+    }
+
+    pub fn deserialize<'a, D: Deserializer<'a>>(from: D) -> Result<Vec<u8>, D::Error> {
+        struct Bytes;
+        impl Visitor<'_> for Bytes {
+            type Value = Vec<u8>;
+
+            fn expecting(&self, to: &mut std::fmt::Formatter) -> std::fmt::Result {
+                to.write_str("bytes")
+            }
+
+            fn visit_bytes<E: Error>(self, bytes: &[u8]) -> Result<Vec<u8>, E> {
+                Ok(bytes.into())
+            }
+
+            fn visit_byte_buf<E: Error>(self, bytes: Vec<u8>) -> Result<Vec<u8>, E> {
+                Ok(bytes)
+            }
+        }
+        from.deserialize_byte_buf(Bytes)
+    }
 }
 
 macro_rules! saved {
@@ -62,21 +95,20 @@ saved! {
     /// A chunk. Places in it are by `within`. Numbers are saved the same however big their type is, so that one can be made
     /// bigger.
     Chunk {
-        names: Vec<Name>,
-        /// All of its blocks, by their number in `names`: that, and how many in a row, column by column.
-        runs: Vec<(u16, u16)>,
-        /// As `Chunk::level`, by column.
-        levels: Vec<u16>,
+        /// All of its blocks, with their names, and the levels of its water: as `land::pack`, compressed. It's the same in
+        /// memory, so it needn't be unpacked to be saved, or packed after it's read.
+        #[serde(with = "bytes")]
+        blocks: Vec<u8>,
         /// The columns of big lakes.
         lakes: Vec<u16>,
-        /// Of these places, what's there instead, by its number in `names`.
-        places: Vec<u32>,
-        blocks: Vec<u16>,
         /// When it last had the snow it should have, unless it's in `State::caught_up`.
         snowed: Option<f64>,
         waters: Vec<Water>,
         buried: Vec<(u32, u8)>,
+        /// See `water::kept`: how full it is, and what's around the block there.
         fills: Vec<(u32, u8)>,
+        /// Whether water is around blocks in it. It wasn't in older versions of the game.
+        soaks: bool,
         /// Where water goes over its borders.
         borders: Vec<Crossing>,
         /// As `currents::Within`.
@@ -90,6 +122,21 @@ saved! {
         /// The ways into caves with their mouth in it.
         dens: Vec<Vec<IVec3>>,
     }
+
+    /// What a chunk looks like from afar, as `land::Surveyed`: it's made from the chunk, and read without it.
+    Far {
+        names: Vec<Name>,
+        /// By column, as `land::Column`. Blocks are by their number in `names`.
+        ys: Vec<u16>,
+        tops: Vec<u16>,
+        grounds: Vec<u16>,
+        levels: Vec<u16>,
+        trees: Vec<FarTree>,
+        springs: Vec<(u32, u16)>,
+        rock: Vec<Vec<(u16, u16)>>,
+        dens: Vec<Vec<IVec3>>,
+    }
+    FarTree { ground: u32, species: Name, height: i32, }
 
     /// For so many columns in a row.
     Water { columns: u16, top: f32, bottom: f32, ice: f32, warm: f32, }
@@ -112,6 +159,8 @@ saved! {
         warmth: f32,
         food: f32,
         death: Option<Name>,
+        /// What the player who killed them is called. Older saves don't say.
+        killer: Option<String>,
         /// When that was, in real seconds since 1970.
         died_at: Option<f64>,
         winters: u32,
@@ -126,6 +175,8 @@ saved! {
         ecology_time: Option<f64>,
         waypoints: Vec<Waypoint>,
         deaths: Vec<IVec2>,
+        /// Older saves don't say.
+        times_died: Option<u32>,
         fires: Vec<Fire>,
         engines: Vec<Engine>,
         torches: Vec<Torch>,
@@ -133,6 +184,7 @@ saved! {
         crates: Vec<Crate>,
         chests: Vec<Chest>,
         tables: Vec<Laid>,
+        signs: Vec<Written>,
         sleds: Vec<Sled>,
         boats: Vec<Boat>,
         drops: Vec<Dropped>,
@@ -142,8 +194,9 @@ saved! {
         roamers: Vec<SavedRoamer>,
         /// Whether ice dragons were put into the world.
         all_dragons: bool,
+        /// Where they can nest, whether or not one does now. Older saves don't say, so those are picked then.
+        lairs: Option<Vec<SavedLair>>,
         burrows: Vec<Burrow>,
-        areas: Vec<Area>,
         lodges: Vec<Lodge>,
         nests: Vec<Nest>,
         hives: Vec<Hive>,
@@ -154,7 +207,7 @@ saved! {
         caught_up: Vec<(i32, i32)>,
         caught_up_at: f64,
         /// Who's right here: one of those who were there when it was saved, or who left last.
-        player: u64,
+        player: u128,
         /// Everyone else who has played here.
         guests: Vec<Guest>,
     }
@@ -165,13 +218,15 @@ saved! {
         names: Vec<Name>,
         /// All of its blocks, by their number in `names`: that, and how many in a row, along x, then z, then up.
         runs: Vec<(u16, u32)>,
+        /// Where there's water around a block, and how many sixteenths of the cell it fills.
+        soaked: Vec<(IVec3, u8)>,
         /// Only what's there. It's all from the lowest corner.
         things: State,
     }
 
     /// Another player.
     Guest {
-        id: u64,
+        id: u128,
         pos: DVec3,
         yaw: f32,
         pitch: f32,
@@ -180,6 +235,8 @@ saved! {
         warmth: f32,
         food: f32,
         death: Option<Name>,
+        /// What the player who killed them is called. Older saves don't say.
+        killer: Option<String>,
         /// When that was, in real seconds since 1970.
         died_at: Option<f64>,
         winters: u32,
@@ -189,6 +246,8 @@ saved! {
         selected: u32,
         waypoints: Vec<Waypoint>,
         deaths: Vec<IVec2>,
+        /// Older saves don't say.
+        times_died: Option<u32>,
     }
 
     Slots { slots: Vec<Slot>, old: Vec<OldFood>, }
@@ -199,8 +258,17 @@ saved! {
     Fire { at: IVec3, fuel: f32, }
     Engine { at: IVec3, way: IVec3, fuel: f32, }
     Torch { at: IVec3, kind: Name, left: f32, lit: bool, }
-    /// `grown` is from 0 to 1.
-    Crop { at: IVec3, sown: Name, chill: f32, indoors: bool, dark: bool, shade: f32, grown: f32, }
+    /// `grown` is from 0 to 1. Older saves don't say what `ground` it's on.
+    Crop {
+        at: IVec3,
+        sown: Name,
+        chill: f32,
+        indoors: bool,
+        dark: bool,
+        shade: f32,
+        grown: f32,
+        ground: Option<Name>,
+    }
     Crate { at: IVec3, stored: Stored, }
     Stored {
         item: Name,
@@ -222,6 +290,8 @@ saved! {
     Chest { at: IVec3, items: Slots, room: Option<f32>, }
     /// On which table, and in which slot. If it's a candle, `left` is how long it can still burn, in seconds.
     Laid { at: IVec3, slot: u32, stored: Stored, left: Option<f32>, lit: bool, }
+    /// What's on a sign.
+    Written { at: IVec3, text: String, }
     /// A crate that's on something, or a chest, and the planks it's made of, unless that's spruce.
     Loaded { stored: Option<Stored>, chest: Option<Slots>, room: Option<f32>, planks: Option<Name>, }
     /// `kind` is what it's carried as. `coupled` is whether
@@ -289,13 +359,52 @@ saved! {
         next_tag: u32,
         steps: u32,
         time: Option<f64>,
+        /// Whether these are the regions that are in `Save::squares`. An older version of the game leaves those as they are.
+        mapped: bool,
+        /// What `Fits::rules` was then: if it's another now, how much there can be is worked out again.
+        rules: u64,
+        /// The chunks that were yet to be looked at for where animals can go, by `regions::index`.
+        looks: Vec<u32>,
     }
+    /// The regions in one of the squares that the world is split into, and where animals can go there. Chunks are by their
+    /// place in it: in rows from the north.
+    SavedSquare {
+        /// For each of them, `Ways::bits`.
+        ways: Vec<u8>,
+        waters: Vec<SavedWaters>,
+        /// Which of `regions` each is part of, counted from 1, for those that walk and those that swim. 0 is none.
+        land: Vec<u16>,
+        water: Vec<u16>,
+        /// The same for the other waters of a chunk: its place, which one that is, and the region.
+        more_waters: Vec<(u16, u8, u16)>,
+        regions: Vec<SavedPiece>,
+        fits: Vec<SavedFits>,
+        /// The dark holes in each chunk that has some.
+        holes: Vec<(u16, Vec<Hole>)>,
+    }
+    /// The waters in a chunk. `columns` is which one is in each, or 255 where there's none.
+    SavedWaters { place: u16, count: u8, edges: Vec<SavedEdge>, columns: Vec<u8>, }
+    /// Which water is in a column at a side of a chunk, and from where to where that is.
+    SavedEdge { side: u8, along: u8, water: u8, bottom: u16, top: u16, open: bool, }
+    /// A region. `id` is where it is in `SavedNumbers::regions`. `beside` is those beside it, and how long the border is, and
+    /// `waters` those that touch it. `room` is by `SavedNumbers::kinds`, as if none of it were loaded.
+    SavedPiece {
+        id: u32,
+        swims: bool,
+        size: u32,
+        beside: Vec<(u32, u32)>,
+        waters: Vec<u32>,
+        room: Vec<f32>,
+    }
+    /// How much of some of `SavedNumbers::foods` there can be in a chunk that was looked at, of the most.
+    SavedFits { place: u16, foods: Vec<(u8, f32)>, }
     /// How much there is of each food, of all that there can be, and how many animals, in the region with this chunk. `loaded`
     /// is how much food there is on the loaded part of it, if there's one, and the others are what the rest has. `full` and
     /// `loaded_full` are how much of each there can be in those two, in kcal.
     SavedRegion {
         chunk: u32,
         swims: bool,
+        cave: bool,
         food: Vec<f32>,
         animals: Vec<f32>,
         loaded: Vec<f32>,
@@ -307,15 +416,24 @@ saved! {
     SavedHead { kind: Name, pos: DVec2, herd: Option<u32>, grown: f32, }
     /// What a dragon killed and hasn't eaten yet: which of `State::animals` that is, and how it has it.
     SavedKill { animal: u32, grip: Name, }
+    SavedLair { at: IVec3, age: f32, }
     SavedRoamer { kind: Name, pos: DVec2, food: f32, health: f32, life: Life,
         /// Where a dragon lives, and the kind of animal that it has in its claws.
         lair: Option<DVec3>, prey: Option<Name>, }
     Life { age: f32, id: u32, mother: u32, tame: bool, milk: f32, }
-    Burrow { kind: Name, way: Vec<IVec3>, dug: Vec<Dug>, }
-    Dug { at: IVec3, was: Name, }
-    /// Whose lodges are known.
-    Area { at: (i32, i32), }
-    Lodge { middle: IVec3, out: IVec3, pile: f32, felled: Vec<IVec2>, }
+    Burrow { kind: Name, way: Vec<IVec3>,
+        /// Older saves don't say. A cave must not cave in, so any den of a bear is taken for one then.
+        cave: Option<bool>, tunnel: bool, }
+    Lodge { middle: IVec3, out: IVec3,
+        /// Only of older saves: how many blocks of branches it has, how many of them are in the world, if it's there at all,
+        /// which they may not say, and whether it was yet to be put there, or changed.
+        pile: f32, shown: Option<(u32, u32)>, outdated: bool,
+        /// How much of the top block of its pile is eaten.
+        eaten: Option<f32>,
+        /// Whether they're still building it.
+        unfinished: bool,
+        /// When its land was last loaded, unless it was as this was saved.
+        left: Option<f64>, }
     Nest {
         kind: Name,
         mother: u32,
@@ -330,27 +448,21 @@ saved! {
     Ice { at: IVec3, heat: f32, until: f64, }
 }
 
-fn is_grass(name: &str) -> bool {
-    Block::named(name).is_some_and(|b| b.is_tall_grass() || b.is_grass_top())
-}
-
 impl Chunk {
+    fn unpacked(&self) -> Option<Arc<crate::chunk::Chunk>> {
+        Some(Kept::Packed(Arc::new(Packed::of_saved(&self.blocks, &self.lakes, |_| {})?)).chunk())
+    }
+
     /// The name of the block that's somewhere, if it's saved.
-    pub fn block(&self, p: IVec3) -> Option<&str> {
-        let instead = self.places.iter().position(|&at| at == within(p)).map(|i| self.blocks[i]);
-        let mut left = crate::chunk::Chunk::index(p);
-        let run = self.runs.iter().find(|r| {
-            let here = left < usize::from(r.1);
-            left = left.saturating_sub(r.1.into());
-            here
-        });
-        Some(&self.names[usize::from(instead.or(run.map(|r| r.0))?)])
+    pub fn block(&self, p: IVec3) -> Option<&'static str> {
+        Some(self.unpacked()?.at(p).name())
     }
 
     pub fn set_block(&mut self, p: IVec3, name: &'static str) {
-        self.names.push(name.into());
-        self.places.push(within(p));
-        self.blocks.push(self.names.len() as u16 - 1);
+        let mut blocks = self.unpacked().expect("it has blocks");
+        let (x, z) = in_chunk(p.x, p.z);
+        Arc::make_mut(&mut blocks).set(x, p.y, z, Block::named(name).expect("there's such a block"));
+        (self.blocks, self.lakes) = Kept::Whole(blocks).to_saved();
     }
 }
 
@@ -364,6 +476,7 @@ impl Save {
             air: self.air.iter().map(|air| from_bytes(&to_bytes(air)?)).collect::<Result<_, String>>()?,
             weather: from_bytes(&to_bytes(&self.weather)?)?,
             cover: from_bytes(&to_bytes(&self.cover)?)?,
+            squares: self.squares.clone(),
         })
     }
 
@@ -379,7 +492,7 @@ impl Save {
             )*};
         }
         list! {
-            waypoints deaths fires engines torches crops crates chests tables sleds boats drops heat animals roamers burrows areas
+            waypoints deaths fires engines torches crops crates chests tables signs sleds boats drops heat animals roamers burrows
             lodges nests hives melting
         }
         lines.push(format!("state {rest:?}"));
@@ -388,16 +501,15 @@ impl Save {
             let caught_up = self.state.caught_up.contains(pos).then_some(self.state.caught_up_at);
             let chunk = Chunk { snowed: caught_up.or(chunk.snowed), ..chunk.clone() };
             // Grass grows as it's loaded.
-            let grass: Vec<_> = chunk.names.iter().map(|n| is_grass(n)).collect();
-            let mut blocks: Vec<(&str, u32)> = Vec::new();
-            for &(number, count) in &chunk.runs {
-                let name = if grass[usize::from(number)] { "air" } else { &*chunk.names[usize::from(number)] };
+            let mut blocks: Vec<(&str, usize)> = Vec::new();
+            for (block, count) in chunk.unpacked().iter().flat_map(|c| c.runs()) {
+                let name = if block.is_tall_grass() || block.is_grass_top() { "air" } else { block.name() };
                 match blocks.last_mut().filter(|last| last.0 == name) {
-                    Some(last) => last.1 += u32::from(count),
-                    None => blocks.push((name, count.into())),
+                    Some(last) => last.1 += count,
+                    None => blocks.push((name, count)),
                 }
             }
-            let rest = Chunk { names: Vec::new(), runs: Vec::new(), ..chunk.clone() };
+            let rest = Chunk { blocks: Vec::new(), ..chunk.clone() };
             lines.push(format!("chunk {pos:?} {rest:?} {blocks:?}"));
         }
         lines.sort();

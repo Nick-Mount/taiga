@@ -1,38 +1,58 @@
 //! What the land of a world is like, seen from afar: for the map, the far view, and animals where nothing is loaded.
 //!
 //! Where there's a chunk, that's by a short summary of it as it is now, which is kept with it. The chunks themselves are
-//! `ChunkManager`'s. Where there's none yet, it's a guess from the seed.
+//! `ChunkManager`'s, and it says which summaries are kept here. The others are read from the world's file. Where there's no
+//! chunk yet, a server guesses from the seed. A client isn't told the seed, and doesn't guess: it knows the summaries that it
+//! was sent, and nothing of the rest.
 
 use crate::chunk::{Chunk, ChunkPos, HEIGHT, SIZE, in_chunk, nth_column};
+use crate::chunk_manager::{Filed, Stored};
 use crate::currents::{self, Borders, Within};
-use crate::depths::SpiderNest;
 use crate::generate::{Species, TREE_CELL, Tree};
-use crate::hash::HashMap;
-use crate::lairs::Lair;
-use crate::rivers::{Deep, Meanwhile, STANDS, Spring};
-use crate::rock;
-use crate::terrain::{Generated, Terrain};
+use crate::hash::{HashMap, HashSet};
+use crate::lairs::{self, Lair};
+use crate::overview::Progress;
+use crate::rivers::{Deep, STANDS};
+use crate::save::{self, out_of, within};
+use crate::terrain::{Generated, Terrain, Unknown};
 use crate::torus::{laps, wrap_cell, wrap_chunk};
 use crate::wire::{self, In, Out};
-use crate::{Block, Flat, Point};
+use crate::{Block, Flat};
 use glam::{IVec2, IVec3, Vec2, Vec3Swizzles};
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, RwLock, TryLockError, TryLockResult};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
+use std::sync::{Arc, OnceLock, RwLock, TryLockError, TryLockResult};
 
 pub struct Land {
-    pub seed: u32,
+    /// Unless a client was told of it.
+    seed: Option<u32>,
     /// What it's like where there's no chunk yet.
     pub(crate) terrain: Box<dyn Terrain>,
+    /// As `lairs`, once they're picked or loaded.
+    lairs: OnceLock<RwLock<Arc<Vec<Lair>>>>,
     kept: RwLock<Kept>,
+    /// For the rest.
+    pub(crate) filed: Filed,
 }
+
+/// How many of the last chunks that were let go of are known, for whoever is yet to hear of that, besides all that were let go
+/// of at once the last time. That's more than what one player can see.
+const GONE: usize = 1 << 17;
 
 /// All of it by where it is in the middle of the world: see `torus`.
 #[derive(Default)]
 struct Kept {
-    /// Of every chunk that there is.
+    /// Of every chunk in memory, and of those that someone sees from afar.
     surveys: HashMap<ChunkPos, Latest>,
     /// The highest `Latest::number` there is.
     last: u64,
+    /// Where each of those is.
+    by_number: BTreeMap<u64, ChunkPos>,
+    /// The same for chunks that aren't known here any more. They may be back since.
+    gone: BTreeMap<u64, ChunkPos>,
+    /// The highest number of those that were too many to know. Whoever heard of less can't go by `gone`.
+    forgotten: u64,
     /// The ways into caves with their mouth in them, if there are any.
     dens: HashMap<ChunkPos, Vec<Vec<IVec3>>>,
 }
@@ -56,40 +76,155 @@ impl Kept {
             return;
         }
         let as_guessed = as_guessed && before.is_none();
+        if let Some(before) = before {
+            self.by_number.remove(&before.number);
+        }
         self.last += 1;
+        self.by_number.insert(self.last, pos);
         self.surveys.insert(pos, Latest { survey, number: self.last, as_guessed });
     }
 
-    /// Those that are new or have changed since a number, in no order.
+    /// Those that are new or have changed since a number, the oldest first.
     fn since(&self, number: u64) -> impl Iterator<Item = (&ChunkPos, &Latest)> {
-        // Mostly there are none, and this is asked all the time.
-        let all = (number < self.last).then_some(&self.surveys);
-        all.into_iter().flatten().filter(move |(_, latest)| latest.number > number)
+        self.by_number.range(number + 1..).map(|(_, pos)| (pos, &self.surveys[pos]))
     }
 
-    /// The same, but only those that don't look as anyone would guess. `known` is then up to date.
+    /// These chunks aren't known here any more.
+    fn let_go(&mut self, gone: impl IntoIterator<Item = ChunkPos>) {
+        // Not those of now, however many: what's drawn has yet to hear of them.
+        while self.gone.len() > GONE {
+            self.forgotten = self.gone.pop_first().expect("there are some").0;
+        }
+        for pos in gone {
+            self.dens.remove(&pos);
+            let Some(latest) = self.surveys.remove(&pos) else { continue };
+            self.by_number.remove(&latest.number);
+            self.last += 1;
+            self.gone.insert(self.last, pos);
+        }
+    }
+
+    /// Those that were let go of since a number, and aren't back, each once.
+    fn gone_since(&self, number: u64) -> HashSet<ChunkPos> {
+        let gone = self.gone.range(number + 1..).map(|(_, pos)| *pos);
+        gone.filter(|pos| !self.surveys.contains_key(pos)).collect()
+    }
+
+    /// Those that a client was told of that aren't in memory any more. It then doesn't know of them.
+    fn gone_for(&self, told: &mut LandTold) -> Vec<ChunkPos> {
+        if told.looked >= self.forgotten {
+            return self.gone_since(told.looked).into_iter().filter(|pos| told.chunks.remove(pos).is_some()).collect();
+        }
+        let gone: Vec<_> = told.chunks.keys().copied().filter(|pos| !self.surveys.contains_key(pos)).collect();
+        gone.iter().for_each(|pos| _ = told.chunks.remove(pos));
+        gone
+    }
+
+    /// Those that are new or have changed, but only if they don't look as anyone would guess. `known` is then up to date.
     fn edits(&self, known: &mut u64) -> Vec<ChunkPos> {
         let edits = self.since(std::mem::replace(known, self.last)).filter(|(_, latest)| !latest.as_guessed);
         edits.map(|(pos, _)| *pos).collect()
     }
 }
 
-/// A chunk that was just generated, with what's known of it.
+/// What `Land` keeps of a chunk.
+pub(crate) struct Surveyed {
+    pub survey: Arc<Survey>,
+    dens: Vec<Vec<IVec3>>,
+}
+
+impl Surveyed {
+    pub fn new(pos: ChunkPos, chunk: &Chunk, trees: Vec<Tree>, dens: Vec<Vec<IVec3>>) -> Self {
+        Self { survey: Arc::new(Survey::new(wrap_chunk(pos), chunk, in_middle(trees))), dens }
+    }
+
+    /// As it's saved.
+    pub fn saved(&self) -> save::Far {
+        let mut far = save::Far { dens: self.dens.clone(), ..Default::default() };
+        let mut numbers: HashMap<Block, u16> = HashMap::default();
+        let mut number = |block: Block| {
+            *numbers.entry(block).or_insert_with(|| {
+                far.names.push(block.name().into());
+                far.names.len() as u16 - 1
+            })
+        };
+        let Survey { columns, trees, springs, rock } = &*self.survey;
+        for column in columns.iter() {
+            far.tops.push(number(column.top));
+            far.ys.push(column.y);
+            far.grounds.push(column.ground);
+            far.levels.push(column.level);
+        }
+        let layers = |rock: &Rock, number: &mut dyn FnMut(Block) -> u16| {
+            rock.0.iter().map(|&(low, block)| (low, number(block))).collect::<Vec<_>>()
+        };
+        far.rock = rock.iter().map(|rock| layers(rock, &mut number)).collect();
+        far.springs = springs.iter().map(|&(p, block)| (within(p), number(block))).collect();
+        let tree = |t: &Tree| save::FarTree {
+            ground: within(IVec3::new(t.x, t.y, t.z)),
+            species: t.species.name().into(),
+            height: t.height,
+        };
+        far.trees = trees.iter().map(tree).collect();
+        far
+    }
+
+    /// What was saved, unless it has something in it that's no longer in the game. Then it has to be made from the chunk.
+    pub fn of_saved(pos: ChunkPos, far: save::Far) -> Option<Self> {
+        let pos = wrap_chunk(pos);
+        let blocks = far.names.iter().map(|name| Block::named(name)).collect::<Option<Vec<_>>>()?;
+        let block = |number: u16| blocks.get(usize::from(number)).copied();
+        let all = [&far.ys, &far.tops, &far.grounds, &far.levels];
+        if all.iter().any(|all| all.len() != (SIZE * SIZE) as usize) {
+            return None;
+        }
+        let column = |i: usize| {
+            Some(Column { y: far.ys[i], top: block(far.tops[i])?, ground: far.grounds[i], level: far.levels[i] })
+        };
+        let tree = |t: &save::FarTree| {
+            let IVec3 { x, y, z } = out_of(pos, t.ground);
+            Some(Tree { x, y, z, height: t.height, species: Species::named(&t.species)? })
+        };
+        let rock = |layers: &Vec<(u16, u16)>| {
+            layers.iter().map(|&(low, b)| Some((low, block(b)?))).collect::<Option<Vec<_>>>().map(Rock)
+        };
+        let survey = Survey {
+            columns: Columns::new(&(0..far.ys.len()).map(column).collect::<Option<Vec<_>>>()?),
+            trees: far.trees.iter().map(tree).collect::<Option<_>>()?,
+            springs: far.springs.iter().map(|&(p, b)| Some((out_of(pos, p), block(b)?))).collect::<Option<_>>()?,
+            rock: far.rock.iter().map(rock).collect::<Option<_>>()?,
+        };
+        Some(Self { survey: Arc::new(survey), dens: far.dens })
+    }
+}
+
+/// A chunk that was just generated, with what's known of it. All that takes long is worked out along with it, as the world
+/// waits for whoever puts it in its place.
 pub(crate) struct Made {
+    /// Before grass grew on it.
     pub chunk: Chunk,
+    /// And with that.
+    pub sown: Stored,
+    /// `None` once `Land` has it.
+    pub surveyed: Option<Surveyed>,
     /// The trees in it.
     pub trees: Vec<Tree>,
-    /// The ways into caves.
-    dens: Vec<Vec<IVec3>>,
     /// Where its rivers come from and go to.
     pub borders: Borders,
     pub currents: Within,
 }
 
 impl Made {
-    pub fn new(pos: ChunkPos, chunk: Chunk, dens: Vec<Vec<IVec3>>, (borders, currents): (Borders, Within)) -> Self {
+    pub fn new(
+        pos: ChunkPos,
+        chunk: Chunk,
+        sown: Stored,
+        dens: Vec<Vec<IVec3>>,
+        (borders, currents): (Borders, Within),
+    ) -> Self {
         let trees = trees_of(wrap_chunk(pos), &chunk);
-        Self { chunk, trees, dens, borders, currents }
+        let surveyed = Some(Surveyed::new(pos, &chunk, trees.clone(), dens));
+        Self { chunk, sown, surveyed, trees, borders, currents }
     }
 }
 
@@ -98,14 +233,30 @@ impl Made {
 pub(crate) struct LandTold {
     /// The `Latest::number` that each chunk had when it was told of that.
     chunks: HashMap<ChunkPos, u64>,
-    /// Up to which number it was looked what's new, and what of that is still to be told, the oldest last.
+    /// Up to which number it was looked what's new, and what of that is still to be told, the nearest first.
     looked: u64,
-    left: Vec<ChunkPos>,
+    left: BinaryHeap<ByDistance>,
+    /// What those are the nearest to.
+    center: Option<ChunkPos>,
 }
 
-/// What chunks look like from afar that a client doesn't know of yet, or that changed since, and `Latest::as_guessed`.
+/// How far the player has to go for what's nearest to be worked out again, in chunks.
+const FAR_FROM_CENTER: i32 = 8;
+
+/// A chunk's place, by how far it is from somewhere. The nearest is the greatest.
+type ByDistance = (Reverse<i32>, i32, i32);
+
+fn by_distance(pos: ChunkPos, from: ChunkPos) -> ByDistance {
+    (Reverse(pos.distance_squared(from)), pos.x, pos.z)
+}
+
+/// What chunks look like from afar that a client doesn't know of yet, or that changed since.
 #[derive(Default)]
-pub(crate) struct LandNews(Vec<(ChunkPos, Arc<Survey>, bool)>);
+pub(crate) struct LandNews {
+    /// Those that the server doesn't have in memory any more. They come before the others.
+    gone: Vec<ChunkPos>,
+    new: Vec<(ChunkPos, Arc<Survey>)>,
+}
 
 /// What both a server and a client elsewhere know of the land: see `Message`.
 #[derive(Default)]
@@ -113,11 +264,12 @@ pub(crate) struct LandKnown(HashMap<ChunkPos, Arc<Survey>>);
 
 impl LandNews {
     pub fn write(&self, out: &mut Out, known: &mut LandKnown) {
-        out.uint(self.0.len() as u64);
-        for (pos, survey, as_guessed) in &self.0 {
+        out.put(&self.gone);
+        self.gone.iter().for_each(|pos| drop(known.0.remove(pos)));
+        out.uint(self.new.len() as u64);
+        for (pos, survey) in &self.new {
             out.int(pos.x.into());
             out.int(pos.z.into());
-            out.uint((*as_guessed).into());
             let was = known.0.insert(*pos, survey.clone());
             let (was, now) = (was.map_or_else(Default::default, |was| was.to_bytes()), survey.to_bytes());
             (0..2).for_each(|i| out.patch(&was[i], &now[i]));
@@ -125,21 +277,22 @@ impl LandNews {
     }
 
     pub fn read(from: &mut In, known: &mut LandKnown) -> Option<Self> {
-        let mut all = Vec::new();
+        let gone: Vec<ChunkPos> = from.get()?;
+        gone.iter().for_each(|pos| drop(known.0.remove(pos)));
+        let mut new = Vec::new();
         for _ in 0..from.count()? {
             let pos = ChunkPos::new(from.int()? as i32, from.int()? as i32);
-            let as_guessed = from.uint()? != 0;
             let was = known.0.get(&pos).map_or_else(Default::default, |was| was.to_bytes());
             let survey = Arc::new(Survey::of_bytes(&from.patch(&was[0])?, &from.patch(&was[1])?)?);
             known.0.insert(pos, survey.clone());
-            all.push((pos, survey, as_guessed));
+            new.push((pos, survey));
         }
-        Some(Self(all))
+        Some(Self { gone, new })
     }
 }
 
 /// A column of land, as seen from above, without trees, snow and ice.
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 struct Column {
     /// The y of the highest block, and what that is.
     y: u16,
@@ -150,14 +303,134 @@ struct Column {
     level: u16,
 }
 
+/// All columns of a chunk, in the order of `nth_column`. There are as many of these as chunks that anyone can see, so each
+/// number only takes as many bits as it needs: most are much alike within a chunk.
+#[derive(Clone, PartialEq)]
+struct Columns {
+    /// Of the `y` of each column, how much higher that is than its `ground`, its `level`, and which of `tops` it has.
+    numbers: [Numbers; 4],
+    /// The blocks that are the top of any.
+    tops: Box<[Block]>,
+    /// All of those numbers.
+    bits: Box<[u64]>,
+}
+
+/// One number for each column of a chunk.
+#[derive(Clone, Copy, PartialEq)]
+struct Numbers {
+    /// They're counted from this.
+    least: u16,
+    /// How many bits each takes: a power of two, so that none is in two words, or 0 if they're all the same.
+    wide: u8,
+    /// The first of their words.
+    from: u16,
+}
+
+impl Numbers {
+    fn new(all: &[u16], bits: &mut Vec<u64>) -> Self {
+        let (least, most) = (all.iter().min().copied().unwrap_or(0), all.iter().max().copied().unwrap_or(0));
+        let wide = match (most - least).checked_ilog2() {
+            Some(highest) => (highest + 1).next_power_of_two() as usize,
+            None => 0,
+        };
+        let from = bits.len() as u16;
+        if wide > 0 {
+            let word = |some: &[u16]| some.iter().rev().fold(0, |word, &n| word << wide | u64::from(n - least));
+            bits.extend(all.chunks(64 / wide).map(word));
+        }
+        Self { least, wide: wide as u8, from }
+    }
+
+    fn get(self, bits: &[u64], i: usize) -> u16 {
+        if self.wide == 0 {
+            return self.least;
+        }
+        let (wide, at) = (usize::from(self.wide), i * usize::from(self.wide));
+        let word = bits[usize::from(self.from) + at / 64];
+        self.least + (word >> (at % 64) & ((1 << wide) - 1)) as u16
+    }
+}
+
+impl Columns {
+    fn new(all: &[Column]) -> Self {
+        let (mut tops, mut bits) = (Vec::new(), Vec::new());
+        let nth_top = |c: &Column| {
+            let known = tops.iter().position(|top| *top == c.top);
+            known.unwrap_or_else(|| (tops.push(c.top), tops.len() - 1).1) as u16
+        };
+        let nth_tops: Vec<_> = all.iter().map(nth_top).collect();
+        let [ys, built, levels] = [|c: &Column| c.y, |c: &Column| c.y.wrapping_sub(c.ground), |c: &Column| c.level]
+            .map(|number| all.iter().map(number).collect::<Vec<_>>());
+        let numbers = [ys, built, levels, nth_tops].map(|all| Numbers::new(&all, &mut bits));
+        Self { numbers, tops: tops.into(), bits: bits.into() }
+    }
+
+    fn get(&self, i: usize) -> Column {
+        let [y, built, level, top] = self.numbers.map(|numbers| numbers.get(&self.bits, i));
+        Column { y, top: self.tops[usize::from(top)], ground: y.wrapping_sub(built), level }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = Column> {
+        (0..(SIZE * SIZE) as usize).map(|i| self.get(i))
+    }
+}
+
 /// What a chunk is like now.
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-struct Survey {
-    columns: Vec<Column>,
+#[derive(Clone, PartialEq)]
+pub(crate) struct Survey {
+    columns: Columns,
     /// The trees that stand there.
     trees: Vec<Tree>,
     /// Where springs are.
     springs: Vec<(IVec3, Block)>,
+    /// The rock that shows on cliffs, where there are any: of the middle of each `ROCK` by `ROCK` square, along z, then x.
+    rock: Vec<Rock>,
+}
+
+/// How wide the squares are that the rock is known for. Layers hardly rise or fall within one.
+const ROCK: i32 = 4;
+/// Where no ground in a chunk is this much higher than any other, it has no cliffs.
+const CLIFF: i32 = 4;
+
+/// The layers of rock in a column, from the top down: the lowest y of each, and what it is.
+#[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Rock(Vec<(u16, Block)>);
+
+impl Rock {
+    /// From one y down to another. What's not rock is like what's over it.
+    fn of(column: &[Block], from: i32, to: i32) -> Self {
+        let mut layers: Vec<(u16, Block)> = Vec::new();
+        for y in (to..=from).rev() {
+            let block = column.get(y as usize).copied().unwrap_or(Block::Air);
+            match layers.last_mut() {
+                Some((low, last)) if *last == block || !block.is_stone() => *low = y as u16,
+                None if !block.is_stone() => {}
+                _ => layers.push((y as u16, block)),
+            }
+        }
+        Self(layers)
+    }
+
+    /// The lowest y of each layer, from the top down, and what it is. For tests.
+    pub fn from_layers(layers: &[(u16, Block)]) -> Self {
+        Self(layers.to_vec())
+    }
+
+    /// What's at a y, or closest to it, if anything is known.
+    pub fn at(&self, y: i32) -> Option<Block> {
+        let layer = self.0.iter().find(|(low, _)| i32::from(*low) <= y).or(self.0.last());
+        layer.map(|(_, block)| *block)
+    }
+}
+
+/// What's known of a column from afar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Afar {
+    /// The y and the block of the top of the land, or of what's built on it.
+    pub y: i32,
+    pub top: Block,
+    /// As `Land::level`.
+    pub level: i32,
 }
 
 /// Whether a block shows from afar as land, or as something that stands on it.
@@ -192,14 +465,14 @@ fn ground_of(column: &[Block]) -> i32 {
 impl Survey {
     /// The columns, first a byte of each and then the next, as those are much alike. And the rest.
     fn to_bytes(&self) -> [Vec<u8>; 2] {
-        let column = |c: &Column| {
+        let column = |c: Column| {
             // Nearly always, that's nothing.
             let built = c.y.wrapping_sub(c.ground);
             let [[a, b], [c, d], [e, f], [g, h]] = [c.y, built, c.level, c.top as u16].map(u16::to_le_bytes);
             [a, b, c, d, e, f, g, h]
         };
         let columns: Vec<_> = self.columns.iter().map(column).collect();
-        let rest = wire::to_bytes(&(&self.trees, &self.springs));
+        let rest = wire::to_bytes(&(&self.trees, &self.springs, &self.rock));
         [(0..8).flat_map(|i| columns.iter().map(move |c| c[i])).collect(), rest]
     }
 
@@ -214,8 +487,8 @@ impl Survey {
             Some(Column { y, top: *Block::ALL.get(usize::from(top))?, ground: y.wrapping_sub(built), level })
         };
         let columns = (0..ALL).map(column).collect::<Option<Vec<_>>>()?;
-        let (trees, springs) = In(rest).get()?;
-        Some(Self { columns, trees, springs })
+        let (trees, springs, rock) = In(rest).get()?;
+        Some(Self { columns: Columns::new(&columns), trees, springs, rock })
     }
 
     fn columns(chunk: &Chunk, is_tree: impl Fn(i32, i32) -> bool) -> Vec<Column> {
@@ -245,11 +518,26 @@ impl Survey {
         // They stay where they came out, whatever's put on them.
         let springs = chunk.filled().filter(|(_, block)| block.is_spring());
         let springs = springs.map(|(i, block)| (Chunk::cell(pos, i), block)).collect();
-        Self { columns, trees, springs }
+        let rock = Self::rock(chunk, &columns);
+        trees.shrink_to_fit();
+        Self { columns: Columns::new(&columns), trees, springs, rock }
+    }
+
+    /// As far down as cliffs may go. One can go on past the edge of the chunk, about as far as within it.
+    fn rock(chunk: &Chunk, columns: &[Column]) -> Vec<Rock> {
+        let ground = || columns.iter().map(|c| i32::from(c.ground));
+        let (low, high) = (ground().min().unwrap_or(0), ground().max().unwrap_or(0));
+        if high - low < CLIFF {
+            return Vec::new();
+        }
+        let bottom = (low - (high - low)).max(0);
+        let squares = (0..SIZE / ROCK).flat_map(|x| (0..SIZE / ROCK).map(move |z| (x, z)));
+        let middles = squares.map(|(x, z)| (x * ROCK + ROCK / 2, z * ROCK + ROCK / 2));
+        middles.map(|(x, z)| Rock::of(chunk.column(x, z), columns[nth_column(x, z)].ground.into(), bottom)).collect()
     }
 
     fn column(&self, x: i32, z: i32) -> Column {
-        self.columns[nth_column(x, z)]
+        self.columns.get(nth_column(x, z))
     }
 }
 
@@ -294,14 +582,32 @@ impl<'a> Reader<'a> {
         Some(self.bytes(1)?[0])
     }
 
-    fn names(&mut self) -> Option<Vec<Block>> {
+    fn names(&mut self) -> Option<Vec<&'a str>> {
         let count = self.u8()?;
         let name = |_| {
             let len = self.u8()?;
-            let name = std::str::from_utf8(self.bytes(len.into())?).ok()?;
-            Some(Block::named(name).unwrap_or(Block::Dirt))
+            std::str::from_utf8(self.bytes(len.into())?).ok()
         };
         (0..count).map(name).collect()
+    }
+
+    /// Go past runs of so many in all, of numbers below this. Returns whether they're there.
+    fn skip_runs(&mut self, count: usize, below: usize) -> bool {
+        let mut left = count;
+        while left > 0 {
+            let (Some(number), Some(more)) = (self.u8(), self.u8()) else { return false };
+            let run = usize::from(more) + 1;
+            if usize::from(number) >= below || run > left {
+                return false;
+            }
+            left -= run;
+        }
+        true
+    }
+
+    /// What's no longer in the game is air.
+    fn blocks(&mut self) -> Option<Vec<Block>> {
+        Some(self.names()?.into_iter().map(|name| Block::named(name).unwrap_or_default()).collect())
     }
 }
 
@@ -346,8 +652,22 @@ pub(crate) fn pack(chunk: &Chunk) -> Vec<u8> {
 
 /// The blocks that are in a chunk that was packed.
 pub(crate) fn blocks_in(packed: &[u8]) -> Option<Vec<Block>> {
+    Reader(packed).blocks()
+}
+
+/// What those are called.
+pub(crate) fn names_in(packed: &[u8]) -> Option<Vec<&str>> {
+    Reader(packed).names()
+}
+
+/// Whether that's all of a chunk, without unpacking it.
+pub(crate) fn is_whole(packed: &[u8]) -> bool {
     let mut read = Reader(packed);
-    read.names()
+    let Some(names) = read.names() else { return false };
+    let columns = (SIZE * SIZE) as usize;
+    read.skip_runs(columns, 256)
+        && read.skip_runs(columns * HEIGHT as usize, names.len())
+        && (read.0.is_empty() || read.skip_runs(columns, 256))
 }
 
 pub(crate) fn unpack(packed: &[u8]) -> Option<Chunk> {
@@ -361,7 +681,7 @@ pub(crate) fn unpack(packed: &[u8]) -> Option<Chunk> {
         (all.len() <= len).then_some(all)
     }
     let mut read = Reader(packed);
-    let names = read.names()?;
+    let names = read.blocks()?;
     let columns = (SIZE * SIZE) as usize;
     let low = runs(&mut read, columns, Some)?;
     let blocks = runs(&mut read, columns * HEIGHT as usize, |i| names.get(usize::from(i)).copied())?;
@@ -396,7 +716,12 @@ fn laps_to(p: IVec2, to: Vec2) -> IVec2 {
 
 impl LandNews {
     pub(crate) fn add(&mut self, later: Self) {
-        self.0.extend(later.0);
+        if !later.gone.is_empty() {
+            let gone: HashSet<_> = later.gone.iter().copied().collect();
+            self.new.retain(|(pos, _)| !gone.contains(pos));
+            self.gone.extend(later.gone);
+        }
+        self.new.extend(later.new);
     }
 }
 
@@ -405,19 +730,47 @@ impl Land {
         Self::on(seed, Box::new(Generated(seed)))
     }
 
-    pub(crate) fn on(seed: u32, terrain: Box<dyn Terrain>) -> Self {
-        Self { seed, terrain, kept: RwLock::default() }
+    /// What a client knows before it's told anything.
+    pub(crate) fn told() -> Self {
+        Self::with(None, Box::new(Unknown))
     }
 
-    /// Whether there's a chunk.
+    pub(crate) fn on(seed: u32, terrain: Box<dyn Terrain>) -> Self {
+        Self::with(Some(seed), terrain)
+    }
+
+    fn with(seed: Option<u32>, terrain: Box<dyn Terrain>) -> Self {
+        Self { seed, terrain, lairs: OnceLock::new(), kept: RwLock::default(), filed: Filed::default() }
+    }
+
+    /// Nobody sees these chunks any more. The world's file has them as they are.
+    pub(crate) fn let_go(&self, gone: &[ChunkPos]) {
+        if gone.is_empty() {
+            return;
+        }
+        let mut kept = self.kept.write().unwrap();
+        self.filed.forget(gone);
+        kept.let_go(gone.iter().copied().map(wrap_chunk));
+    }
+
+    /// The same for what's random. A client has the parts of a world that need this too, but doesn't run them.
+    pub(crate) fn seed_if_known(&self) -> u32 {
+        self.seed.unwrap_or(0)
+    }
+
+    /// Only for a server: what depends on it has to be told to clients.
+    pub fn seed(&self) -> u32 {
+        self.seed.expect("clients aren't told the seed")
+    }
+
+    /// Whether there's a chunk in memory, or one that someone sees from afar.
     pub fn has(&self, pos: ChunkPos) -> bool {
         self.kept.read().unwrap().surveys.contains_key(&wrap_chunk(pos))
     }
 
-    /// There's a chunk now, or it was loaded. `as_guessed` is as in `Latest`.
-    fn add(&self, pos: ChunkPos, chunk: &Chunk, trees: Vec<Tree>, dens: Vec<Vec<IVec3>>, as_guessed: bool) {
+    /// There's a chunk now, or someone sees it. `as_guessed` is as in `Latest`. Only for `ChunkManager`.
+    pub(crate) fn add(&self, pos: ChunkPos, Surveyed { survey, dens }: Surveyed, as_guessed: bool) {
         let pos = wrap_chunk(pos);
-        let survey = Arc::new(Survey::new(pos, chunk, in_middle(trees)));
         let kept = &mut *self.kept.write().unwrap();
         kept.put(pos, survey, as_guessed);
         if !dens.is_empty() {
@@ -425,14 +778,10 @@ impl Land {
         }
     }
 
-    /// The same, for one from a save.
-    pub(crate) fn restore(&self, pos: ChunkPos, chunk: &Chunk, trees: Vec<Tree>, dens: Vec<Vec<IVec3>>) {
-        self.add(pos, chunk, trees, dens, false);
-    }
-
-    /// The same, for one that was just generated.
-    pub(crate) fn add_made(&self, pos: ChunkPos, made: &mut Made) {
-        self.add(pos, &made.chunk, made.trees.clone(), std::mem::take(&mut made.dens), true);
+    /// What's kept here of a chunk, if anything is.
+    pub(crate) fn surveyed(&self, pos: ChunkPos) -> Option<Surveyed> {
+        let survey = self.kept.read().unwrap().surveys.get(&wrap_chunk(pos))?.survey.clone();
+        Some(Surveyed { survey, dens: self.dens_in(pos) })
     }
 
     /// The ways into caves with their mouth in a chunk.
@@ -442,7 +791,9 @@ impl Land {
 
     /// What a chunk is like now, if there is one. What's in it is in the middle of the world.
     fn survey(&self, pos: ChunkPos) -> Option<Arc<Survey>> {
-        self.kept.read().unwrap().surveys.get(&wrap_chunk(pos)).map(|latest| latest.survey.clone())
+        let pos = wrap_chunk(pos);
+        let kept = self.kept.read().unwrap().surveys.get(&pos).map(|latest| latest.survey.clone());
+        kept.or_else(|| self.filed.survey(pos))
     }
 
     /// A chunk has changed, and is like this now, with these trees.
@@ -454,20 +805,30 @@ impl Land {
     }
 
     /// What a client doesn't know yet, if this is how much it was told before: these chunks, as it's told of all of them
-    /// now, and no more than `most` others that are new or have changed.
-    pub(crate) fn news(&self, told: &mut LandTold, now: impl Iterator<Item = ChunkPos>, most: usize) -> LandNews {
+    /// now, and no more than `most` others that are new or have changed, the nearest to where its player is first.
+    pub(crate) fn news(
+        &self,
+        told: &mut LandTold,
+        now: impl Iterator<Item = ChunkPos>,
+        center: ChunkPos,
+        most: usize,
+    ) -> LandNews {
         let kept = self.kept.read().unwrap();
-        if told.left.is_empty() {
-            let mut new: Vec<_> = kept.since(told.looked).map(|(pos, latest)| (latest.number, *pos)).collect();
-            new.sort_unstable_by_key(|(number, _)| std::cmp::Reverse(*number));
-            told.left = new.into_iter().map(|(_, pos)| pos).collect();
-            told.looked = kept.last;
+        let gone = kept.gone_for(told);
+        if told.center.is_none_or(|was| !was.is_within(center, FAR_FROM_CENTER)) {
+            let left = std::mem::take(&mut told.left).into_iter();
+            told.left = left.map(|(_, x, z)| by_distance(ChunkPos::new(x, z), center)).collect();
+            told.center = Some(center);
         }
+        let from = told.center.unwrap_or(center);
+        // There may be a lot left that's far, so that isn't sorted again for each that's new.
+        told.left.extend(kept.since(told.looked).map(|(pos, _)| by_distance(*pos, from)));
+        told.looked = kept.last;
         let mut news = Vec::new();
         let mut tell = |pos: ChunkPos, latest: &Latest| {
             let is_new = told.chunks.insert(pos, latest.number) != Some(latest.number);
             if is_new {
-                news.push((pos, latest.survey.clone(), latest.as_guessed));
+                news.push((pos, latest.survey.clone()));
             }
             is_new
         };
@@ -478,23 +839,25 @@ impl Land {
         }
         let mut count = 0;
         while count < most
-            && let Some(pos) = told.left.pop()
+            && let Some((_, x, z)) = told.left.pop()
         {
-            // As it is by now.
-            count += usize::from(tell(pos, &kept.surveys[&pos]));
+            let pos = ChunkPos::new(x, z);
+            // As it is by now, if it's still there.
+            count += usize::from(kept.surveys.get(&pos).is_some_and(|latest| tell(pos, latest)));
         }
-        LandNews(news)
+        LandNews { gone, new: news }
     }
 
     /// What a server told, unless another thread is using the land. Then it stays in `news`, to be tried again: a frame
     /// can't wait for threads that only run when there's time left.
     pub(crate) fn learn(&self, news: &mut LandNews) {
-        if news.0.is_empty() {
+        if news.gone.is_empty() && news.new.is_empty() {
             return;
         }
         let Some(mut kept) = unless_busy(self.kept.try_write()) else { return };
-        for (pos, survey, as_guessed) in news.0.drain(..) {
-            kept.put(pos, survey, as_guessed);
+        kept.let_go(news.gone.drain(..));
+        for (pos, survey) in news.new.drain(..) {
+            kept.put(pos, survey, false);
         }
     }
 
@@ -504,9 +867,12 @@ impl Land {
         self.kept.read().unwrap().edits(known)
     }
 
-    /// The same, but none if another thread is changing the land, so that a frame doesn't wait for it.
+    /// The same, for what's drawn: also those that aren't known any more. There are none if another thread is changing the
+    /// land, so that a frame doesn't wait for it.
     pub fn edits_unless_busy(&self, known: &mut u64) -> Vec<ChunkPos> {
-        unless_busy(self.kept.try_read()).map_or_else(Vec::new, |kept| kept.edits(known))
+        let Some(kept) = unless_busy(self.kept.try_read()) else { return Vec::new() };
+        let gone = kept.gone_since(*known);
+        kept.edits(known).into_iter().chain(gone).collect()
     }
 
     fn column(&self, x: i32, z: i32) -> Option<Column> {
@@ -515,7 +881,12 @@ impl Land {
 
     /// What the shapes of trees go by.
     pub(crate) fn tree_seed(&self) -> u32 {
-        self.terrain.tree_seed(self.seed)
+        self.terrain.tree_seed(self.seed())
+    }
+
+    /// What's in a column, seen from afar, if there's a chunk.
+    pub fn seen(&self, x: i32, z: i32) -> Option<Afar> {
+        self.column(x, z).map(|c| Afar { y: c.y.into(), top: c.top, level: c.level.into() })
     }
 
     /// The y and the block of the top of the land in a column, or of what's built on it.
@@ -532,14 +903,22 @@ impl Land {
         self.column(x, z).map_or_else(|| self.terrain.ground(x, z), |c| c.y.into())
     }
 
-    /// The same, but not of what's built on it.
+    /// About the same, without rivers or boulders where there's no chunk, as working those out takes long and much memory.
+    pub(crate) fn rough_ground(&self, x: i32, z: i32) -> i32 {
+        self.column(x, z).map_or_else(|| self.terrain.rough_ground(x, z), |c| c.y.into())
+    }
+
+    /// The same as `ground`, but not of what's built on it.
     pub(crate) fn bare_ground(&self, x: i32, z: i32) -> i32 {
         self.column(x, z).map_or_else(|| self.terrain.ground(x, z), |c| c.ground.into())
     }
 
-    /// The rock that's in a column, and the y of the ground there, without what's built on it.
-    pub fn rock(&self, x: i32, z: i32) -> (i32, rock::Column) {
-        (self.bare_ground(x, z), rock::Column::new(self.seed, x, z))
+    /// The y of the ground in a column, without what's built on it, and the rock under it, where there are cliffs.
+    pub fn rock(&self, x: i32, z: i32) -> Option<(i32, Rock)> {
+        let survey = self.survey(ChunkPos::of_block(x, z))?;
+        let (cx, cz) = in_chunk(x, z);
+        let rock = survey.rock.get((cx / ROCK * (SIZE / ROCK) + cz / ROCK) as usize)?;
+        Some((survey.column(x, z).ground.into(), rock.clone()))
     }
 
     /// The y of the highest block of the water in a column, or close by. Where the ground is as high, it's dry.
@@ -557,10 +936,9 @@ impl Land {
         self.terrain.seems_deep(x, z)
     }
 
-    /// Where that leaves out deep water, in the whole world. It takes several seconds. `meanwhile` is as for
-    /// `Terrain::also_deep`.
-    pub(crate) fn also_deep(&self, meanwhile: &Meanwhile) -> Vec<Deep> {
-        self.terrain.also_deep(meanwhile)
+    /// Where that leaves out deep water, in the whole world. `progress` is as for `rivers::all_deep`.
+    pub(crate) fn also_deep(&self, progress: (&Progress, f32)) -> Option<Vec<Deep>> {
+        self.terrain.also_deep(progress)
     }
 
     /// The trees that stand in a tree cell. There's one at most, unless more grew.
@@ -585,13 +963,6 @@ impl Land {
         trees.into_iter().find(|t| t.is_at(x, z))
     }
 
-    /// Those that stand in tree cells up to so far from that of a column.
-    pub(crate) fn trees_near(&self, x: i32, z: i32, cells: i32) -> impl Iterator<Item = Tree> {
-        let (cx, cz) = (x.div_euclid(TREE_CELL), z.div_euclid(TREE_CELL));
-        let around = (-cells..=cells).flat_map(move |dx| (-cells..=cells).map(move |dz| (cx + dx, cz + dz)));
-        around.flat_map(move |(x, z)| self.trees_in_cell(x, z))
-    }
-
     /// Where springs are in a chunk, if there is one.
     pub(crate) fn springs(&self, pos: ChunkPos) -> Vec<(IVec3, Block)> {
         let laps = laps(pos.x * SIZE, pos.z * SIZE);
@@ -611,36 +982,42 @@ impl Land {
         (currents::planned(pos, &runs, water), currents::planned_within(pos, &runs))
     }
 
-    /// How much warmer the water in each column of a square usually is than other water, as in `Terrain::warm_in`.
-    pub(crate) fn warm_in(&self, corner: (i32, i32), width: i32) -> Vec<f32> {
-        let (warm, springs) = self.terrain.warm_in(corner, width);
-        // The springs may not be there, as when they were dug away.
-        let is_cold = |s: &Spring| {
-            let pos = ChunkPos::of_block(s.x, s.z);
-            let is_it = |(p, block): &(IVec3, Block)| (p.x, p.z) == (s.x, s.z) && *block == s.tier.block();
-            self.has(pos) && !self.springs(pos).iter().any(is_it)
-        };
-        if springs.iter().all(is_cold) { Vec::new() } else { warm }
-    }
-
-    /// All places where dragons live. Finding out takes a while the first time.
+    /// All places where dragons can nest, whether or not one does. They're picked the first time, unless the world was saved
+    /// with them, and change as the real ground is known: see `correct_lairs`.
     pub(crate) fn lairs(&self) -> Arc<Vec<Lair>> {
-        self.terrain.lairs(0, crate::torus::AROUND)
+        self.lairs.get_or_init(|| RwLock::new(Arc::new(self.terrain.pick_lairs()))).read().unwrap().clone()
     }
 
-    /// The closest place to a point where a dragon lives, if there's one within so many blocks.
+    /// The same, unless they're yet to be picked.
+    pub(crate) fn known_lairs(&self) -> Option<Arc<Vec<Lair>>> {
+        self.lairs.get().map(|lairs| lairs.read().unwrap().clone())
+    }
+
+    /// Those that the world was saved with. It keeps the ones it has, if it does already.
+    pub(crate) fn have_lairs(&self, saved: Vec<Lair>) {
+        self.lairs.get_or_init(|| RwLock::new(Arc::new(saved)));
+    }
+
+    /// Correct them by the ground of a chunk, once they're picked. Returns whether that left fewer.
+    pub(crate) fn correct_lairs(&self, pos: ChunkPos) -> bool {
+        let (Some(lairs), Some(survey)) = (self.lairs.get(), self.survey(pos)) else { return false };
+        let known = lairs.read().unwrap().clone();
+        // No dragon can lie where something is built.
+        let ground = |x: i32, z: i32| {
+            let column = survey.column(x, z);
+            if column.y == column.ground { column.y.into() } else { 0 }
+        };
+        let Some(now) = lairs::corrected(&known, pos, &ground) else { return false };
+        let fewer = now.len() < known.len();
+        *lairs.write().unwrap() = Arc::new(now);
+        fewer
+    }
+
+    /// The closest of those to a point, if there's one within so many blocks.
     pub(crate) fn lair_near(&self, at: Flat, far: f32) -> Option<Lair> {
-        let lairs = self.terrain.lairs(at.z.floor() as i32, far.ceil() as i32);
+        let lairs = self.lairs();
         let away = |l: &Lair| l.middle().xz().distance(at);
         lairs.iter().copied().filter(|l| away(l) < far).min_by(|a, b| away(a).total_cmp(&away(b)))
-    }
-
-    /// The closest place where cave spiders live, as seen from above, if there's one within so many blocks along x and z.
-    pub(crate) fn nest_near(&self, at: Flat, far: i32) -> Option<SpiderNest> {
-        let corner = at.floor().as_ivec2() - far;
-        let nests = self.terrain.nests(corner.x, corner.y, 2 * far + 1).into_iter();
-        let away = |n: &SpiderNest| at.distance(Point::from(n.at.as_vec3() + 0.5).xz());
-        nests.min_by(|a, b| away(a).total_cmp(&away(b)))
     }
 
     /// The ways into the caves where a bear could sleep, if that's within so far of a point, the nearest first.
@@ -667,6 +1044,7 @@ impl Land {
 mod tests {
     use super::*;
     use crate::animals::Random;
+    use crate::chunk::all_columns;
     use crate::chunk_manager::generated_for_a_test;
     use crate::fish;
     use crate::torus::AROUND;
@@ -708,19 +1086,19 @@ mod tests {
 
     #[test]
     fn clients_learn_of_land_once_it_is_not_in_use() {
-        let (mut world, client) = (World::new(1, 1), Land::new(1));
+        let (mut world, client) = (World::new(1, 1), Land::told());
         let pos = ChunkPos::new(3, 4);
         world.make_chunk(pos);
         let server = &world.land;
-        let mut news = server.news(&mut LandTold::default(), std::iter::empty(), usize::MAX);
+        let mut news = server.news(&mut LandTold::default(), std::iter::empty(), pos, usize::MAX);
         let used = client.kept.read().unwrap();
         client.learn(&mut news);
-        assert!(!used.surveys.contains_key(&pos) && news.0.len() == 1);
+        assert!(!used.surveys.contains_key(&pos) && news.new.len() == 1);
         // What comes meanwhile isn't lost either.
         news.add(LandNews::default());
         drop(used);
         client.learn(&mut news);
-        assert!(client.has(pos) && news.0.is_empty());
+        assert!(client.has(pos) && news.new.is_empty());
     }
 
     #[test]
@@ -734,7 +1112,10 @@ mod tests {
             land.resurvey(pos, &chunk, Vec::new());
         };
         for pos in [a, b, c] {
-            land.add_made(pos, &mut Made::new(pos, generated_for_a_test(1, pos), Vec::new(), Default::default()));
+            let chunk = generated_for_a_test(1, pos);
+            let sown = Stored::packed(&chunk);
+            let made = Made::new(pos, chunk, sown, Vec::new(), Default::default());
+            land.add(pos, made.surveyed.unwrap(), true);
         }
         let mut seen = 0;
         assert!(land.edits(&mut seen).is_empty(), "they're as guessed");
@@ -743,10 +1124,10 @@ mod tests {
 
         let mut told = LandTold::default();
         let mut tell = |now: &[ChunkPos], most: usize| {
-            let news = land.news(&mut told, now.iter().copied(), most).0;
-            news.into_iter().map(|(pos, survey, _)| (pos, survey == land.survey(pos).unwrap())).collect::<Vec<_>>()
+            let news = land.news(&mut told, now.iter().copied(), ChunkPos::new(0, 0), most).new;
+            news.into_iter().map(|(pos, survey)| (pos, survey == land.survey(pos).unwrap())).collect::<Vec<_>>()
         };
-        // One that's needed at once isn't told of again later. The others are, the one that changed last at the end.
+        // One that's needed at once isn't told of again later. The others are, the nearest first.
         assert_eq!(tell(&[c], 1), [(c, true), (a, true)]);
         // It changes before it's told of, and is told of once.
         dig(b);
@@ -754,6 +1135,105 @@ mod tests {
         assert!(tell(&[], 9).is_empty());
         dig(a);
         assert_eq!(tell(&[c], 9), [(a, true)]);
+    }
+
+    #[test]
+    fn whoever_was_told_of_a_chunk_is_told_once_that_it_is_gone() {
+        let land = Land::new(1);
+        let chunk = generated_for_a_test(1, ChunkPos::new(0, 0));
+        let [a, b, c] = [1, 2, 3].map(|x| ChunkPos::new(x, 0));
+        let add = |pos: ChunkPos| land.add(pos, Surveyed::new(pos, &chunk, Vec::new(), Vec::new()), false);
+        [a, b, c].into_iter().for_each(add);
+        let (client, mut told, mut drawn) = (Land::told(), LandTold::default(), 0);
+        let mut tell = |most: usize| {
+            let mut news = land.news(&mut told, std::iter::empty(), ChunkPos::new(0, 0), most);
+            let gone = news.gone.clone();
+            client.learn(&mut news);
+            (gone, [a, b, c].map(|pos| client.has(pos)))
+        };
+        assert_eq!(tell(2), (vec![], [true, true, false]));
+        client.edits_unless_busy(&mut drawn);
+        // They never heard of the last.
+        land.let_go(&[b, c]);
+        assert_eq!(tell(9), (vec![b], [true, false, false]));
+        assert_eq!((client.edits(&mut { drawn }), client.edits_unless_busy(&mut drawn)), (vec![], vec![b]));
+        assert_eq!(tell(9), (vec![], [true, false, false]));
+        // It's back before anyone heard that it was gone.
+        add(b);
+        land.let_go(&[b]);
+        add(b);
+        assert_eq!(tell(9), (vec![], [true, true, false]));
+        assert_eq!(client.edits_unless_busy(&mut drawn), [b]);
+    }
+
+    #[test]
+    fn however_many_chunks_go_at_once_all_are_told_of() {
+        let (land, client) = (Land::new(1), Land::told());
+        let of = ChunkPos::new(0, 0);
+        let survey = Surveyed::new(of, &generated_for_a_test(1, of), Vec::new(), Vec::new()).survey;
+        let all: Vec<_> = (0..GONE as i32 + 100).map(|i| ChunkPos::new(i % 400, i / 400)).collect();
+        let far = ChunkPos::new(0, 900);
+        let add = |all: &[ChunkPos]| {
+            let mut kept = land.kept.write().unwrap();
+            all.iter().for_each(|pos| kept.put(*pos, survey.clone(), false));
+        };
+        add(&all);
+        add(&[far]);
+        let (mut told, mut drawn) = (LandTold::default(), 0);
+        let mut tell = || {
+            let mut news = land.news(&mut told, std::iter::empty(), far, usize::MAX);
+            client.learn(&mut news);
+            client.edits_unless_busy(&mut drawn).len()
+        };
+        assert_eq!(tell(), all.len() + 1);
+        // They don't hear of it in between, and some are too long ago then.
+        land.let_go(&all);
+        land.let_go(&[far]);
+        assert!(land.kept.read().unwrap().forgotten > 0);
+        assert_eq!(tell(), all.len() + 1);
+        assert!(client.kept.read().unwrap().surveys.is_empty() && tell() == 0);
+    }
+
+    #[test]
+    fn whoever_moved_is_told_of_what_is_near_them_now() {
+        let land = Land::new(1);
+        let chunk = generated_for_a_test(1, ChunkPos::new(0, 0));
+        (0..30).for_each(|x| {
+            let pos = ChunkPos::new(x, 0);
+            land.add(pos, Surveyed::new(pos, &chunk, Vec::new(), Vec::new()), false);
+        });
+        let mut told = LandTold::default();
+        let mut next = |x: i32| land.news(&mut told, std::iter::empty(), ChunkPos::new(x, 0), 1).new[0].0.x;
+        assert_eq!([next(0), next(0), next(29), next(29)], [0, 1, 29, 28]);
+        // What changes near them comes before all that's left.
+        let mut changed = chunk.copy();
+        changed.set(0, 400, 0, Block::Stone);
+        land.resurvey(ChunkPos::new(29, 0), &changed, Vec::new());
+        assert_eq!([next(29), next(29)], [29, 27]);
+    }
+
+    #[test]
+    fn clients_know_nothing_of_land_that_they_were_not_told_of() {
+        let client = Land::told();
+        assert!(client.seen(3, 4).is_none() && client.rock(3, 4).is_none() && client.tree(3, 4).is_none());
+    }
+
+    #[test]
+    fn rock_shows_where_there_are_cliffs() {
+        use Block::{Dirt, Granite, Slate, Stone};
+        let rock = Rock::of(&[Stone, Stone, Granite, Slate, Block::Air, Slate, Dirt], 6, 1);
+        assert_eq!(rock, Rock(vec![(3, Slate), (2, Granite), (1, Stone)]));
+        // What's under the lowest is taken for the same.
+        assert_eq!([6, 4, 3, 2, 0].map(|y| rock.at(y)), [Slate, Slate, Slate, Granite, Stone].map(Some));
+        assert_eq!(Rock::default().at(3), None);
+
+        let mut chunk = Chunk::default();
+        all_columns().for_each(|(x, z)| (0..20).for_each(|y| chunk.set(x, y, z, Stone)));
+        let survey = |chunk: &Chunk| Survey::new(ChunkPos::new(0, 0), chunk, Vec::new());
+        assert!(survey(&chunk).rock.is_empty(), "it's flat");
+        (20..30).for_each(|y| chunk.set(6, y, 2, Slate));
+        let rock = survey(&chunk).rock;
+        assert_eq!((rock.len(), rock[4].at(29), rock[4].at(19)), (16, Some(Slate), Some(Stone)));
     }
 
     #[test]
@@ -768,15 +1248,66 @@ mod tests {
     }
 
     #[test]
+    fn a_chunk_is_only_whole_with_all_of_its_blocks() {
+        let packed = pack(&generated_for_a_test(1, ChunkPos::new(0, 0)));
+        assert!(is_whole(&packed) && unpack(&packed).is_some());
+        assert!(!is_whole(&packed[..packed.len() - 2]) && !is_whole(&packed[1..]) && !is_whole(&[]));
+        assert!(!is_whole(&[&packed[..], &[0, 0]].concat()));
+    }
+
+    #[test]
     fn what_a_chunk_looks_like_from_afar_is_read_as_it_was_written() {
         let chunk = generated_for_a_test(1, ChunkPos::new(2, 3));
         let trees = trees_of(ChunkPos::new(2, 3), &chunk);
         let mut survey = Survey::new(ChunkPos::new(2, 3), &chunk, trees);
-        survey.columns[5].ground = 7;
+        let mut all: Vec<_> = survey.columns.iter().collect();
+        all[5].ground = 7;
+        survey.columns = Columns::new(&all);
         assert!(!survey.trees.is_empty());
         let [columns, rest] = survey.to_bytes();
         assert!(Survey::of_bytes(&columns, &rest) == Some(survey));
         assert!(Survey::of_bytes(&columns[1..], &rest).is_none());
+    }
+
+    #[test]
+    fn columns_are_kept_as_they_are_in_as_few_bits_as_they_need() {
+        let columns = |of: &dyn Fn(u16) -> Column| (0..256).map(of).collect::<Vec<_>>();
+        let flat = columns(&|_| Column { y: 70, top: Block::Dirt, ground: 70, level: 64 });
+        let hill = columns(&|i| Column { y: 70 + i % 9, top: Block::Dirt, ground: 70 + i % 9, level: 64 });
+        // Something high is built, and the ground isn't always the lower of the two.
+        let odd = columns(&|i| Column { y: i * 2, top: Block::ALL[usize::from(i) % 5], ground: 200, level: 511 - i });
+        for (all, words) in [(flat, 0), (hill, 256 * 4 / 64), (odd, 256 * (16 + 16 + 8 + 4) / 64)] {
+            let kept = Columns::new(&all);
+            assert_eq!((kept.iter().collect::<Vec<_>>(), kept.bits.len()), (all, words));
+        }
+    }
+
+    #[test]
+    fn what_a_chunk_looks_like_from_afar_is_saved_as_it_is() {
+        let pos = ChunkPos::new(-2, 3);
+        let mut chunk = generated_for_a_test(1, pos);
+        chunk.set(4, 9, 5, *Block::ALL.iter().find(|b| b.is_spring()).unwrap());
+        // Cliffs, so that rock shows.
+        (0..HEIGHT / 2).for_each(|y| chunk.set(1, y, 1, Block::Granite));
+        let mut survey = Survey::new(pos, &chunk, trees_of(pos, &chunk));
+        let tree = survey.trees[0];
+        let all = [Species::YoungSpruce, Species::YoungBirch, Species::YoungPine, Species::YoungLarch, Species::Dead];
+        survey.trees.extend(all.map(|species| Tree { species, ..tree }));
+        assert!(!survey.springs.is_empty() && !survey.rock.is_empty());
+        let dens = vec![vec![IVec3::new(-30, 40, 50)]];
+        let surveyed = Surveyed { survey: Arc::new(survey), dens };
+        let saved: save::Far = save::from_bytes(&save::to_bytes(&surveyed.saved()).unwrap()).unwrap();
+        let back = Surveyed::of_saved(pos, saved.clone()).unwrap();
+        assert!(back.survey == surveyed.survey && back.dens == surveyed.dens);
+
+        // It has to be made again if there's something in it that nobody knows.
+        let of_saved = |change: &dyn Fn(&mut save::Far)| {
+            let mut far = saved.clone();
+            change(&mut far);
+            Surveyed::of_saved(pos, far).is_some()
+        };
+        assert!(!of_saved(&|far| far.names[0] = "cheese".into()));
+        assert!(!of_saved(&|far| _ = far.levels.pop()));
     }
 
     #[test]
@@ -800,7 +1331,8 @@ mod tests {
             let chunk = generated_for_a_test(1, pos);
             Survey::new(pos, &chunk, trees_of(pos, &chunk))
         });
-        let built = surveys.into_iter().flat_map(|s| s.columns).filter(|c| c.ground != c.y).count();
+        let built =
+            surveys.into_iter().flat_map(|s| s.columns.iter().collect::<Vec<_>>()).filter(|c| c.ground != c.y).count();
         assert_eq!(built, 0);
     }
 

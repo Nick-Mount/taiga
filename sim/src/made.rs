@@ -5,19 +5,17 @@
 //! middle of every square of `LAKES`. The rest is there once: `RIVER`, `HOT_SPRING`, `POND`, `BOG`, `HILL`, with a cave
 //! in it, and `MOUNTAIN`.
 
-use crate::caves::{Cave, Floor, Hollow};
+use crate::caves::{Cave, Floor, Hollow, find_dark};
 use crate::chunk::{Chunk, ChunkPos, HEIGHT, SIZE, all_columns};
 use crate::chunk_manager::Trees;
-use crate::depths::SpiderNest;
 use crate::generate::{BERRIES_RICH, BERRIES_SPARSE, Species, TREE_CELL, Tree, WATER_LEVEL};
 use crate::hash::HashMap;
-use crate::lairs::Lair;
 use crate::land::Land;
 use crate::noise::{hash, hash01};
 use crate::rivers::{Run, Spring, Tier, half};
 use crate::terrain::Terrain;
 use crate::torus::{laps, wrap, wrap_chunk};
-use crate::{Berry, Block, Bush, Save, Sim, World};
+use crate::{Berry, Block, Bush, Input, Save, Sim, World};
 use glam::{IVec2, IVec3, Vec2, Vec3Swizzles};
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock, RwLock};
@@ -79,6 +77,18 @@ pub fn sim(seed: u32, load_radius: i32) -> Sim {
     sim
 }
 
+/// Let time pass until all land near the player is there.
+pub fn settle(sim: &mut Sim) {
+    while !sim.world.is_settled() {
+        sim.tick(&Input::default());
+    }
+}
+
+/// Beavers have a lodge in the square of land that a column is on, as if they had long lived there. Nobody may be near.
+pub fn lodge(sim: &mut Sim, near: IVec2, beavers: usize) {
+    sim.settle_beavers(near, beavers);
+}
+
 /// Load a save of a world on such land.
 pub fn load(save: &Save, load_radius: i32) -> Result<Sim, String> {
     let mut sim = Sim::load_on(&save.reread()?, load_radius, Some(land(save.state.seed)))?;
@@ -122,9 +132,10 @@ pub fn cave() -> Cave {
     for (xs, half, height) in [(-18..=2, 2, 4), (-32..=-18, 5, 5)] {
         for (x, z) in xs.flat_map(|dx| (-half..=half).map(move |z| (x + dx, HILL.y + z))) {
             let ceiling = floor + height - 1;
-            hollows.insert((x, z), Hollow { floor, ceiling, open: height_at(x, z) <= ceiling });
+            hollows.insert((x, z), Hollow { floor, ceiling, open: height_at(x, z) <= ceiling, dark: false });
         }
     }
+    find_dark(&mut hollows, (x, HILL.y));
     let at = |x: i32| IVec3::new(x, floor, HILL.y);
     Cave { mouth: at(x), hall: at(x - 25), back: at(x - 25), hollows }
 }
@@ -277,7 +288,7 @@ impl Terrain for Made {
         }
         // Those outside of it can reach into it.
         for tree in cells_of(pos).flat_map(|(x, z)| trees(x, z)) {
-            tree.put(SALT, &mut |x, y, z, block| {
+            tree.put_with_cones(SALT, &mut |x, y, z, block| {
                 let (x, z) = (x - ox, z - oz);
                 if inside(x, z) && (0..HEIGHT).contains(&y) {
                     let old = chunk.get(x, y, z);
@@ -387,18 +398,6 @@ impl Terrain for Made {
         if near(x, HILL.x) && near(z, HILL.y) { vec![Rc::new(cave())] } else { Vec::new() }
     }
 
-    fn cave_floors(&self, x: i32, z: i32, width: i32) -> Vec<Floor> {
-        self.caves(x, z, width).iter().flat_map(|c| c.floors(SALT, x, z, width)).collect()
-    }
-
-    fn lairs(&self, _: i32, _: i32) -> Arc<Vec<Lair>> {
-        Arc::default()
-    }
-
-    fn nests(&self, _: i32, _: i32, _: i32) -> Vec<SpiderNest> {
-        Vec::new()
-    }
-
     fn runs_near(&self, _: i32, _: i32, _: i32) -> Vec<Run> {
         let at = |z: i32| Vec2::new(river_x(z) as f32 + 0.5, z as f32 + 0.5);
         let starts: Vec<i32> = (RIVER_END..SPRINGS[0].0 + 1).rev().step_by(STRETCH).collect();
@@ -409,16 +408,6 @@ impl Terrain for Made {
             Run { from: at(z), to: at(to), flow, half: [half(flow as f32); 2] }
         };
         starts.iter().enumerate().map(run).collect()
-    }
-
-    fn warm_in(&self, (x, z): (i32, i32), width: i32) -> (Vec<f32>, Vec<Spring>) {
-        let columns = || (x..x + width).flat_map(|x| (z..z + width).map(move |z| (x, z)));
-        let is_warm = |(x, z)| from_lake(x, z) >= 0.0 && hot_stream(x, z).is_some();
-        if !columns().any(is_warm) {
-            return Default::default();
-        }
-        let warm = columns().map(|c| if is_warm(c) { Tier::Hot.warm() } else { 0.0 }).collect();
-        (warm, springs().into_iter().filter(|s| s.tier == Tier::Hot).collect())
     }
 }
 
@@ -487,29 +476,9 @@ impl Terrain for Around {
         Made.caves(x - by.x, z - by.y, width).iter().map(|cave| Rc::new(cave.moved(by))).collect()
     }
 
-    fn cave_floors(&self, x: i32, z: i32, width: i32) -> Vec<Floor> {
-        let by = laps(x, z);
-        let floors = Made.cave_floors(x - by.x, z - by.y, width).into_iter();
-        floors.map(|f| Floor { at: f.at + IVec3::new(by.x, 0, by.y), ..f }).collect()
-    }
-
-    fn lairs(&self, _: i32, _: i32) -> Arc<Vec<Lair>> {
-        Arc::default()
-    }
-
-    fn nests(&self, _: i32, _: i32, _: i32) -> Vec<SpiderNest> {
-        Vec::new()
-    }
-
     fn runs_near(&self, x: i32, z: i32, far: i32) -> Vec<Run> {
         let by = laps(x, z).as_vec2();
         let runs = Made.runs_near(x, z, far).into_iter();
         runs.map(|r| Run { from: r.from + by, to: r.to + by, ..r }).collect()
-    }
-
-    fn warm_in(&self, (x, z): (i32, i32), width: i32) -> (Vec<f32>, Vec<Spring>) {
-        let by = laps(x, z);
-        let (warm, springs) = Made.warm_in((x - by.x, z - by.y), width);
-        (warm, springs.into_iter().map(|s| s.moved(by)).collect())
     }
 }

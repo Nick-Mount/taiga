@@ -1,16 +1,17 @@
 name: Release
 
 # Only by hand: Actions → Release → Run workflow, or `gh workflow run release.yml -f version=0.1.0 -f news="- Bears"`.
-# A version like 0.1.0-rc.1 is a release candidate, to try before the release: a pre-release on GitHub, which the site doesn't
-# link to, and without a container of its server.
+# A version like 0.1.0-rc.1 is a release candidate, to try before the release: a pre-release on GitHub.
 on:
   workflow_dispatch:
     inputs:
       version:
         description: Version, like 0.1.0, or 0.1.0-rc.1 for a release candidate
         required: true
+      name:
+        description: What it's called, like Ecology. Leave it out for a fix, which keeps the last one
       news:
-        description: What's new, in Markdown, for the top of the release's page
+        description: What's new, in Markdown. It starts with big pictures, if there are new ones. See docs/releasing.md
 
 permissions:
   contents: read
@@ -28,6 +29,8 @@ defaults:
 jobs:
   # Before the builds, as they take a while.
   version:
+    outputs:
+      news: ${{ steps.news.outputs.news }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -44,6 +47,22 @@ jobs:
             echo "::error::There's already a $TAG."
             exit 1
           fi
+      - name: The pictures in its news are there
+        id: news
+        env:
+          NEWS: ${{ inputs.news }}
+        run: |
+          at="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA"
+          # Those of this repo, like ![Bears](docs/screenshots/bears.png), are as they are in this commit.
+          news=$(sed -E "s#(!\[[^]]*\]\()((docs|site)/)#\1$at/\2#g" <<< "$NEWS")
+          pictures=$(grep -oE '!\[[^]]*\]\([^) ]+' <<< "$news" | sed 's/.*(//' || true)
+          for picture in $pictures; do
+            if [[ "$picture" != https://* ]] || ! curl -fsSIL --retry 3 "$picture" -o /dev/null; then
+              echo "::error::There's no picture at $picture."
+              exit 1
+            fi
+          done
+          { echo 'news<<END_OF_NEWS'; echo "$news"; echo END_OF_NEWS; } >> "$GITHUB_OUTPUT"
 
   build:
     needs: version
@@ -51,16 +70,14 @@ jobs:
       matrix:
         include:
           - { system: windows, runner: windows-2025, targets: x86_64-pc-windows-msvc }
-          # One program for both Apple's own processors and Intel's.
-          - { system: mac, runner: macos-15, targets: aarch64-apple-darwin x86_64-apple-darwin }
           - { system: linux, runner: ubuntu-24.04, targets: x86_64-unknown-linux-gnu }
     name: build (${{ matrix.system }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
-    env:
+    env: &build_env
       TARGETS: ${{ matrix.targets }}
       FOLDER: taiga-${{ inputs.version }}-${{ matrix.system }}
-    steps:
+    steps: &build_steps
       - uses: actions/checkout@v5
       - name: Install Rust
         run: |
@@ -76,7 +93,7 @@ jobs:
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
           # What those who join with another version are told that they need.
           TAIGA_RELEASE: ${{ inputs.version }}
-        run: for target in $TARGETS; do cargo build --release --locked --workspace --target "$target"; done
+        run: for target in $TARGETS; do cargo build --release --locked -p taiga -p taiga-server --target "$target"; done
       - name: Pack
         run: |
           mkdir "$FOLDER"
@@ -111,9 +128,23 @@ jobs:
           name: picture-${{ matrix.system }}
           path: ${{ env.FOLDER }}.png
 
-  # Only when all of them have been built.
+  # On its own, as GitHub can take long to give us a Mac: the rest doesn't wait for it.
+  build-mac:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          # One program for both Apple's own processors and Intel's.
+          - { system: mac, runner: macos-15, targets: aarch64-apple-darwin x86_64-apple-darwin }
+    name: build (${{ matrix.system }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env: *build_env
+    steps: *build_steps
+
+  # Only when both Windows and Linux have been built. The Mac download is added once it's there.
   publish:
-    needs: build
+    needs: [version, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -121,15 +152,19 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: download-*
+          pattern: download-{windows,linux}
           merge-multiple: true
           path: downloads
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-          NEWS: ${{ inputs.news }}
+          NEWS: ${{ needs.version.outputs.news }}
+          # The launcher takes the name from the title: what's after the colon.
+          TITLE: "taiga ${{ inputs.version }}${{ inputs.name && format(': {0}', inputs.name) }}"
+          # The launcher offers those with its mark, and only shows what's before that. See launcher/src/releases.rs.
           NOTES: |
-            Unpack it anywhere and start `taiga` in its folder. After an update, your worlds and settings are still there, and you're the same player. A world from a release that's too old can't be opened: the game says so, and leaves its file as it is.
+            <!-- launcher -->
+            The [launcher](https://taiga.losha.dev) gets this and keeps it up to date. Without it: unpack it anywhere and start `taiga` in its folder. After an update, your worlds and settings are still there, and you're the same player. A world from a release that's too old can't be opened: the game says so, and leaves its file as it is.
 
             - **Windows:** if it says that it protected your PC, choose “More info”, then “Run anyway”.
             - **Mac:** it won't open at first, as Apple hasn't checked it. Try once, then choose “Open Anyway” in System Settings → Privacy & Security.
@@ -138,18 +173,43 @@ jobs:
             To play together, everyone needs the same version. `taiga-server` runs a world without the game: see [how](https://github.com/thetazero/taiga#run-a-server).
         run: |
           ls -l downloads
-          test "$(ls downloads | wc -l)" = 3
+          test "$(ls downloads | wc -l)" = 2
           if [ -n "$NEWS" ]; then NOTES="$NEWS"$'\n\n'"$NOTES"; fi
           candidate=false
           if [[ "$VERSION" == *-rc.* ]]; then candidate=true; fi
-          gh release create "$TAG" downloads/* --prerelease="$candidate" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "taiga $VERSION" --notes "$NOTES"
+          gh release create "$TAG" downloads/* --prerelease="$candidate" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TITLE" --notes "$NOTES"
 
+  publish-mac:
+    needs: [build-mac, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: download-mac
+          path: downloads
+      - name: Add the Mac download to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" downloads/* --repo "$GITHUB_REPOSITORY"
+
+  # The containers, tagged with the version. thetazero/box offers each to be put live.
   server:
     needs: publish
-    if: ${{ !contains(inputs.version, '-rc.') }}
     permissions:
       contents: read
       packages: write
     uses: ./.github/workflows/server.yml
+    with:
+      version: ${{ inputs.version }}
+
+  site:
+    needs: publish
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/site.yml
     with:
       version: ${{ inputs.version }}

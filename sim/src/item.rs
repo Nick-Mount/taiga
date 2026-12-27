@@ -3,6 +3,7 @@
 use crate::chests::{CHEST_HOLDS, CHEST_SLOTS};
 use crate::food::{Batch, Pile};
 use crate::hash::HashMap;
+use crate::meat::{Cure, Meat, once_named};
 use crate::metal::{Metal, Tool};
 use crate::milk::Vessel;
 use crate::wood::Wood;
@@ -127,6 +128,8 @@ pub enum Item {
     Bone,
     /// Any food that has gone bad.
     Rotten,
+    /// With seeds in it, off a tree or out of a squirrel's hoard.
+    Cone,
 }
 
 impl Item {
@@ -219,6 +222,7 @@ impl Item {
             Item::Fat => "fat",
             Item::Bone => "bone",
             Item::Rotten => "rotten food",
+            Item::Cone => "cone",
         }
     }
 
@@ -303,6 +307,7 @@ impl Item {
             Item::Fat,
             Item::Bone,
             Item::Rotten,
+            Item::Cone,
         ];
         items
             .into_iter()
@@ -319,7 +324,8 @@ impl Item {
 
     pub fn named(name: &str) -> Option<Self> {
         // Blocks last: the mushroom that's carried is the food, not the block.
-        Self::things().find(|i| i.name() == name).or_else(|| Block::named(name).map(Item::Block))
+        let thing = Self::things().find(|i| i.name() == name);
+        thing.or_else(|| Block::named(name).map(Item::Block)).or_else(|| once_named(name))
     }
 
     /// Whether it doesn't stack, as tools and clothes don't: each wears by itself.
@@ -373,24 +379,23 @@ impl Item {
         }
     }
 
-    /// How much hunger it stills, out of 100.
+    /// How many kcal a player gets from it.
     pub fn food(self) -> Option<f32> {
         match self {
-            Item::Berries(_) | Item::DriedBerries(_) => Some(1.5),
-            Item::Turnip => Some(7.0),
-            Item::RoastTurnip => Some(14.0),
-            Item::Cabbage | Item::Sauerkraut => Some(18.0),
-            Item::Mushroom | Item::SmokedMushroom | Item::DriedMushroom | Item::SaltedMushroom => Some(9.0),
-            Item::Meat(meat, Cure::Roast) => Some(meat.roast_food()),
-            Item::Meat(meat, _) => Some(meat.food()),
-            Item::Flatbread => Some(15.0),
-            Item::Egg => Some(5.0),
-            Item::RoastEgg => Some(12.0),
-            Item::DragonEgg => Some(35.0),
-            Item::RoastDragonEgg => Some(70.0),
-            Item::Honey => Some(20.0),
+            Item::Berries(_) | Item::DriedBerries(_) | Item::Cone => Some(90.0),
+            Item::Turnip => Some(420.0),
+            Item::RoastTurnip => Some(840.0),
+            Item::Cabbage | Item::Sauerkraut => Some(1080.0),
+            Item::Mushroom | Item::SmokedMushroom | Item::DriedMushroom | Item::SaltedMushroom => Some(540.0),
+            Item::Meat(meat, cure) => Some(meat.food(cure)),
+            Item::Flatbread => Some(900.0),
+            Item::Egg => Some(300.0),
+            Item::RoastEgg => Some(720.0),
+            Item::DragonEgg => Some(2100.0),
+            Item::RoastDragonEgg => Some(4200.0),
+            Item::Honey => Some(1200.0),
             Item::Milk(vessel) => Some(vessel.feeds()),
-            Item::Cheese => Some(15.0),
+            Item::Cheese => Some(900.0),
             _ => None,
         }
     }
@@ -420,69 +425,6 @@ impl Item {
             }
         }
     }
-}
-
-/// How meat is prepared.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
-pub enum Cure {
-    Raw,
-    Roast,
-    Smoked,
-    Dried,
-    Salted,
-}
-
-impl Cure {
-    pub const ALL: [Self; 5] = [Cure::Raw, Cure::Roast, Cure::Smoked, Cure::Dried, Cure::Salted];
-}
-
-/// Each kind of meat: what it's called raw, and otherwise, as in "roast rat", and how much hunger it stills, out of
-/// 100, and roast.
-macro_rules! meats {
-    ($($(#[$doc:meta])* $meat:ident: $raw:literal, $name:literal, $food:literal, $roast:literal;)*) => {
-        /// What meat is of.
-        #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
-        pub enum Meat {
-            $($(#[$doc])* $meat,)*
-        }
-
-        impl Meat {
-            pub const ALL: [Self; [$($raw),*].len()] = [$(Meat::$meat),*];
-
-            fn name(self, cure: Cure) -> &'static str {
-                match (self, cure) {
-                    $(
-                        (Meat::$meat, Cure::Raw) => $raw,
-                        (Meat::$meat, Cure::Roast) => concat!("roast ", $name),
-                        (Meat::$meat, Cure::Smoked) => concat!("smoked ", $name),
-                        (Meat::$meat, Cure::Dried) => concat!("dried ", $name),
-                        (Meat::$meat, Cure::Salted) => concat!("salted ", $name),
-                    )*
-                }
-            }
-
-            fn food(self) -> f32 {
-                match self {
-                    $(Meat::$meat => $food,)*
-                }
-            }
-
-            fn roast_food(self) -> f32 {
-                match self {
-                    $(Meat::$meat => $roast,)*
-                }
-            }
-        }
-    };
-}
-
-meats! {
-    /// Of all animals but fish, rats, chipmunks and bats.
-    Game: "raw meat", "meat", 8.0, 25.0;
-    Fish: "raw fish", "fish", 6.0, 18.0;
-    Rat: "rat meat", "rat", 3.0, 8.0;
-    Chipmunk: "chipmunk meat", "chipmunk", 3.0, 8.0;
-    Bat: "bat meat", "bat", 3.0, 8.0;
 }
 
 /// How many slots are at hand, on the keys 1 to 0.
@@ -1498,7 +1440,7 @@ macro_rules! of_each_wood {
     };
 }
 
-const WOODEN: [[Recipe; Wood::ALL.len()]; 15] = [
+const WOODEN: [[Recipe; Wood::ALL.len()]; 16] = [
     of_each_wood!(Building 4 [Stairs PineStairs LarchStairs BirchStairs DeadStairs]: planks 3),
     of_each_wood!(Building 2 [Slab PineSlab LarchSlab BirchSlab DeadSlab]: planks 1),
     of_each_wood!(Building 1 [Door PineDoor LarchDoor BirchDoor DeadDoor]: planks 3),
@@ -1514,6 +1456,7 @@ const WOODEN: [[Recipe; Wood::ALL.len()]; 15] = [
     of_each_wood!(Home 1 [Shelf PineShelf LarchShelf BirchShelf DeadShelf]: planks 2, Stick 2),
     of_each_wood!(Home 1 [Rack PineRack LarchRack BirchRack DeadRack]: planks 2, Fiber 2),
     of_each_wood!(Home 1 [Chair PineChair LarchChair BirchChair DeadChair]: planks 2, Stick 2),
+    of_each_wood!(Home 2 [Sign PineSign LarchSign BirchSign DeadSign]: planks 1, Stick 1),
 ];
 
 const OF_SHINGLES: [[Recipe; Wood::ALL.len()]; 2] = [

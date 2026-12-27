@@ -241,7 +241,8 @@ fn lies_around_what_stands_in_it() {
         Block::FrozenBarley,
         Block::Mushroom,
     ];
-    let at = |i: usize| middle + IVec3::new(i as i32 * 2 - 8, 0, 8);
+    // In rows, so that none is under the trees around.
+    let at = |i: usize| middle + IVec3::new(i as i32 % 10 * 2 - 8, 0, 8 - i as i32 / 10 * 3);
     for (i, block) in things.into_iter().enumerate() {
         sim.world.set(at(i), block);
     }
@@ -588,6 +589,10 @@ fn tunnel(sim: &mut Sim, middle: IVec3) -> IVec3 {
     for (x, y, z) in (2..=11).flat_map(|x| (0..8).flat_map(move |y| (-6i32..=6).map(move |z| (x, y, z)))) {
         let hollow = x < 10 && y < 3 && z.abs() <= 1;
         sim.world.set(middle + IVec3::new(x, y, z), if hollow { Block::Air } else { Block::Stone });
+        // Fungi don't grow on earth.
+        if y == 0 {
+            sim.world.set(middle + IVec3::new(x, -1, z), Block::Dirt);
+        }
     }
     middle + IVec3::X
 }

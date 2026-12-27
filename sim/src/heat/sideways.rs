@@ -4,8 +4,8 @@
 use super::ground::{Column, Ground, LAYERS, THICK, between};
 use super::passing::{EARTH, EARTH_MASS, TOUCHING, WATER_MASS, passes};
 use super::water::{DEEPEST, Water, mass_below};
+use crate::World;
 use crate::chunk::{ChunkPos, SIZE, nth_column};
-use crate::{Block, World};
 use glam::IVec3;
 use std::ops::Range;
 
@@ -191,16 +191,17 @@ impl World {
     /// The water over the ground in a column, if there is any. Where it isn't known, it's as warm as `usual`.
     fn wet_in(&self, x: i32, z: i32, ground: i32, usual: Water) -> Option<Wet> {
         let pos = ChunkPos::of_block(x, z);
-        let y = self.chunks.get(&pos)?.water_top(x, z);
-        let p = IVec3::new(x, y, z);
-        if y <= ground || !self.at(p).is_some_and(Block::is_wet) {
+        self.chunks.get(&pos)?;
+        let p = self.surface_in(x, z);
+        let y = p.y;
+        if y <= ground || !self.is_wet_at(p) {
             return None;
         }
         let Water { top, bottom, ice, .. } = match self.waters.get(&pos).is_some_and(|w| !w.is_empty()) {
             true => self.water_in(p),
             false => usual,
         };
-        let warm = self.usually_warm(p);
+        let warm = self.warm_at(p);
         Some(Wet { y, top: top + warm, bottom: bottom + warm, iced: ice > 0.0 })
     }
 

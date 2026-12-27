@@ -1,17 +1,16 @@
 //! What land is like where there are no chunks yet, as far as can be told without making them: from the seed, or as it was
-//! made up for tests. Where there's a chunk, that's not to be used: `Land` and `World` know what's there.
+//! made up for tests, or nothing at all for a client. Where there's a chunk, that's not to be used: `Land` and `World` know what's there.
 
-use crate::caves::{self, Cave, Floor};
+use crate::caves::{self, Cave};
 use crate::chunk::{Chunk, ChunkPos};
 use crate::chunk_manager::Trees;
-use crate::depths::{self, SpiderNest};
 use crate::fish::DEPTH;
-use crate::generate::{self, Tree, WATER_LEVEL};
+use crate::generate::{self, Tree};
 use crate::lairs::{self, Lair};
-use crate::rivers::{self, Deep, Meanwhile, Run, Spring};
+use crate::overview::Progress;
+use crate::rivers::{self, Deep, Run};
 use crate::{Block, rock};
 use std::rc::Rc;
-use std::sync::Arc;
 
 pub(crate) trait Terrain: Send + Sync {
     /// A chunk in the middle of the world, if it's land that was made up for tests, with these trees. The rest is
@@ -26,6 +25,10 @@ pub(crate) trait Terrain: Send + Sync {
     /// The y and the block of the top of the ground in a column.
     fn top(&self, x: i32, z: i32) -> (i32, Block);
     fn ground(&self, x: i32, z: i32) -> i32;
+    /// The same without rivers or boulders, which is found out quickly, however far it is from everything known.
+    fn rough_ground(&self, x: i32, z: i32) -> i32 {
+        self.ground(x, z)
+    }
     /// The y of the highest block of the water in a column, or close by. Where the ground is as high, it's dry.
     fn level(&self, x: i32, z: i32) -> i32;
     fn is_wet(&self, x: i32, z: i32) -> bool;
@@ -33,10 +36,9 @@ pub(crate) trait Terrain: Send + Sync {
     fn seems_deep(&self, x: i32, z: i32) -> bool {
         self.ground(x, z) <= self.level(x, z) - DEPTH
     }
-    /// Where that leaves out deep water, in the whole world. It takes several seconds. `meanwhile` is as for
-    /// `rivers::all_deep`, for all basins that are looked at for it.
-    fn also_deep(&self, _meanwhile: &Meanwhile) -> Vec<Deep> {
-        Vec::new()
+    /// Where that leaves out deep water, in the whole world. `progress` is as for `rivers::all_deep`.
+    fn also_deep(&self, _progress: (&Progress, f32)) -> Option<Vec<Deep>> {
+        Some(Vec::new())
     }
     /// The tree in a tree cell, if there is one.
     fn tree(&self, cell_x: i32, cell_z: i32) -> Option<Tree>;
@@ -46,17 +48,12 @@ pub(crate) trait Terrain: Send + Sync {
     fn berries(&self, x: i32, z: i32, ground: Block) -> f32;
     /// The caves that may reach into a square, given its lowest corner and its width.
     fn caves(&self, x: i32, z: i32, width: i32) -> Vec<Rc<Cave>>;
-    /// The floors of caves in a square, given its lowest corner and its width.
-    fn cave_floors(&self, x: i32, z: i32, width: i32) -> Vec<Floor>;
-    /// Where dragons live, if any of that may be within so many blocks of a column.
-    fn lairs(&self, z: i32, far: i32) -> Arc<Vec<Lair>>;
-    /// Where cave spiders live in a square, given its lowest corner and its width.
-    fn nests(&self, x: i32, z: i32, width: i32) -> Vec<SpiderNest>;
+    /// Pick where dragons can nest in a new world. Only for `Land::lairs`, which has them from then on.
+    fn pick_lairs(&self) -> Vec<Lair> {
+        Vec::new()
+    }
     /// The rivers within so many blocks of a column, and some that are farther.
     fn runs_near(&self, x: i32, z: i32, far: i32) -> Vec<Run>;
-    /// How much warmer the water in each column of a square is than other water, because of hot springs, along z, then x. It's
-    /// empty if none of it is. And which springs those may be.
-    fn warm_in(&self, corner: (i32, i32), width: i32) -> (Vec<f32>, Vec<Spring>);
 }
 
 /// From a seed.
@@ -72,6 +69,10 @@ impl Terrain for Generated {
         generate::ground(self.0, x, z)
     }
 
+    fn rough_ground(&self, x: i32, z: i32) -> i32 {
+        generate::rough_height(self.0, x, z) as i32
+    }
+
     fn level(&self, x: i32, z: i32) -> i32 {
         generate::level(self.0, x, z)
     }
@@ -81,11 +82,11 @@ impl Terrain for Generated {
     }
 
     fn seems_deep(&self, x: i32, z: i32) -> bool {
-        generate::glimpse(self.0, x, z).height as i32 <= WATER_LEVEL - DEPTH
+        generate::is_deep_lake(self.0, x, z, DEPTH)
     }
 
-    fn also_deep(&self, meanwhile: &Meanwhile) -> Vec<Deep> {
-        rivers::all_deep(self.0, meanwhile)
+    fn also_deep(&self, progress: (&Progress, f32)) -> Option<Vec<Deep>> {
+        rivers::all_deep(self.0, progress)
     }
 
     fn tree(&self, cell_x: i32, cell_z: i32) -> Option<Tree> {
@@ -104,27 +105,52 @@ impl Terrain for Generated {
         caves::near(self.0, x, z, width)
     }
 
-    fn cave_floors(&self, x: i32, z: i32, width: i32) -> Vec<Floor> {
-        let mut floors: Vec<_> =
-            caves::near(self.0, x, z, width).iter().flat_map(|c| c.floors(self.0, x, z, width)).collect();
-        floors.extend(depths::near(self.0, x, z, width).iter().flat_map(|s| s.floors(self.0, x, z, width)));
-        floors
-    }
-
-    fn lairs(&self, z: i32, far: i32) -> Arc<Vec<Lair>> {
-        if lairs::may_be_near(z, far) { lairs::all(self.0) } else { Arc::default() }
-    }
-
-    fn nests(&self, x: i32, z: i32, width: i32) -> Vec<SpiderNest> {
-        let is_in = |n: &SpiderNest| (x..x + width).contains(&n.at.x) && (z..z + width).contains(&n.at.z);
-        depths::near(self.0, x, z, width).iter().flat_map(|s| s.nests.iter().copied()).filter(is_in).collect()
+    fn pick_lairs(&self) -> Vec<Lair> {
+        lairs::pick(self.0)
     }
 
     fn runs_near(&self, x: i32, z: i32, far: i32) -> Vec<Run> {
         rivers::runs_near(self.0, x, z, far)
     }
+}
 
-    fn warm_in(&self, corner: (i32, i32), width: i32) -> (Vec<f32>, Vec<Spring>) {
-        rivers::warm_in(self.0, corner, width)
+/// What a client knows of it: nothing. What needs more of it has to be told by the server, or is only for that.
+pub(crate) struct Unknown;
+
+impl Terrain for Unknown {
+    fn top(&self, _: i32, _: i32) -> (i32, Block) {
+        (0, Block::Air)
+    }
+
+    fn ground(&self, _: i32, _: i32) -> i32 {
+        0
+    }
+
+    fn level(&self, _: i32, _: i32) -> i32 {
+        0
+    }
+
+    fn is_wet(&self, _: i32, _: i32) -> bool {
+        false
+    }
+
+    fn tree(&self, _: i32, _: i32) -> Option<Tree> {
+        None
+    }
+
+    fn plant(&self, _: i32, _: i32, _: (Block, i32), _: bool) -> Option<Block> {
+        None
+    }
+
+    fn berries(&self, _: i32, _: i32, _: Block) -> f32 {
+        0.0
+    }
+
+    fn caves(&self, _: i32, _: i32, _: i32) -> Vec<Rc<Cave>> {
+        Vec::new()
+    }
+
+    fn runs_near(&self, _: i32, _: i32, _: i32) -> Vec<Run> {
+        Vec::new()
     }
 }

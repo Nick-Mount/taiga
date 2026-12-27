@@ -149,7 +149,7 @@ blocks! {
     BedHeadEast = "head of a bed to the east",
     BedHeadSouth = "head of a bed to the south",
     BedHeadWest = "head of a bed to the west",
-    /// Straw for a tame goose to sleep on, which is also its nest: see `beds`. In order.
+    /// Straw for a tame goose or hare to sleep on, which is also the nest of a goose: see `beds`. In order.
     SmallBed = "small animal bed",
     SmallBed1 = "small animal bed with an egg",
     SmallBed2 = "small animal bed with 2 eggs",
@@ -327,7 +327,7 @@ blocks! {
     TopSlab = "upper slab",
     /// Two stones that grind grain into flour.
     Mill = "hand mill",
-    /// Of bees, on a trunk, by how many combs of honey are in it.
+    /// Of bees, on a trunk, by how full of honey it is: it holds many more combs than its name says, which is what saves have.
     Hive = "bees' nest",
     Hive1 = "bees' nest with a comb",
     Hive2 = "bees' nest with 2 combs",
@@ -475,6 +475,26 @@ blocks! {
     PineShingleSlab = "pine shingle slab",
     PineShingleTopSlab = "upper pine shingle slab",
     PineFlap = "pine animal flap",
+    PineSign = "pine sign",
+    PineSignSsw = "pine sign facing south-southwest",
+    PineSignSw = "pine sign facing southwest",
+    PineSignWsw = "pine sign facing west-southwest",
+    PineSignWest = "pine sign facing west",
+    PineSignWnw = "pine sign facing west-northwest",
+    PineSignNw = "pine sign facing northwest",
+    PineSignNnw = "pine sign facing north-northwest",
+    PineSignNorth = "pine sign facing north",
+    PineSignNne = "pine sign facing north-northeast",
+    PineSignNe = "pine sign facing northeast",
+    PineSignEne = "pine sign facing east-northeast",
+    PineSignEast = "pine sign facing east",
+    PineSignEse = "pine sign facing east-southeast",
+    PineSignSe = "pine sign facing southeast",
+    PineSignSse = "pine sign facing south-southeast",
+    PineSignOnNorth = "pine sign on a wall to the north",
+    PineSignOnEast = "pine sign on a wall to the east",
+    PineSignOnSouth = "pine sign on a wall to the south",
+    PineSignOnWest = "pine sign on a wall to the west",
     LarchStairs = "larch stairs",
     LarchStairsEast = "larch stairs up to the east",
     LarchStairsSouth = "larch stairs up to the south",
@@ -534,6 +554,26 @@ blocks! {
     LarchShingleSlab = "larch shingle slab",
     LarchShingleTopSlab = "upper larch shingle slab",
     LarchFlap = "larch animal flap",
+    LarchSign = "larch sign",
+    LarchSignSsw = "larch sign facing south-southwest",
+    LarchSignSw = "larch sign facing southwest",
+    LarchSignWsw = "larch sign facing west-southwest",
+    LarchSignWest = "larch sign facing west",
+    LarchSignWnw = "larch sign facing west-northwest",
+    LarchSignNw = "larch sign facing northwest",
+    LarchSignNnw = "larch sign facing north-northwest",
+    LarchSignNorth = "larch sign facing north",
+    LarchSignNne = "larch sign facing north-northeast",
+    LarchSignNe = "larch sign facing northeast",
+    LarchSignEne = "larch sign facing east-northeast",
+    LarchSignEast = "larch sign facing east",
+    LarchSignEse = "larch sign facing east-southeast",
+    LarchSignSe = "larch sign facing southeast",
+    LarchSignSse = "larch sign facing south-southeast",
+    LarchSignOnNorth = "larch sign on a wall to the north",
+    LarchSignOnEast = "larch sign on a wall to the east",
+    LarchSignOnSouth = "larch sign on a wall to the south",
+    LarchSignOnWest = "larch sign on a wall to the west",
     BirchStairs = "birch stairs",
     BirchStairsEast = "birch stairs up to the east",
     BirchStairsSouth = "birch stairs up to the south",
@@ -593,6 +633,26 @@ blocks! {
     BirchShingleSlab = "birch shingle slab",
     BirchShingleTopSlab = "upper birch shingle slab",
     BirchFlap = "birch animal flap",
+    BirchSign = "birch sign",
+    BirchSignSsw = "birch sign facing south-southwest",
+    BirchSignSw = "birch sign facing southwest",
+    BirchSignWsw = "birch sign facing west-southwest",
+    BirchSignWest = "birch sign facing west",
+    BirchSignWnw = "birch sign facing west-northwest",
+    BirchSignNw = "birch sign facing northwest",
+    BirchSignNnw = "birch sign facing north-northwest",
+    BirchSignNorth = "birch sign facing north",
+    BirchSignNne = "birch sign facing north-northeast",
+    BirchSignNe = "birch sign facing northeast",
+    BirchSignEne = "birch sign facing east-northeast",
+    BirchSignEast = "birch sign facing east",
+    BirchSignEse = "birch sign facing east-southeast",
+    BirchSignSe = "birch sign facing southeast",
+    BirchSignSse = "birch sign facing south-southeast",
+    BirchSignOnNorth = "birch sign on a wall to the north",
+    BirchSignOnEast = "birch sign on a wall to the east",
+    BirchSignOnSouth = "birch sign on a wall to the south",
+    BirchSignOnWest = "birch sign on a wall to the west",
     DeadStairs = "weathered stairs",
     DeadStairsEast = "weathered stairs up to the east",
     DeadStairsSouth = "weathered stairs up to the south",
@@ -652,6 +712,26 @@ blocks! {
     DeadShingleSlab = "weathered shingle slab",
     DeadShingleTopSlab = "upper weathered shingle slab",
     DeadFlap = "weathered animal flap",
+    DeadSign = "weathered sign",
+    DeadSignSsw = "weathered sign facing south-southwest",
+    DeadSignSw = "weathered sign facing southwest",
+    DeadSignWsw = "weathered sign facing west-southwest",
+    DeadSignWest = "weathered sign facing west",
+    DeadSignWnw = "weathered sign facing west-northwest",
+    DeadSignNw = "weathered sign facing northwest",
+    DeadSignNnw = "weathered sign facing north-northwest",
+    DeadSignNorth = "weathered sign facing north",
+    DeadSignNne = "weathered sign facing north-northeast",
+    DeadSignNe = "weathered sign facing northeast",
+    DeadSignEne = "weathered sign facing east-northeast",
+    DeadSignEast = "weathered sign facing east",
+    DeadSignEse = "weathered sign facing east-southeast",
+    DeadSignSe = "weathered sign facing southeast",
+    DeadSignSse = "weathered sign facing south-southeast",
+    DeadSignOnNorth = "weathered sign on a wall to the north",
+    DeadSignOnEast = "weathered sign on a wall to the east",
+    DeadSignOnSouth = "weathered sign on a wall to the south",
+    DeadSignOnWest = "weathered sign on a wall to the west",
     /// Of an ice dragon, by how many eggs are in it: see `nests`.
     DragonNest = "dragon nest",
     DragonNest1 = "dragon nest with an egg",
@@ -700,6 +780,29 @@ blocks! {
     ShingleTopSlab = "upper shingle slab",
     /// Animals that fit under it go through a wall there: see `flaps`.
     Flap = "spruce animal flap",
+    /// To write on, standing on the ground, by which way it faces: in sixteenths of a turn to the right, from the south. The
+    /// first is also the item. Then those on walls, by where the wall is: in the order of `WAYS`. What's written there is in
+    /// `Sim::signs`.
+    Sign = "spruce sign",
+    SignSsw = "spruce sign facing south-southwest",
+    SignSw = "spruce sign facing southwest",
+    SignWsw = "spruce sign facing west-southwest",
+    SignWest = "spruce sign facing west",
+    SignWnw = "spruce sign facing west-northwest",
+    SignNw = "spruce sign facing northwest",
+    SignNnw = "spruce sign facing north-northwest",
+    SignNorth = "spruce sign facing north",
+    SignNne = "spruce sign facing north-northeast",
+    SignNe = "spruce sign facing northeast",
+    SignEne = "spruce sign facing east-northeast",
+    SignEast = "spruce sign facing east",
+    SignEse = "spruce sign facing east-southeast",
+    SignSe = "spruce sign facing southeast",
+    SignSse = "spruce sign facing south-southeast",
+    SignOnNorth = "spruce sign on a wall to the north",
+    SignOnEast = "spruce sign on a wall to the east",
+    SignOnSouth = "spruce sign on a wall to the south",
+    SignOnWest = "spruce sign on a wall to the west",
     /// Of reeds, for roofs, and keeps heat in well.
     Thatch = "thatch",
     ThatchStairs = "thatch stairs",
@@ -718,6 +821,19 @@ blocks! {
     StoneChest = "stone chest",
     /// The same, for a crate.
     StoneCrate = "stone crate",
+    /// What the leaves of birches and larches are in winter: see `twigs`.
+    BirchTwigs = "birch twigs",
+    LarchTwigs = "larch twigs",
+    /// What squirrels hoard for winter, in order.
+    Cones1 = "hoarded cone",
+    Cones2 = "2 hoarded cones",
+    Cones3 = "3 hoarded cones",
+    Cones4 = "heap of hoarded cones",
+    /// Leaves with cones on them, and larch twigs: see `cones`.
+    SpruceCones = "spruce leaves with cones",
+    PineCones = "pine leaves with cones",
+    LarchCones = "larch leaves with cones",
+    LarchTwigCones = "larch twigs with cones",
     /// For small animals. What's in it is in `Sim::crates`, and while there's something, it's a `SetTrap`: see `traps`.
     Trap = "trap",
     SetTrap = "set trap",
@@ -1053,6 +1169,7 @@ impl Block {
             None if self.turner().is_some() => self.turned(IVec3::Z),
             None if self.is_ladder() => Block::Ladder,
             None if self.is_chair() => Block::Chair,
+            None if self.is_sign() => Block::Sign,
             None if self.is_campfire() => Block::Campfire,
             None if let Some(torch) = self.torch() => {
                 Torch { lit: false, on: IVec3::NEG_Y, ..torch }.block().unwrap_or(self)
@@ -1066,6 +1183,11 @@ impl Block {
     /// Whether what's on it, like snow, is in the same cell, from halfway up: upright stairs, and slabs in the lower half.
     pub fn has_step(self) -> bool {
         self.is_low_slab() || self.stairs().is_some_and(|stairs| !stairs.upside_down)
+    }
+
+    /// Whether snow lies on top of it, and not around it or in it.
+    pub(crate) fn bears_snow(self) -> bool {
+        self.is_solid() && !self.stands_in_snow() && !self.is_twigs()
     }
 
     /// Whether what's put on it stands right on it, as its top is at the top of its cell, and stays there. Those with
@@ -1120,6 +1242,7 @@ impl Block {
             || self.is_animal_bed()
             || self.is_trap()
             || self.is_ladder()
+            || self.is_sign()
             || self.is_plant()
             || self.is_thin_snow())
     }
@@ -1196,13 +1319,15 @@ impl Block {
         }
     }
 
+    /// Whether it's the leaves of a tree, or the twigs that they are in winter.
     pub fn is_leaves(self) -> bool {
-        matches!(self, Block::SpruceLeaves | Block::BirchLeaves | Block::PineLeaves | Block::LarchLeaves)
+        let leaves = self.without_cones().in_leaf();
+        matches!(leaves, Block::SpruceLeaves | Block::BirchLeaves | Block::PineLeaves | Block::LarchLeaves)
     }
 
-    /// Leaves that are gone in winter, but for the twigs.
-    pub fn is_shed(self) -> bool {
-        matches!(self, Block::BirchLeaves | Block::LarchLeaves)
+    /// Whether rain lands on it, rather than on what's below.
+    pub fn stops_rain(self) -> bool {
+        self.is_solid() && !self.is_twigs()
     }
 
     /// Whether it's planks, of any wood.
@@ -1217,6 +1342,11 @@ impl Block {
 
     pub fn is_log(self) -> bool {
         self.is_full_log() || self.is_thin_log()
+    }
+
+    /// Whether it's one that a trunk is made of.
+    pub(crate) fn is_upright_log(self) -> bool {
+        self.is_log() && self.axis() == IVec3::Y
     }
 
     pub fn is_full_log(self) -> bool {
@@ -1447,9 +1577,14 @@ impl Block {
         matches!(self, Block::LitCampfire | Block::LowCampfire | Block::DyingCampfire)
     }
 
-    /// Whether it only lies on a floor, which has to be level, and comes off when that's gone.
+    /// Whether it only lies on a floor, or stands there, which has to be level, and comes off when that's gone.
     pub(crate) fn needs_floor(self) -> bool {
-        self.is_campfire() || self.rails().is_some() || self == Block::Rug || self.is_animal_bed() || self.is_trap()
+        self.is_campfire()
+            || self.rails().is_some()
+            || self == Block::Rug
+            || self.is_animal_bed()
+            || self.is_trap()
+            || self.sign().is_some_and(|sign| sign.on.is_none())
     }
 
     /// Whether something that needs a floor can be put on this one. A trap can't on loose snow, which gets lower: nothing
@@ -1462,6 +1597,18 @@ impl Block {
     pub fn is_spun(self) -> bool {
         matches!(self, Block::Web | Block::SpiderEggs)
     }
+
+    /// How many cones a squirrel hoarded here, if any.
+    pub fn cones(self) -> Option<u8> {
+        Self::CONES.iter().position(|b| *b == self).map(|i| i as u8 + 1)
+    }
+
+    /// So many hoarded cones, up to `CONES`.
+    pub(crate) fn of_cones(count: u8) -> Self {
+        if count == 0 { Block::Air } else { Self::CONES[usize::from(count) - 1] }
+    }
+
+    pub(crate) const CONES: [Block; 4] = [Block::Cones1, Block::Cones2, Block::Cones3, Block::Cones4];
 
     /// Small things that lie or grow on the ground, nests, and webs.
     pub fn is_plant(self) -> bool {
@@ -1479,6 +1626,7 @@ impl Block {
                     | Block::LoneStick
             )
             || self.is_spun()
+            || self.cones().is_some()
             || self.is_sapling()
             || self.is_nest()
             || self.is_hive()
@@ -1584,6 +1732,7 @@ impl Block {
             || self.is_trap()
             || self.turner().is_some()
             || self.is_ladder()
+            || self.is_sign()
             || self.shelf().is_some()
             || (self.is_plant() && !grass && self != Block::Sticks)
     }

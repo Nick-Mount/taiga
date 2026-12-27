@@ -1,12 +1,12 @@
 //! When to look at what may hang too far out, and how it creaks and comes down.
 
-use crate::animals::Animal;
 use crate::body::Body;
 use crate::chunk::{ChunkPos, HEIGHT};
+use crate::damage::{Damage, Harm, Victim};
 use crate::food::Batch;
 use crate::item::Item;
-use crate::player::{self, GRAVITY};
-use crate::players::{PlayerId, chunks_from};
+use crate::player::GRAVITY;
+use crate::players::chunks_from;
 use crate::torus::off;
 use crate::vitals::CRUSHED;
 use crate::{Block, Point, Sim, Sound, TICK, World};
@@ -21,9 +21,14 @@ const CREAK: f32 = 0.6;
 /// Those this close together are about the same thing, in blocks.
 const TOGETHER: f32 = 20.0;
 /// How much what falls hurts, for each of its weight and block per second.
-const HURTS: f32 = 1.0;
+const HURTS: f32 = 0.1;
 /// Slow enough to fall less than a block each tick.
 const MAX_SPEED: f32 = 40.0;
+
+/// How much health a block takes from whoever it falls on.
+fn hurts(block: Block, speed: f32) -> f32 {
+    block.weight() * speed * HURTS
+}
 
 impl Block {
     /// Whether it stops what falls. Only snow doesn't, unless it's been made into a block to build with.
@@ -33,6 +38,11 @@ impl Block {
 }
 
 impl World {
+    /// Whether what falls stops at what's in a cell, which may be ice around a block that wouldn't stop it.
+    pub(crate) fn stops_falling(&self, p: IVec3) -> bool {
+        self.at(p).is_some_and(|block| block.stops_falling() || self.is_iced_with(p, block))
+    }
+
     /// The nearest chunk to check.
     fn next_to_check(&mut self, centers: &[ChunkPos]) -> Option<ChunkPos> {
         let next = self.disturbed.iter().min_by_key(|p| (chunks_from(centers, **p), p.x, p.z)).copied()?;
@@ -70,8 +80,6 @@ pub struct FallingBlock {
     speed: f32,
     /// What it breaks into.
     pub(crate) gives: Vec<(Item, Batch)>,
-    /// Each only once.
-    has_hurt: Vec<PlayerId>,
 }
 
 impl FallingBlock {
@@ -83,18 +91,12 @@ impl FallingBlock {
         self.pos + Vec3::splat(0.5)
     }
 
-    /// Whether it only now hits an animal, so that it hurts each once.
-    fn hits(&self, animal: &Animal) -> bool {
-        let overlap = |pos: Point, body: Body| body.touches(pos, Vec3::ONE);
-        let before = Body { pos: animal.previous_pos, ..animal.body() };
-        !animal.is_dead() && overlap(self.pos, animal.body()) && !overlap(self.previous_pos, before)
-    }
-
-    fn touches(&self, player: &player::Player) -> bool {
-        let half = player::WIDTH / 2.0;
-        let to = player.pos - self.pos;
-        let beside = |v: f32| (-half..1.0 + half).contains(&v);
-        beside(to.x) && beside(to.z) && (-player.body().height..1.0).contains(&to.y)
+    /// Whether it only now hits any of someone's bodies, which have moved by this much since a tick ago, so that it hurts each
+    /// once.
+    fn hits(&self, bodies: &[Body], moved: Vec3) -> bool {
+        let overlap =
+            |pos: Point, moved: Vec3| bodies.iter().any(|b| Body { pos: b.pos + -moved, ..*b }.touches(pos, Vec3::ONE));
+        overlap(self.pos, Vec3::ZERO) && !overlap(self.previous_pos, moved)
     }
 }
 
@@ -156,7 +158,10 @@ impl Sim {
     }
 
     fn let_fall(&mut self, p: IVec3) {
-        let Some(block) = self.world.at(p).filter(|b| b.holds()) else { return };
+        let Some(whole) = self.world.at(p).filter(|b| b.holds()) else { return };
+        // Gathering cones leaves the leaves that they were on.
+        let cones = if whole.has_cones() { self.gather(p, whole) } else { Vec::new() };
+        let block = whole.without_cones();
         self.crash(block, p);
         if let Some((layers, _)) = block.snow() {
             self.world.set(p, Block::Air);
@@ -166,52 +171,50 @@ impl Sim {
         }
         let mut snow = p;
         snow.y = self.world.door_at(p).map_or(p.y, |other| p.y.max(other.y));
-        let gives = self.gather(p, block);
-        self.world.drop_snow(snow);
+        let mut gives = self.gather(p, block);
+        gives.extend(cones);
+        // The ice that was around it stays, with the snow on that.
+        if !self.world.at(snow).is_some_and(Block::is_ice) {
+            self.world.drop_snow(snow);
+        }
         let pos = p.as_vec3();
-        self.falling_blocks.push(FallingBlock {
-            block,
-            pos: pos.into(),
-            previous_pos: pos.into(),
-            speed: 0.0,
-            gives,
-            has_hurt: Vec::new(),
-        });
+        self.falling_blocks.push(FallingBlock { block, pos: pos.into(), previous_pos: pos.into(), speed: 0.0, gives });
     }
 
-    fn tick_falling_blocks(&mut self) {
+    #[cfg(test)]
+    pub(crate) fn drop_block(&mut self, block: Block, p: IVec3) {
+        self.world.set(p, block);
+        self.let_fall(p);
+    }
+
+    pub(crate) fn tick_falling_blocks(&mut self) {
         let mut hit = Vec::new();
-        let mut hit_players = Vec::new();
-        let players: Vec<_> = self.those_up().map(|p| (p.id, p.player.clone())).collect();
+        // Narrower than a cell, so that what falls beside a bed misses who's in it.
+        let narrow = |body: Body| Body { width: body.width.min(0.9), ..body };
+        let players = self.those_up().map(|p| {
+            let bodies: Vec<_> = p.bodies().map(narrow).collect();
+            (Victim::Player(p.id), bodies, p.body().pos - p.was_at())
+        });
+        let players: Vec<_> = players.collect();
         let world = &self.world;
         for falling in &mut self.falling_blocks {
             falling.hold_still();
             falling.speed = (falling.speed + GRAVITY * TICK).min(MAX_SPEED);
             falling.pos.y -= falling.speed * TICK;
-            let hurts = falling.block.weight() * falling.speed * HURTS;
-            let animals = self.animals.all.iter().enumerate().filter(|(_, a)| falling.hits(a));
-            hit.extend(animals.map(|(i, _)| (i, hurts, falling.middle())));
-            for (id, player) in &players {
-                if falling.touches(player) && !falling.has_hurt.contains(id) {
-                    falling.has_hurt.push(*id);
-                    hit_players.push((*id, hurts));
-                }
-            }
+            let hurts = hurts(falling.block, falling.speed);
+            let animals = self.animals.all.iter().enumerate().filter(|(_, a)| !a.is_dead());
+            let animals = animals.filter(|(_, a)| falling.hits(&[a.body()], a.pos - a.previous_pos));
+            let players = players.iter().filter(|(_, bodies, moved)| falling.hits(bodies, *moved));
+            let those = animals.map(|(i, _)| Victim::Animal(i)).chain(players.map(|(who, ..)| *who));
+            hit.extend(those.map(|who| (who, hurts, falling.middle())));
         }
         let holds = |f: &mut FallingBlock| {
             let cell = f.pos.floor().as_ivec3();
-            cell.y < 0 || world.at(cell).is_none_or(Block::stops_falling)
+            cell.y < 0 || world.at(cell).is_none() || world.stops_falling(cell)
         };
         let landed: Vec<_> = self.falling_blocks.extract_if(.., holds).collect();
-        for (i, hurts, at) in hit {
-            // Others may have killed it.
-            if !self.animals.all[i].is_dead() {
-                // That's no one's fault.
-                self.hurt(i, hurts, Vec3::ZERO, None, at);
-            }
-        }
-        for (id, hurts) in hit_players {
-            self.as_player(id, |sim| sim.hit_player(hurts, CRUSHED));
+        for (who, hurts, at) in hit {
+            self.harm(who, Harm::accident(Damage::Physical, hurts, CRUSHED, Some(at)));
         }
         for falling in landed {
             self.land_block(falling);
@@ -221,12 +224,53 @@ impl Sim {
     /// Whatever it is, it breaks.
     fn land_block(&mut self, falling: FallingBlock) {
         let mut p = falling.pos.floor().as_ivec3();
-        while p.y < HEIGHT - 1 && (p.y < 0 || self.world.at(p).is_some_and(Block::stops_falling)) {
+        while p.y < HEIGHT - 1 && (p.y < 0 || self.world.stops_falling(p)) {
             p.y += 1;
         }
         self.crash(falling.block, p);
         for (item, batch) in falling.gives {
             self.drop_item(item, batch, p.as_vec3() + 0.5);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snow_stays_on_the_ice_around_what_falls() {
+        let mut sim = crate::made::sim(1, 1);
+        sim.world.prepare(0, 0);
+        let p = IVec3::Y * (crate::made::GROUND + 20);
+        sim.world.set(p - IVec3::Y, Block::Water);
+        sim.world.set(p, Block::Water);
+        sim.world.set(p, Block::Slab);
+        sim.world.freeze(p, Block::Ice);
+        sim.world.pile(p, 3);
+        assert_eq!(sim.world.snow_on(p), 3);
+        sim.let_fall(p);
+        assert_eq!((sim.world.at(p), sim.world.snow_on(p)), (Some(Block::Ice), 3));
+    }
+
+    #[test]
+    fn leaves_with_cones_come_down_whole() {
+        let mut sim = crate::made::sim(1, 1);
+        let p = sim.world.prepare(0, 0).floor().as_ivec3() + IVec3::Y * 9;
+        sim.world.set(p, Block::PineCones);
+        sim.let_fall(p);
+        assert_eq!(sim.world.at(p), Some(Block::Air));
+        let falling = &sim.falling_blocks[0];
+        assert_eq!(falling.block, Block::PineLeaves);
+        assert!(falling.gives.iter().any(|(item, batch)| *item == crate::Item::Cone && batch.count == 1));
+    }
+
+    #[test]
+    fn heavier_and_faster_blocks_hurt_more_but_a_tree_does_not_kill() {
+        assert!(hurts(Block::Stone, 10.0) > hurts(Block::Planks, 10.0));
+        assert!(hurts(Block::Planks, 20.0) > hurts(Block::Planks, 10.0));
+        // All 8 logs of a thick tree, each as fast as after some 5 blocks.
+        let tree = 8.0 * hurts(Block::SpruceLog, 15.0);
+        assert!((20.0..60.0).contains(&tree), "{tree}");
     }
 }

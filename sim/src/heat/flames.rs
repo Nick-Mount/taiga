@@ -53,7 +53,8 @@ struct Hit {
     pub snow: bool,
 }
 
-/// What a ray runs into in a cell that it goes through, if there's anything: what keeps air in, or the snow on the ground.
+/// What a ray runs into in a cell that it goes through, if there's anything: what keeps air in, water or ice around what
+/// doesn't, or the snow on the ground.
 fn hit_by(world: &World, step: &Step, block: Block, from: impl Into<Vec3>, direction: Vec3) -> Option<Hit> {
     let from = from.into();
     let snow = world.snow_at(step.pos).filter(|&(_, packed)| !packed);
@@ -61,7 +62,8 @@ fn hit_by(world: &World, step: &Step, block: Block, from: impl Into<Vec3>, direc
         let lowest = from.y + direction.y * if direction.y < 0.0 { step.leaves } else { step.enters };
         lowest - (step.pos.y as f32) < f32::from(layers) / 8.0
     });
-    (hits_snow || !lets_air_by(block)).then_some(Hit { pos: step.pos, front: step.front, snow: hits_snow })
+    let hits = || !lets_air_by(block) || world.around(step.pos, block).is_some();
+    (hits_snow || hits()).then_some(Hit { pos: step.pos, front: step.front, snow: hits_snow })
 }
 
 /// What radiation of flames from a point runs into first.
@@ -107,7 +109,8 @@ fn fade(hits: &mut Hits) {
 
 /// How much of the heat that a block's face gets goes into it. The rest goes to the air in front.
 fn goes_into(world: &World, p: IVec3, snow: bool) -> f32 {
-    goes_into_of(world.at(p).and_then(material).filter(|_| !snow))
+    let there = world.at(p).map(|block| world.around(p, block).unwrap_or(block));
+    goes_into_of(there.and_then(material).filter(|_| !snow))
 }
 
 fn goes_into_of(material: Option<Material>) -> f32 {
@@ -244,6 +247,22 @@ mod tests {
     }
 
     #[test]
+    fn ice_around_a_post_catches_as_much_as_other_ice() {
+        let caught = |block: Block| {
+            let (mut world, fire, mut heat) = lit();
+            let p = fire + IVec3::X * 3;
+            world.set(p, Block::Water);
+            world.set(p, block);
+            world.freeze(p, Block::Ice);
+            assert_eq!(world.ice_in(p), Some(Block::Ice));
+            (0..50).for_each(|_| drop(heat.shine(&world)));
+            heat.caught(p)
+        };
+        let (post, plain) = (caught(Block::Fence), caught(Block::Water));
+        assert!(plain > 0.0 && (post / plain - 1.0).abs() < 0.01, "{post}, {plain}");
+    }
+
+    #[test]
     fn all_that_is_radiated_gets_somewhere_once() {
         for wall in [Block::Stone, Block::Clay, Block::Window] {
             let (mut world, fire, mut heat) = lit();
@@ -294,7 +313,7 @@ mod tests {
             world.set(p + IVec3::new(x, 12, z), roof);
         }
         let mut heat = Heat::default();
-        heat.blocks.cover(&world, &[], &[p + IVec3::Y * 10], weather);
+        heat.blocks.cover(&world, &[], &[p + IVec3::Y * 10], &[], weather);
         let [blocks, _] = heat.shine_sun(&world, weather);
         let mean = |y: i32| {
             let near = (-4..=4).flat_map(|x| (-4..=4).map(move |z| p + IVec3::new(x, y, z)));

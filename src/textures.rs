@@ -8,7 +8,7 @@ use taiga_sim::character::{Dye, HairColor, Skin};
 use taiga_sim::noise::{hash01, smoothstep};
 use taiga_sim::torches::TorchKind;
 use taiga_sim::wood::Wood;
-use taiga_sim::{Berry, Block, Cure, Item, Meat, Metal, Tool, Vessel};
+use taiga_sim::{Berry, Block, Cure, Item, Meat, Metal, Piece, Tool, Vessel};
 
 pub const SIZE: usize = 16;
 
@@ -233,6 +233,9 @@ layers! {
     SalamanderSkin,
     SpiderEggs,
     SpiderShell,
+    SquirrelFur,
+    /// The scales of a cone.
+    Cone,
     SpiderLeg,
     /// Of what's made of each wood but spruce: doors, windows, and what's darker than its planks, like posts and ladders.
     PineDoor,
@@ -256,6 +259,11 @@ layers! {
     BirchShingles,
     DeadShingles,
     Thatch,
+    SpruceFace,
+    PineFace,
+    LarchFace,
+    BirchFace,
+    DeadFace,
     // From here on, only pictures of items.
     DoorIcon,
     Stick,
@@ -389,6 +397,7 @@ pub fn layer(block: Block, up: i32) -> u16 {
     };
     let layer = match block.upright().whole() {
         Block::Air | Block::Water => Water,
+        _ if block.has_cones() => return self::layer(block.without_cones(), up),
         Block::ThinIce => ThinIce,
         Block::Ice => Ice,
         Block::ThickIce => ThickIce,
@@ -421,6 +430,7 @@ pub fn layer(block: Block, up: i32) -> u16 {
         Block::Stump => Gnawed,
         Block::Web => Web,
         Block::SpiderEggs => SpiderEggs,
+        _ if block.cones().is_some() => Cone,
         Block::CaveFungus => CaveFungus,
         Block::DragonNest | Block::DragonNest1 => ThickIce,
         _ if block.is_nest() => Nest,
@@ -446,6 +456,7 @@ pub fn layer(block: Block, up: i32) -> u16 {
         Block::DeadLog => pick(DeadEnd, DeadBark, DeadEnd),
         Block::BirchLog | Block::ThinBirchLog => pick(BirchEnd, BirchBark, BirchEnd),
         Block::BirchLeaves => BirchLeaves,
+        Block::BirchTwigs | Block::LarchTwigs => LarchTwigs,
         _ if let Some(wood) = block.wood() => wooden(block, wood),
         _ if block.rails().is_some() => block.rail_metal().map_or(Planks, metal_layer),
         Block::Rug => RugFur,
@@ -551,6 +562,11 @@ pub fn trim(wood: Wood) -> u16 {
     trim_layer(wood) as u16
 }
 
+/// What signs that are made of it are written on.
+pub fn sign_face(wood: Wood) -> u16 {
+    [SpruceFace, PineFace, LarchFace, BirchFace, DeadFace][wood as usize] as u16
+}
+
 /// The texture of a block that is so many blocks across and down a wall or floor, if it's not the same everywhere.
 pub fn running(block: Block, across: i32, down: i32) -> Option<u16> {
     let runs = matches!(block, Block::Clay | Block::CopperOre | Block::IronOre | Block::CoalSeam | Block::Rug)
@@ -617,9 +633,8 @@ pub fn crumbling(block: Block, above: Block) -> Option<u16> {
     crumbles.then(|| layer(block, 0))
 }
 
-/// The textures that turn yellow in autumn. They then give way to the one after the second.
-pub const TURNING: u16 = BirchLeaves as u16;
-pub const FALLING: u16 = LarchLeaves as u16;
+/// The textures of leaves that turn yellow in autumn.
+pub const TURNING: [u16; 2] = [BirchLeaves as u16, LarchLeaves as u16];
 /// The first of the two saplings that do so too.
 pub const SHEDDING: u16 = BirchSapling as u16;
 
@@ -640,8 +655,8 @@ pub const STRAW: u16 = Straw as u16;
 pub const BLANKET: u16 = Blanket as u16;
 pub const LINEN: u16 = Linen as u16;
 
-/// Of hares, deer and wolves, pale and dark, and of rats, and their skin; of birds; of bears; of fish; of beavers; of owls and eagles, and their beaks; of songbirds; of pike and salmon; and of giant beetles and salamanders.
-pub const FUR: [u16; 23] = [
+/// Of hares, deer and wolves, pale and dark, and of rats, and their skin; of birds; of bears; of fish; of beavers; of owls and eagles, and their beaks; of songbirds; of pike and salmon; of giant beetles and salamanders; and of squirrels.
+pub const FUR: [u16; 24] = [
     HareFur as u16,
     DeerFur as u16,
     WolfFur as u16,
@@ -665,7 +680,10 @@ pub const FUR: [u16; 23] = [
     SalmonScales as u16,
     BeetleShell as u16,
     SalamanderSkin as u16,
+    SquirrelFur as u16,
 ];
+
+pub const CONE: u16 = Cone as u16;
 
 /// Of ice dragons: their backs, their bellies, their wings, their horns and claws, and their eyes.
 pub const DRAGON: [u16; 5] = [DragonScales as u16, DragonBelly as u16, DragonWing as u16, Horn as u16, Beak as u16];
@@ -1086,6 +1104,7 @@ const ICONS: &[(Item, [&str; 8])] = &[
         ["  6666  ", " 6    6 ", "5WWWWWW6", "57555566", " 755556 ", " 755556 ", "  55566 ", ""],
     ),
     (Item::Charcoal, ["", "    xX  ", "  xXXxx ", " xXxxXx ", " xxXxxxx", "xXxxXXx ", " xxxxx  ", ""]),
+    (Item::Cone, ["   BM   ", "  BMbM  ", "  MbMB  ", " BbMBbM ", " MBbMbB ", " bMBbMB ", "  bMbB  ", "   bb   "]),
     (Item::Coal, ["", "  xXX   ", " xXxxXx ", "xXxxxxXx", "xxxxXxxx", " xxXXxxx", "  xxxx  ", ""]),
     (Item::Wax, ["", "", "   ccc  ", "  cFFFt ", " cFFFFt ", " FFFFtt ", " tttttt ", ""]),
     (
@@ -1158,25 +1177,38 @@ fn icon_pixel((item, rows): &(Item, [&str; 8]), x: i32, y: i32) -> [u8; 4] {
 /// Meat, whole: r and R are the meat itself, and x and X what's in it. Fresh, only x differs from the rest.
 fn whole(meat: Meat) -> [&'static str; 8] {
     match meat {
-        Meat::Game => ["", "   rrr  ", "  rRRrr ", " rRxRRr ", " rRRXrr ", "  rrrrc ", "      cc", ""],
-        Meat::Fish => ["", "", "  sSs  s", " sSSSssS", "sxSsSSs ", " SWWWSsS", "  WW   s", ""],
-        // Small, with the tail still on.
-        Meat::Rat => ["", "", "  rr    ", " rRRrr  ", " rRxRRr ", "  rrrr c", "     ccc", ""],
-        // Smaller still, on a bone.
-        Meat::Chipmunk => ["", "", "    rr  ", "   rRRr ", "   rxRr ", "  crrr  ", " cc     ", ""],
-        // As small, with what's left of its wings.
-        Meat::Bat => ["", "", "c      c", "cc rr cc", " crRRrc ", "  rxRr  ", "   rr   ", ""],
+        Meat::Game(Piece::Tiny) => ["", "", "", "   rr   ", "   Rr   ", "", "", ""],
+        Meat::Game(Piece::Small) => ["", "", "   rr   ", "  rRRr  ", "  rxRr  ", "   rrc  ", "", ""],
+        Meat::Game(Piece::Medium) => ["", "   rrr  ", "  rRRrr ", " rRxRRr ", " rRRXrr ", "  rrrrc ", "      cc", ""],
+        Meat::Game(Piece::Large) => {
+            ["  rrrr  ", " rRRRRrr", "rRRxRRRr", "rRxccxRr", "rRRxXRRr", "rrRRRRrr", " rrrrrc ", "      cc"]
+        }
+        Meat::Fish(Piece::Tiny) => ["", "", "", "  sS s  ", "  WWs   ", "", "", ""],
+        Meat::Fish(Piece::Small) => ["", "", "", "  sSs s ", " xSSSs  ", "  WWs s ", "", ""],
+        Meat::Fish(Piece::Medium) => ["", "", "  sSs  s", " sSSSssS", "sxSsSSs ", " SWWWSsS", "  WW   s", ""],
+        Meat::Fish(Piece::Large) => {
+            ["   ss   ", "  sSSs s", " sSSSSss", "sxSSsSSs", "sSSsSSs ", " SWWWSss", " WWWWs s", "   s    "]
+        }
     }
 }
 
 /// Meat, in strips.
 fn strips(meat: Meat) -> [&'static str; 8] {
     match meat {
-        Meat::Fish => ["", "  nn   n", " nNNNnN ", "  nn   n", "  nn   n", " nNNNnN ", "  nn   n", ""],
-        Meat::Rat => ["", "", "  nN  N ", " nN  nN ", " nN nN  ", "  nNn  c", "   n ccc", ""],
-        Meat::Chipmunk => ["", "", "   nN N ", "   nN N ", "  nN nN ", "  nN n  ", "   n    ", ""],
-        Meat::Bat => ["", "", " nN  Nn ", "  nN Nn ", "  nNnN  ", "   nNn  ", "    n   ", ""],
-        _ => ["  nN nN ", "  nN nN ", " nNn nN ", " nN nNn ", " nN nN  ", " nNnnN  ", "  n nN  ", "     n  "],
+        Meat::Game(Piece::Tiny) => ["", "", "", "   nN   ", "    n   ", "", "", ""],
+        Meat::Game(Piece::Small) => ["", "", "   nN N ", "   nN N ", "  nN nN ", "  nN n  ", "   n    ", ""],
+        Meat::Game(Piece::Medium) => {
+            ["  nN nN ", "  nN nN ", " nNn nN ", " nN nNn ", " nN nN  ", " nNnnN  ", "  n nN  ", "     n  "]
+        }
+        Meat::Game(Piece::Large) => {
+            ["nN nN nN", "nN nN nN", "nNnnNnnN", "nN nN nN", "nN nNnnN", "nNnnN nN", "nN nN nN", " n  n  n"]
+        }
+        Meat::Fish(Piece::Tiny) => ["", "", "", "  nN n  ", "   nn   ", "", "", ""],
+        Meat::Fish(Piece::Small) => ["", "", "", "  nn  n ", " nNNnN  ", "  nn  n ", "", ""],
+        Meat::Fish(Piece::Medium) => ["", "  nn   n", " nNNNnN ", "  nn   n", "  nn   n", " nNNNnN ", "  nn   n", ""],
+        Meat::Fish(Piece::Large) => {
+            [" nnnn  n", "nNNNNnnN", "nNNNNNN ", " nnnn  n", " nnnn  n", "nNNNNnnN", "nNNNNNN ", " nnnn  n"]
+        }
     }
 }
 
@@ -1202,7 +1234,7 @@ fn meat_letter(meat: Meat, cure: Cure, x: i32, y: i32) -> u8 {
         (Cure::Smoked, b's') => b'h',
         (Cure::Smoked, b'S') => b'H',
         (Cure::Smoked, b'W') => b't',
-        (Cure::Raw | Cure::Salted | Cure::Roast | Cure::Smoked, b'x') if meat == Meat::Fish => b'k',
+        (Cure::Raw | Cure::Salted | Cure::Roast | Cure::Smoked, b'x') if matches!(meat, Meat::Fish(_)) => b'k',
         (Cure::Roast, b'r') => b'm',
         (Cure::Roast, b'R') => b'M',
         (Cure::Roast, b'x' | b'X') => b'b',
@@ -1782,6 +1814,12 @@ const DEAD: Boards = Boards {
     split: 0.07,
 };
 
+/// One board of it, planed smooth to be written on: with no gaps or knots, and hardly any grain.
+fn planed(wood: &Boards, seed: u32, x: i32, y: i32) -> [u8; 3] {
+    let light = 1.04 + 0.1 * (hash01(seed, x / 6, y) - 0.5);
+    std::array::from_fn(|c| ((wood.colors[0][c] + wood.colors[1][c]) / 2.0 * light).min(255.0) as u8)
+}
+
 /// Boards over `RUN` blocks each way. Each block is whole boards high, or wide if they're upright.
 fn boards(wood: &Boards, seed: u32, x: i32, y: i32) -> [u8; 3] {
     const ACROSS: i32 = RUN * SIZE as i32;
@@ -1973,6 +2011,11 @@ fn pixel(layer: Layer, x: i32, y: i32) -> [u8; 4] {
             }
         }
         // Streaked along the grain.
+        SpruceFace => planed(&SPRUCE, seed, x, y),
+        PineFace => planed(&PINE, seed, x, y),
+        LarchFace => planed(&LARCH, seed, x, y),
+        BirchFace => planed(&BIRCH, seed, x, y),
+        DeadFace => planed(&DEAD, seed, x, y),
         PineTrim | LarchTrim | BirchTrim | DeadTrim => {
             let color = match layer {
                 PineTrim => [150, 104, 54],
@@ -2328,6 +2371,9 @@ fn pixel(layer: Layer, x: i32, y: i32) -> [u8; 4] {
         EagleFeathers => rough([84, 64, 46], 0.3),
         Beak => rough([226, 172, 52], 0.06),
         Rust => rough([156, 84, 50], 0.1),
+        SquirrelFur => rough([160, 78, 38], 0.15),
+        // Scales in rows, each darker below.
+        Cone => rough(if (y + x / 4 % 2 * 2) % 4 == 3 { [88, 58, 36] } else { [142, 100, 62] }, 0.12),
         Yellow => rough([214, 186, 58], 0.08),
         Olive => rough([112, 116, 58], 0.16),
         BearFur => rough([84, 58, 40], 0.16),

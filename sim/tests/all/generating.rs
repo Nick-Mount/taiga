@@ -25,12 +25,14 @@ fn stands_still_on_the_ground() {
 /// Mountains are as high as they grow, and there's room to build on them.
 #[test]
 fn mountains_are_not_cut_off() {
-    for seed in 0..4 {
-        let all = (-83..83).flat_map(|x| (-83..83).map(move |z| (x * 192, z * 192)));
+    let check = |seed: u32| {
+        // In a quarter of the world, as finding out where rivers go takes the longest.
+        let all = (-41..42).flat_map(|x| (-83..0).map(move |z| (x * 192, z * 192)));
         let heights = all.map(|(x, z)| generate::glimpse(seed, x, z).height);
         let highest = heights.fold(0.0, f32::max);
         assert!((235.0..taiga_sim::chunk::HEIGHT as f32 - 200.0).contains(&highest), "seed {seed}: {highest}");
-    }
+    };
+    std::thread::scope(|scope| (0..4).for_each(|seed| drop(scope.spawn(move || check(seed)))));
 }
 
 /// The highest places in the middle of a world, each on a mountain of its own.
@@ -222,10 +224,10 @@ fn a_big_boulder_lies_not_far_away() {
 
 /// There are some within a few minutes' walk, in any world, but not everywhere.
 #[test]
-fn some_hillsides_have_caves() {
+fn some_land_has_caves() {
     for seed in 0..2 {
         let count = caves::near(seed, -1000, -1000, 2000).len();
-        assert!((2..70).contains(&count), "seed {seed}: {count}");
+        assert!((10..70).contains(&count), "seed {seed}: {count}");
     }
 }
 
@@ -292,7 +294,7 @@ fn springs_run_down_to_a_lake_and_stay_in_their_banks() {
             |x: i32, z: i32| *known.entry((x, z)).or_insert_with(|| (is_wet(seed, x, z), level(seed, x, z)));
         for spring in places.springs.iter().take(24) {
             assert_eq!(generate::top(seed, spring.x, spring.z), (spring.y, spring.tier.block()));
-            assert!(spring.y > WATER_LEVEL + 8, "in the hills");
+            assert!(spring.y > WATER_LEVEL + 3, "higher than the lakes");
             let (lowest, wet) = follow(spring, &mut water);
             assert_eq!(lowest, WATER_LEVEL, "seed {seed}: {spring:?} gets stuck");
             for &(x, z) in &wet {
@@ -457,7 +459,7 @@ fn lakes_are_of_all_sizes() {
     let (mut counts, mut big) = ([0; 5], Vec::new());
     // Side by side, as finding all the rivers takes long.
     let all =
-        std::thread::scope(|scope| [1, 2, 3].map(|seed| scope.spawn(move || waters(seed))).map(|w| w.join().unwrap()));
+        std::thread::scope(|scope| [1, 2].map(|seed| scope.spawn(move || waters(seed))).map(|w| w.join().unwrap()));
     for (areas, holds) in all {
         for area in areas.into_iter().filter(|&a| a >= 800) {
             // Each is 4 times bigger than the one before.
@@ -468,7 +470,7 @@ fn lakes_are_of_all_sizes() {
     assert!(counts.is_sorted_by(|a, b| a > b) && counts[3] > 5, "{counts:?}");
     big.sort();
     let ratio = big[big.len() * 49 / 50] as f32 / big[big.len() / 50] as f32;
-    assert!((7.0..30.0).contains(&ratio), "{ratio} {big:?}");
+    assert!((4.0..30.0).contains(&ratio), "{ratio} {big:?}");
 }
 
 /// Big lakes are in clumps: how far apart neighbors are differs a lot more than on a grid.

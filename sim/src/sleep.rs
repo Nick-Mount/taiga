@@ -26,6 +26,16 @@ pub struct Sleep {
     health: f32,
 }
 
+impl Sleep {
+    /// How high someone in bed reaches from the floor, in blocks.
+    pub(crate) const LIES: f32 = 0.9;
+
+    /// The middles of the bottoms of its two cells, the head first.
+    pub(crate) fn halves(&self) -> [Point; 2] {
+        [self.head, self.head - self.way].map(|p| (p.as_vec3() + Vec3::new(0.5, 0.0, 0.5)).into())
+    }
+}
+
 /// Where the eyes of someone are who sleeps in the bed with this head.
 pub fn sleep_eye(head: IVec3) -> Vec3 {
     head.as_vec3() + Vec3::new(0.5, EYES, 0.5)
@@ -59,7 +69,9 @@ impl Sim {
 
     /// Whether they could sleep in the bed with this head now, or go on sleeping.
     fn can_sleep(&self, head: IVec3) -> bool {
-        let is_bed = |p: IVec3| self.world.at(p).is_some_and(|b| b.bed().is_some()) && self.world.buried(p) <= BURIED;
+        let is_free =
+            |p: IVec3, bed: Block| self.world.buried(p) <= BURIED && !self.world.is_flooded(p, bed.standing_height());
+        let is_bed = |p: IVec3| self.world.at(p).is_some_and(|b| b.bed().is_some() && is_free(p, b));
         let foot = self.world.bed_at(head);
         let freezing = self.vitals.warmth < TOO_COLD && self.warming() < 0.0;
         self.is_night() && is_bed(head) && foot.is_some_and(is_bed) && !freezing
@@ -102,9 +114,15 @@ impl Sim {
         }
     }
 
+    /// How many of those who are up are in bed, and how many are up at all.
+    pub fn in_bed(&self) -> (usize, usize) {
+        self.those_up().fold((0, 0), |(in_bed, all), p| (in_bed + usize::from(p.sleep.is_some()), all + 1))
+    }
+
     /// Whether everyone who's up is asleep, so that time may go by faster.
     pub(crate) fn all_sleep(&self) -> bool {
-        self.those_up().next().is_some() && self.those_up().all(|p| p.sleep.is_some())
+        let (in_bed, all) = self.in_bed();
+        all > 0 && in_bed == all
     }
 
     /// A bed here, its foot first, with its head away from the player, if there's room.
@@ -113,9 +131,7 @@ impl Sim {
         let head = foot + way;
         let fits = [foot, head].into_iter().all(|p| {
             let someone = self.someone_overlaps(p) || self.animals.overlap(p);
-            self.world.at(p).is_some_and(Block::has_room)
-                && self.world.at(p - IVec3::Y).is_some_and(Block::is_solid)
-                && !someone
+            self.world.at(p).is_some_and(Block::has_room) && self.world.is_firm(p - IVec3::Y) && !someone
         });
         if fits { vec![(foot, Block::of_bed(false, way)), (head, Block::of_bed(true, way))] } else { Vec::new() }
     }
@@ -182,9 +198,24 @@ impl Sim {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::regions::Regions;
+    use crate::overview::Progress;
     use crate::{DAY, LOAD_RADIUS};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn nobody_sleeps_in_a_flooded_bed() {
+        let mut sim = crate::made::sim(1, 1);
+        while !sim.is_night() {
+            sim.time += DAY / 240.0;
+        }
+        let foot = sim.player.pos.floor().as_ivec3() + IVec3::Y * 20;
+        let head = foot - IVec3::Z;
+        sim.world.set(foot, Block::Bed);
+        sim.world.set(head, Block::BedHead);
+        assert!(sim.can_sleep(head));
+        sim.world.wet(head);
+        assert!(!sim.can_sleep(head));
+    }
 
     /// How long the player has to wait for a night in a real world to go by, in `WORLD`, a copy of a save,
     /// or only for the first `HOURS` of it: `WORLD=copy.taiga cargo test --release report_night -- --ignored --nocapture`.
@@ -194,8 +225,7 @@ mod tests {
         let path = std::env::var("WORLD").expect("which world");
         let radius = std::env::var("RADIUS").ok().and_then(|r| r.parse().ok()).unwrap_or(LOAD_RADIUS);
         let (mut sim, _saver) = crate::worlds::open(path.as_ref(), radius).unwrap();
-        let regions = Regions::on(&sim.world.land, &Regions::beside(path.as_ref()), |_| ());
-        sim.populations.set(regions, &sim.world.chunks);
+        sim.set_up_animals(&Progress::default()).unwrap();
         while !sim.world.is_settled() {
             sim.pass();
             std::thread::sleep(Duration::from_millis(1));

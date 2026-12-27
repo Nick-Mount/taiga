@@ -19,8 +19,8 @@ struct Globals {
     outdoors: f32,
     // The color of daylight now, and how thick the snow or rain in the air is.
     daylight: vec4f,
-    // How far along ripples are, in seconds, in x; how much of their leaves birches and larches have dropped in y,
-    // and the texture that does in z, with bare twigs after it; how far up and down hands are seen, as a tangent, in w.
+    // How far along ripples are, in seconds, in x; how much of their leaves birches and larches far away, and saplings, have
+    // dropped in y; the texture of the leaves of larches in z; how far up and down hands are seen, as a tangent, in w.
     ripples_and_leaves: vec4f,
     // The block that's being broken, and how far along that is, 0 to 1.
     breaking: vec4f,
@@ -32,7 +32,7 @@ struct Globals {
     // How clearly the player's breath shows, in x, and how far along it is, in y;
     // how thick the smoke is where the eye is, and how much firelight there is, 0 to 1, in z and w.
     breath: vec4f,
-    // How much leaves have turned, 0 to 1, in x; the texture that does in y; whether it rains or snows anywhere in
+    // How much leaves have turned, 0 to 1, in x; the texture of those of birches in y; whether it rains or snows anywhere in
     // `weather` in z; how cloudy it is here in w.
     season: vec4f,
     // Where `weather` starts along x and z, and how far clouds have drifted along them, in blocks.
@@ -44,7 +44,7 @@ struct Globals {
     sight: vec4i,
     // The temperature outdoors at the eye, and the height above which it gets colder.
     outdoor_heat: vec4f,
-    // Where torches in hands are, from the eye, and how bright, 0 to 1. The player's own is at the eye.
+    // Where torches in hands are, from the eye, and how bright, 0 to 1. The player's own is at their eyes.
     torches: array<vec4f, TORCHES>,
     // Which way the sun is, and how strong a sunrise or sunset is, 0 to 1.
     sun: vec4f,
@@ -925,8 +925,8 @@ fn normal_of(from_eye: vec3f) -> vec3f {
     return select(n, -n, dot(n, from_eye) > 0.0);
 }
 
-// How much firelight reaches something, 0 to 1, with that of torches in hands. The player's own is so near the eye that
-// whatever is seen is lit by it. The others' go through walls.
+// How much firelight reaches something, 0 to 1, with that of torches in hands. They go through walls,
+// which shows only where they aren't seen from the eyes of whoever holds them.
 fn fire_level(level: f32, from_eye: vec3f) -> f32 {
     var most = level;
     for (var i = 0; i < 4; i++) {
@@ -1082,10 +1082,7 @@ fn turned(rgb: vec3f) -> vec3f {
 @fragment
 fn solid_fragment(in: BlockVertex) -> Sampled {
     let normal = normal_of(in.from_eye);
-    let larch = u32(globals.ripples_and_leaves.z);
-    let sheds = in.layer == larch || in.layer == u32(globals.season.y);
-    let fell = sheds && hash(floor(in.uv * 16.0) + 0.5) < globals.ripples_and_leaves.y;
-    let color = textureSample(textures, texture_sampler, in.uv, select(in.layer, larch + 1u, fell));
+    let color = textureSample(textures, texture_sampler, in.uv, in.layer);
     let broken = break_apart(in, normal);
     let samples = near_samples(in.clip, in.from_eye, 0.0);
     if color.a < 0.5 || broken == 0.0 || samples == 0u {
@@ -1099,7 +1096,7 @@ fn solid_fragment(in: BlockVertex) -> Sampled {
         }
         rgb = turned(rgb);
     }
-    if sheds && !fell {
+    if in.layer == u32(globals.ripples_and_leaves.z) || in.layer == u32(globals.season.y) {
         rgb = turned(rgb);
     }
     let spring = in.layer - globals.breaking_layers.z;
@@ -1474,6 +1471,28 @@ fn fall_fragment(in: FallVertex) -> @location(0) vec4f {
     return in.color;
 }
 
+// What thermal vision shows of a room.
+struct RoomVertex {
+    @builtin(position) clip: vec4f,
+    @location(0) color: vec4f,
+}
+
+@vertex
+fn room_vertex(@location(0) at: vec3f, @location(1) color: vec4f) -> RoomVertex {
+    let from_eye = near_eye(at) - globals.eye;
+    // What hides the walls hides this too.
+    var seen = 1.0 - snow_veil(from_eye);
+    if globals.medium != 0u {
+        seen *= 1.0 - murk(from_eye);
+    }
+    return RoomVertex(globals.view_proj * vec4f(from_eye, 1.0), vec4f(pow(color.rgb, vec3f(2.2)), color.a * seen));
+}
+
+@fragment
+fn room_fragment(in: RoomVertex) -> @location(0) vec4f {
+    return in.color;
+}
+
 struct FarVertex {
     @builtin(position) clip: vec4f,
     @location(0) from_eye: vec3f,
@@ -1626,7 +1645,9 @@ fn hud_fragment(in: HudVertex) -> @location(0) vec4f {
     if in.textured == HUD_MAP {
         let size = vec2f(textureDimensions(map));
         let texel = clamp(in.uv * size, vec2f(0.0), size - 1.0);
-        return vec4f(pow(textureLoad(map, vec2u(texel), 0).rgb, vec3f(2.2)), 1.0);
+        // Where the land isn't known, there's nothing.
+        let land = textureLoad(map, vec2u(texel), 0);
+        return vec4f(pow(land.rgb, vec3f(2.2)), land.a);
     }
     // An outline, behind something. What it's around is just as near.
     if in.textured == HUD_OUTLINE && textureLoad(depths, vec2i(in.clip.xy), 0) > in.depth * 1.01 {

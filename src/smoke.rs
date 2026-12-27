@@ -3,6 +3,7 @@
 
 use crate::light::Lights;
 use crate::mesh::{Vertex, wave};
+use crate::perspective::Viewpoint;
 use crate::{dragons, friends, hand};
 use glam::{IVec3, Vec3};
 use taiga_sim::FLAT_SIDES;
@@ -10,7 +11,7 @@ use taiga_sim::fires::Burns;
 use taiga_sim::heat::{Room, lets_air_by, spread};
 use taiga_sim::noise::hash01;
 use taiga_sim::water::Surface;
-use taiga_sim::{Block, FADES, Point, Sim, TICK};
+use taiga_sim::{FADES, Point, Sim, TICK};
 
 /// Seconds between puffs.
 const EVERY: f64 = 0.12;
@@ -114,8 +115,9 @@ fn wind_at(sim: &Sim, at: Point) -> Vec3 {
     Vec3::new(here.way.x, 0.0, here.way.y) * (0.25 + here.wind)
 }
 
-/// Where the smoke is, `t` (0 to 1) of the way from the last tick to this one. `wider` is as in `hand::in_world`.
-pub fn paint(sim: &Sim, lights: &Lights, warm: &[Surface], eye: Point, wider: f32, t: f32) -> Vec<Vertex> {
+/// Where the smoke is, `t` (0 to 1) of the way from the last tick to this one.
+pub fn paint(sim: &Sim, lights: &Lights, warm: &[Surface], view: &Viewpoint, t: f32) -> Vec<Vertex> {
+    let &Viewpoint { eye, wider, .. } = view;
     let time = sim.time + f64::from(t * TICK);
     let mut puffs = Vec::new();
     for fire in sim.all_fires().filter(|fire| fire.is_there && fire.smoke > 0.0) {
@@ -133,10 +135,10 @@ pub fn paint(sim: &Sim, lights: &Lights, warm: &[Surface], eye: Point, wider: f3
             _ => {}
         }
     }
-    let others = friends::torch_tips(sim, t).map(|(tip, kind, high)| (tip.raw(), kind, high));
-    let own = hand::torch_tips(sim, t)
-        .into_iter()
-        .map(|(tip, kind)| (hand::in_world(sim, eye, tip, wider, t), kind, sim.inventory.flame(kind)));
+    let others = friends::torch_tips(sim, view.shows_player, t).map(|(tip, kind, high)| (tip.raw(), kind, high));
+    let own = if view.is_first() { hand::torch_tips(sim, t) } else { Vec::new() };
+    let own =
+        own.into_iter().map(|(tip, kind)| (hand::in_world(sim, eye, tip, wider, t), kind, sim.inventory.flame(kind)));
     for (tip, _, high) in others.chain(own).filter(|(_, kind, _)| kind.smoke() > 0.0) {
         if eye.distance(tip) < CANDLE_SEEN {
             rise(&HELD_CANDLE, &above(sim, tip), IVec3::ZERO, time, high, &mut puffs);
@@ -164,7 +166,7 @@ pub fn paint(sim: &Sim, lights: &Lights, warm: &[Surface], eye: Point, wider: f3
     for water in warm {
         let at = IVec3::new(water.x, water.y, water.z);
         // It may have frozen or run off since.
-        if eye.distance(at.as_vec3()) > STEAM_SEEN || !sim.world.at(at).is_some_and(Block::is_water) {
+        if eye.distance(at.as_vec3()) > STEAM_SEEN || !sim.world.has_water(at) {
             continue;
         }
         let indoors = sim.heat.room_temperature(at + IVec3::Y);
@@ -190,7 +192,7 @@ pub fn paint(sim: &Sim, lights: &Lights, warm: &[Surface], eye: Point, wider: f3
     puffs.extend(breath.map(|(pos, size, alpha)| Puff { pos, size, alpha, what: What::Cold }));
     let melting = dragons::melting(sim, t, time).into_iter().filter(|m| eye.distance(m.0) < SEEN);
     puffs.extend(melting.map(|(pos, size, alpha)| Puff { pos, size, alpha, what: What::Steam }));
-    let look = sim.look_direction(t);
+    let look = view.direction;
     let right = look.cross(Vec3::Y).normalize();
     let up = right.cross(look).normalize();
     // Those up close would be all that's seen.
@@ -273,6 +275,7 @@ fn rise(plume: &Plume, path: &[Vec3], fire: IVec3, time: f64, thick: f32, puffs:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use taiga_sim::Block;
     use taiga_sim::made;
 
     #[test]

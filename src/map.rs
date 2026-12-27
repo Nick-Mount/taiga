@@ -1,4 +1,5 @@
-//! The map: the land, with the season's snow and ice, the player's marks on it, and where everyone is. North is up.
+//! The map: the land, as far as the server told of it, with the season's snow and ice, the player's marks on it, and where
+//! everyone is. North is up.
 
 use crate::far;
 use crate::friends;
@@ -13,6 +14,8 @@ use taiga_sim::changes::LogReader;
 use taiga_sim::cover::Cover;
 use taiga_sim::generate::{self, Glimpse, TREE_CELL, WATER_LEVEL};
 use taiga_sim::geothermal;
+use taiga_sim::land::Afar;
+use taiga_sim::overview::Progress;
 use taiga_sim::torus::{AROUND, closest, wrap_cell};
 use taiga_sim::ways::{CHUNKS, Ways};
 use taiga_sim::{
@@ -302,9 +305,9 @@ enum Spot {
 }
 
 impl Editor {
-    /// Beside a mark, but clear of the time and the vitals.
+    /// Beside a mark, but clear of the time, the vitals and who's in bed.
     fn new(layout: &Layout, mark: Vec2) -> Self {
-        let most = layout.size - EDITOR - Vec2::new(4.0, hud::VITALS.y);
+        let most = layout.size - EDITOR - Vec2::new(4.0, hud::VITALS_AND_BEDS.y);
         let right = mark.x + 14.0;
         // On the other side, if there's no room.
         let x = if right > most.x { mark.x - 14.0 - EDITOR.x } else { right };
@@ -338,7 +341,7 @@ impl Editor {
 
         let at = self.name();
         ui.boxed(at, Vec2::new(INSIDE, ROW), None, hud::CELL);
-        hud::text_field(ui, at + Vec2::new(4.0, 5.0), &waypoint.name);
+        hud::text_field(ui, at + Vec2::new(4.0, 5.0), "Name", &waypoint.name);
 
         for sign in Sign::ALL {
             let at = self.sign(sign);
@@ -515,13 +518,24 @@ const SKULL: Icon = Icon {
     up: 0.0,
 };
 
+/// How wide and high a small skull is.
+pub const SMALL: f32 = 9.0;
+
+/// A skull that's as big as a letter, for how often someone died.
+pub fn small_skull(ui: &mut Painter, corner: Vec2) {
+    paint_pixels(ui, corner, 1.0, &SKULL, SKULL.color);
+}
+
 fn paint_icon(ui: &mut Painter, middle: Vec2, icon: &Icon, color: Color) {
-    let corner = (middle - 4.5 * PIXEL).round();
+    paint_pixels(ui, (middle - 4.5 * PIXEL).round(), PIXEL, icon, color);
+}
+
+fn paint_pixels(ui: &mut Painter, corner: Vec2, pixel: f32, icon: &Icon, color: Color) {
     for (y, row) in icon.rows.iter().enumerate() {
         for (x, c) in row.chars().enumerate().filter(|&(_, c)| c != ' ') {
             let color = if c == '#' { color } else { DARK };
-            let at = corner + Vec2::new(x as f32, y as f32) * PIXEL;
-            ui.boxed(at, Vec2::splat(PIXEL), None, color);
+            let at = corner + Vec2::new(x as f32, y as f32) * pixel;
+            ui.boxed(at, Vec2::splat(pixel), None, color);
         }
     }
 }
@@ -539,17 +553,17 @@ fn ahead(player: &Player) -> Vec2 {
     Vec2::new(player.yaw.sin(), -player.yaw.cos())
 }
 
-/// Where on a screen of this size to show what's past its edge: on the way there from the middle, but clear of the time and
-/// the vitals. None if it isn't past it.
+/// Where on a screen of this size to show what's past its edge: on the way there from the middle, but clear of the time,
+/// the vitals and who's in bed. None if it isn't past it.
 fn at_edge(size: Vec2, p: Vec2) -> Option<Vec2> {
     let (middle, away) = (size / 2.0, p - size / 2.0);
     let past = (away.abs() / (middle - MARGIN)).max_element();
     (past > 1.0).then(|| {
         let at = middle + away / past;
-        let (top, bottom) = (hud::TIME + MARGIN, size.y - hud::VITALS.y - MARGIN);
+        let (top, bottom) = (hud::TIME + MARGIN, size.y - hud::VITALS_AND_BEDS.y - MARGIN);
         let y = if at.x > size.x - CLOCK {
             at.y.max(top)
-        } else if at.x < hud::VITALS.x + MARGIN {
+        } else if at.x < hud::VITALS_AND_BEDS.x + MARGIN {
             at.y.min(bottom)
         } else {
             at.y
@@ -642,14 +656,18 @@ fn paint_other(ui: &mut Painter, layout: &Layout, map: &Map, who: &Someone) {
 
 /// The chunks that are loaded, by where they are in the middle of the world: there, it's known what's frozen.
 #[derive(Default)]
-struct Loaded(HashMap<ChunkPos, Arc<Chunk>>);
+struct Loaded(HashMap<ChunkPos, (Arc<Chunk>, SoakedTops)>);
+
+/// See `World::soaked_tops`.
+type SoakedTops = HashMap<(i32, i32), (i32, Block)>;
 
 impl Loaded {
     fn of(sim: &Sim) -> Self {
         let near = ChunkPos::containing(sim.player.pos).within(sim.world.load_radius());
         // The outermost aren't frozen as they should be.
         let near = near.into_iter().filter(|&pos| sim.world.is_snowed(pos));
-        Self(near.filter_map(|pos| Some((Self::place(pos), sim.world.chunk(pos)?.clone()))).collect())
+        let known = |pos| Some((sim.world.chunk(pos)?.clone(), sim.world.soaked_tops(pos).collect()));
+        Self(near.filter_map(|pos| Some((Self::place(pos), known(pos)?))).collect())
     }
 
     fn place(pos: ChunkPos) -> ChunkPos {
@@ -658,10 +676,14 @@ impl Loaded {
 
     /// The ice on the water in a column.
     fn ice(&self, p: IVec2) -> Option<Ice> {
-        let chunk = self.0.get(&Self::place(ChunkPos::of_block(p.x, p.y)))?;
+        let (chunk, soaked) = self.0.get(&Self::place(ChunkPos::of_block(p.x, p.y)))?;
         let (x, z) = (p.x.rem_euclid(chunk::SIZE), p.y.rem_euclid(chunk::SIZE));
         let y = chunk.water_top(x, z);
-        let thickness = match chunk.get(x, y, z) {
+        let there = chunk.get(x, y, z);
+        // Around a block, if that's in the surface. Without any other water, `y` is only where there was some.
+        let is_top = |soaked: &(i32, Block)| soaked.0 >= y || !there.is_wet();
+        let (y, top) = soaked.get(&(x, z)).copied().filter(is_top).unwrap_or((y, there));
+        let thickness = match top {
             Block::ThinIce => 0.1,
             Block::Ice => 0.5,
             Block::ThickIce => 1.0,
@@ -753,10 +775,12 @@ impl Cartographer {
 
     fn notice_changes(&mut self, sim: &Sim) {
         let edits = self.land.edits_unless_busy(&mut self.edits);
-        self.changed.extend(edits);
+        // How steep land is, and so how light, also goes by what's north of it.
+        let south = |pos: ChunkPos| ChunkPos::new(pos.x, pos.z + 1);
+        self.changed.extend(edits.into_iter().flat_map(|pos| [pos, south(pos)]));
         // The land doesn't tell what's frozen. That's also news where a chunk has just been loaded, which is logged at its
         // bottom.
-        let is_wet = |p: IVec3| sim.world.at(p).is_some_and(Block::is_wet);
+        let is_wet = |p: IVec3| sim.world.at(p).is_some_and(Block::is_wet) || sim.world.is_soaked(p);
         let news = sim.world.changes_for(&mut self.log).iter().filter(|change| change.at.y == 0 || is_wet(change.at));
         self.changed.extend(news.map(|change| ChunkPos::of_block(change.at.x, change.at.z)));
     }
@@ -808,19 +832,23 @@ fn draw_part(land: &Land, request: &Request, part: Part) -> Vec<[u8; 4]> {
     let mut pixels = vec![[0; 4]; width * height];
     let start = area.corner + part.from * texel;
     let block = |x: i32, z: i32| start + IVec2::new(x, z) * texel + texel / 2;
-    let mut heights: Vec<i32> = (0..width as i32).map(|x| land.ground(block(x, -1).x, block(x, -1).y)).collect();
+    let seen = |p: IVec2| land.seen(p.x, p.y);
+    let mut heights: Vec<_> = (0..width as i32).map(|x| seen(block(x, -1)).map(|seen| seen.y)).collect();
     for (z, row) in pixels.chunks_exact_mut(width).enumerate() {
         for (x, pixel) in row.iter_mut().enumerate() {
             let p = block(x as i32, z as i32);
-            let (y, top) = land.top(p.x, p.y);
+            // Nothing, where that isn't known.
+            let Some(Afar { y, top, level }) = seen(p) else {
+                heights[x] = None;
+                continue;
+            };
             // Salt and coal are for finding.
             let top = match top {
                 Block::RockSalt => Block::Moss,
                 Block::CoalSeam => Block::BogMoss,
                 _ => top,
             };
-            let north = std::mem::replace(&mut heights[x], y);
-            let level = land.level(p.x, p.y);
+            let north = heights[x].replace(y).unwrap_or(y);
             let color = if y < level {
                 let water = far::water(level - y, top);
                 water_color(water, loaded.ice(p).unwrap_or_else(|| Ice::usual(water, p, snow)))
@@ -856,7 +884,7 @@ fn draw_part(land: &Land, request: &Request, part: Part) -> Vec<[u8; 4]> {
 /// The whole world, from the north, as a square this many pixels wide. Where the player starts is in the middle.
 pub fn draw_world(land: &Land, time: f64, width: usize) -> Vec<[u8; 4]> {
     let texel = AROUND / width as i32;
-    let snow = Cover::usual(land.seed, time);
+    let snow = Cover::usual(land.seed(), time);
     let pixel = |x: usize, z: usize| {
         let p = IVec2::new(x as i32, z as i32) * texel + texel / 2 - AROUND / 2;
         let (y, top) = land.top(p.x, p.y);
@@ -904,7 +932,7 @@ pub fn draw_ways(land: &Land, width: usize) -> Vec<[u8; 4]> {
     ];
     /// In chunks.
     const SMALL: usize = 64;
-    let ways = Ways::guess(land);
+    let ways = Ways::guess(land, (&Progress::default(), 1.0)).expect("nobody cancels it");
     let lands = ways.lands();
     let mut sizes = vec![0; lands.iter().max().map_or(0, |last| *last as usize) + 1];
     lands.iter().for_each(|id| sizes[*id as usize] += 1);
@@ -927,7 +955,7 @@ pub fn draw_geothermal(land: &Land, hot: &[IVec2], width: usize) -> Vec<[u8; 4]>
     let mut pixels = each_pixel(width, |x, z| {
         let p = IVec2::new(x as i32, z as i32) * texel + texel / 2 - AROUND / 2;
         let ground = if land.is_wet(p.x, p.y) { Vec3::new(22.0, 34.0, 62.0) } else { Vec3::splat(58.0) };
-        let heat = geothermal::strength(land.seed, p.x, p.y).sqrt();
+        let heat = geothermal::strength(land.seed(), p.x, p.y).sqrt();
         let glow = Vec3::new(225.0, 45.0, 20.0).lerp(Vec3::new(255.0, 215.0, 60.0), heat);
         ground.lerp(glow, (heat * 2.5).min(1.0))
     });
@@ -1215,6 +1243,17 @@ mod tests {
     }
 
     #[test]
+    fn ice_around_a_block_is_known_where_water_was_higher() {
+        let mut chunk = Chunk::default();
+        let y = WATER_LEVEL - 1;
+        chunk.set(0, y, 0, Block::Fence);
+        assert_eq!(chunk.water_top(0, 0), WATER_LEVEL);
+        let soaked = HashMap::from([((0, 0), (y, Block::Ice))]);
+        let loaded = Loaded(HashMap::from([(ChunkPos::new(0, 0), (Arc::new(chunk), soaked))]));
+        assert!(loaded.ice(IVec2::ZERO).is_some_and(|ice| ice.thickness == 0.5));
+    }
+
+    #[test]
     fn the_map_shows_what_changes() {
         let mut sim = taiga_sim::made::sim(1, 4);
         sim.animals.spawning = false;
@@ -1225,7 +1264,7 @@ mod tests {
             }
         };
         run(&mut sim, 2);
-        let (mut teller, mut client) = (Default::default(), taiga_sim::client::Seen::new(1, 4));
+        let (mut teller, mut client) = (Default::default(), taiga_sim::client::Seen::new(4));
         tell(&mut teller, &mut client, &sim);
         let mut sheet = Sheet::new(&client);
 
@@ -1318,7 +1357,7 @@ mod tests {
 
         // Not under the time or the vitals.
         assert!(at_edge(size, Vec2::new(9000.0, -4500.0)).unwrap().y > hud::TIME);
-        assert!(at_edge(size, Vec2::new(-8000.0, 5100.0)).unwrap().y < 600.0 - hud::VITALS.y);
+        assert!(at_edge(size, Vec2::new(-8000.0, 5100.0)).unwrap().y < 600.0 - hud::VITALS_AND_BEDS.y);
     }
 
     #[test]
@@ -1332,7 +1371,7 @@ mod tests {
             let top = name_at_edge(size, edge, &name);
             assert!(top.x - half >= 2.0 && top.x + half <= size.x - 2.0, "{edge} {top}");
             assert!(top.y >= 2.0 && top.y + LETTER <= size.y - 2.0, "{edge} {top}");
-            let is_over_vitals = edge.x < hud::VITALS.x && top.y + LETTER > size.y - hud::VITALS.y;
+            let is_over_vitals = edge.x < hud::VITALS_AND_BEDS.x && top.y + LETTER > size.y - hud::VITALS_AND_BEDS.y;
             assert!(!is_over_vitals, "{edge} {top}");
         }
     }

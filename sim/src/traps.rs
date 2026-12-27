@@ -116,6 +116,7 @@ mod tests {
     use super::*;
     use crate::food::{Batch, Stored};
     use crate::made;
+    use crate::meat::Piece;
     use crate::{Berry, Cure, Meat};
 
     /// A hungry animal, two blocks from a trap with this in it.
@@ -158,7 +159,7 @@ mod tests {
         assert_eq!(takers(Item::Turnip), [Hare, Rat, Chipmunk, Grouse, Jay]);
         assert_eq!(takers(Item::Berries(Berry::Raspberry)), [Rat, Chipmunk, Grouse, Jay]);
         assert_eq!(takers(Item::BirchBark), [Hare]);
-        assert_eq!(takers(Item::Meat(Meat::Game, Cure::Raw)), [Rat]);
+        assert_eq!(takers(Item::Meat(Meat::Game(Piece::Small), Cure::Raw)), [Rat]);
         assert!([Item::Rock, Item::Hide, Item::Honey, Item::Rotten].into_iter().all(|item| !item.baits_traps()));
     }
 
@@ -177,7 +178,7 @@ mod tests {
 
     #[test]
     fn a_trap_does_nothing_to_who_does_not_want_the_bait() {
-        let (mut sim, mut hare, _) = by_trap(Kind::Hare, Item::Meat(Meat::Game, Cure::Raw));
+        let (mut sim, mut hare, _) = by_trap(Kind::Hare, Item::Meat(Meat::Game(Piece::Small), Cure::Raw));
         assert!(!is_caught(&mut sim, &mut hare), "hares don't eat meat");
         let (mut sim, mut deer, _) = by_trap(Kind::Deer, Item::Turnip);
         assert!(!is_caught(&mut sim, &mut deer), "it's too big");

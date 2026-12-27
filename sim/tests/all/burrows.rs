@@ -3,7 +3,7 @@ use glam::{IVec3, Vec3};
 use taiga_sim::animals::Kind;
 use taiga_sim::burrows::Burrow;
 use taiga_sim::save::{Batch, Crate, Dropped, Stored};
-use taiga_sim::{Animal, Block, Cure, DAY, Input, Item, Meat, Sim};
+use taiga_sim::{Animal, Block, Cure, DAY, Input, Item, Meat, Piece, Sim};
 
 const NOON: f64 = 12.0 / 24.0 * DAY;
 const NIGHT: f64 = 23.5 / 24.0 * DAY;
@@ -56,18 +56,15 @@ fn a_burrow_is_dug_slept_in_left_and_dug_out_again() {
     let bed = *way.last().unwrap();
     assert_eq!((hare.pos + Vec3::Y * 0.1).floor().as_ivec3(), bed);
     assert!(sim.world.at(bed + IVec3::Y).unwrap().is_solid(), "it's under ground");
-    let mounds = burrow(&sim).dug.iter().filter(|d| d.1 == Block::Air).count();
-    assert!(mounds > 0);
+    let heaps = |sim: &Sim| sim.world.find(Block::is_dug_out).len();
+    assert!(heaps(&sim) > 0);
 
     let loaded = common::load(&sim.save(), 3).unwrap();
     assert_eq!(burrow(&loaded).way, way);
-    assert_eq!(burrow(&loaded).dug, burrow(&sim).dug);
 
-    let dug = burrow(&sim).dug.clone();
     sim.cave_in(0);
-    for &(p, was) in &dug {
-        let buried_alive = p == bed;
-        assert!(buried_alive || sim.world.at(p).unwrap().is_solid() == was.is_solid(), "{p} {was:?}");
+    for &p in &way[1..] {
+        assert_eq!(is_open(&sim, p), p == bed, "{p}");
     }
     // It digs itself out in the morning.
     sim.time = DAY + 8.0 / 24.0 * DAY;
@@ -79,12 +76,8 @@ fn a_burrow_is_dug_slept_in_left_and_dug_out_again() {
     // Once it's out, nothing is left after another.
     sim.animals.all.clear();
     sim.cave_in(0);
-    for (p, was) in dug {
-        assert_eq!(sim.world.at(p).unwrap().is_solid(), was.is_solid());
-        if was.is_solid() {
-            assert_eq!(sim.world.at(p), Some(was));
-        }
-    }
+    assert!(way[1..].iter().all(|&p| !is_open(&sim, p)));
+    assert_eq!(heaps(&sim), 0);
 }
 
 #[test]
@@ -108,7 +101,7 @@ fn empty_burrows_go_away_and_holes_of_the_player_stay() {
     sim.world.set(hole, Block::Air);
     let near = sim.player.pos + Vec3::X * 14.0;
     sim.settle(Kind::Hare, near).unwrap();
-    let dug = burrow(&sim).dug.clone();
+    let way = burrow(&sim).way.clone();
     for _ in 0..40 {
         if sim.animals.burrows.is_empty() {
             break;
@@ -116,7 +109,7 @@ fn empty_burrows_go_away_and_holes_of_the_player_stay() {
         wait(&mut sim, 240);
     }
     assert!(sim.animals.burrows.is_empty());
-    assert!(dug.iter().all(|&(p, was)| was == Block::Air || !is_open(&sim, p)));
+    assert!(way[1..].iter().all(|&p| !is_open(&sim, p)));
     assert!(is_open(&sim, hole));
 }
 
@@ -185,7 +178,7 @@ fn rats_tunnel_into_a_pantry_and_eat_unless_its_floor_is_hard() {
                 sim.world.set(middle + IVec3::new(x, y, z), block);
             }
         }
-        let meat = Item::Meat(Meat::Game, Cure::Raw);
+        let meat = Item::Meat(Meat::Game(Piece::Medium), Cure::Raw);
         sim.world.set(middle, Block::Crate);
         let mut save = sim.save();
         save.state.crates.push(stored(middle, meat));
@@ -203,7 +196,8 @@ fn rats_tunnel_into_a_pantry_and_eat_unless_its_floor_is_hard() {
 #[test]
 fn hungry_rats_eat_food_that_lies_around_also_by_a_pantry_they_cant_get_into() {
     for (item, food, eats) in [
-        (Item::Meat(Meat::Game, Cure::Dried), 0.45, true),
+        // One that's fuller may leave some of it.
+        (Item::Meat(Meat::Game(Piece::Medium), Cure::Dried), 0.1, true),
         (Item::Grain, 0.45, true),
         (Item::Grain, 1.0, false),
         (Item::Hide, 0.45, false),

@@ -2,6 +2,7 @@
 //! What's worth having isn't built over, and breaks into items when anything else takes its place. Something new
 //! that's small only has to be put in one of them: what `is_plant` is worth having, unless it's in `is_junk`.
 
+use crate::bees::out_of_combs;
 use crate::food::Batch;
 use crate::hands::all_drops;
 use crate::{Block, Sim, World};
@@ -43,7 +44,11 @@ impl World {
 
     /// A block changed. If something else took the place of what was here, that isn't lost.
     pub(crate) fn crush(&mut self, p: IVec3, before: Block, after: Block) {
-        let washes = after.is_water() && (before.is_ladder() || before.needs_floor());
+        if after.is_water() && before.holds_water() {
+            // It was taken out of the water around it, which didn't break it.
+            return;
+        }
+        let washes = after.is_water() && before.needs_floor();
         let grew = before.is_sapling() && after.is_log();
         if washes {
             self.broken.push((p, before));
@@ -65,16 +70,16 @@ impl Sim {
     /// What broke because something took its place lies there as items.
     pub(crate) fn drop_broken(&mut self) {
         for (p, block) in std::mem::take(&mut self.world.broken) {
-            if block.is_hive() {
-                self.break_hive(p);
-            }
+            // More combs than it looks like.
+            let combs = if block.is_hive() { self.break_hive(p) } else { None };
             if block.is_small_bed() {
                 self.lose_eggs(p);
             }
             if block.is_trap() {
                 self.spill(p);
             }
-            for (item, count) in all_drops(block, p) {
+            let given = combs.map_or_else(|| all_drops(block, p, self.ticks), |combs| out_of_combs(combs).into());
+            for (item, count) in given {
                 self.drop_item(item, Batch { rot: 0.0, count }, p.as_vec3() + 0.5);
             }
         }
@@ -102,6 +107,8 @@ mod tests {
             LoneStick,
             Mushroom,
             CaveFungus,
+            Cones1,
+            Cones4,
             BlueberryBush,
             RipeBlueberryBush,
             SpruceSapling,
@@ -141,7 +148,7 @@ mod tests {
             assert_eq!(broken(before, after), [], "{before:?}");
         }
         let fire = Block::of_fire(100.0);
-        for built in [SteelRails, PineLadder.hung_on(IVec3::X), fire, Rug] {
+        for built in [SteelRails, fire, Rug] {
             assert_eq!(broken(built, Water), [built]);
         }
     }

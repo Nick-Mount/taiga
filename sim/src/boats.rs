@@ -10,6 +10,7 @@ use crate::player::GRAVITY;
 use crate::players::PlayerId;
 use crate::shape::Part;
 use crate::sleds::{CRATE_SIZE, Loaded};
+use crate::water::FULL;
 use crate::{Block, Input, Material, Player, Point, Sim, Sound, TICK, TICK_RATE, Target, World, eases};
 use glam::{IVec3, Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -444,8 +445,7 @@ impl Boat {
         let y = self.pos.y.floor() as i32;
         let is_icy = |b: &Body| {
             let (lo, hi) = b.cells();
-            columns_between(lo, hi)
-                .any(|(x, z)| world.block(x, y, z).is_some_and(|b| b == Block::ThinIce || b.is_ice()))
+            columns_between(lo, hi).any(|(x, z)| world.ice_against(IVec3::new(x, y, z), self.pos.y).is_some())
         };
         self.bodies().iter().filter(|(_, b)| is_icy(b)).map(|(i, _)| *i).collect()
     }
@@ -458,10 +458,12 @@ impl Boat {
 
     /// The topmost cell of the water that a section is in or over.
     fn water_at(&self, world: &World, section: usize) -> Option<IVec3> {
-        let is_water = |p: IVec3| world.at(p).is_some_and(Block::is_water);
+        let is_water = |p: IVec3| world.has_water(p);
         let along = Quat::from_rotation_y(-self.yaw) * Vec3::Z * self.along(section);
         let p = (self.pos + along + Vec3::Y * 0.05).floor().as_ivec3();
-        let is_open = |p: &IVec3| world.at(*p).is_some_and(|b| !b.is_solid());
+        // Not past what sticks out of the water that's around it.
+        let is_covered = |p: IVec3| is_water(p) && world.fill(p) > world.standing_height(p.x, p.y, p.z);
+        let is_open = |p: &IVec3| is_covered(*p) || world.at(*p).is_some() && !world.is_firm(*p);
         let start = (0..=LEDGE).map(|y| p - IVec3::Y * y).take_while(is_open).find(|&p| is_water(p))?;
         (start.y..).map(|y| start.with_y(y)).take_while(|&p| is_water(p)).last()
     }
@@ -481,7 +483,8 @@ impl Boat {
             let height = |y: i32| {
                 let p = p.with_y(y);
                 let layers = world.layers_at(p).map_or(0.0, |s| f32::from(s.0) / 8.0);
-                layers.max(f32::from(u8::from(world.at(p).is_some_and(Block::is_ice))))
+                let ice = world.ice_in(p).filter(|ice| ice.is_ice());
+                layers.max(ice.map_or(0.0, |_| if world.is_soaked(p) { FULL } else { 1.0 }))
             };
             let tops = (p.y..=p.y + 2).map(|y| (y, height(y))).take_while(|t| t.1 > 0.0);
             tops.last().map_or(0.0, |(y, height)| y as f32 + height - b.pos.y)
@@ -505,7 +508,7 @@ impl Boat {
     /// How much of its weight is felt here.
     fn friction(&self, world: &World) -> f32 {
         let below = (self.pos + Vec3::NEG_Y * 0.1).floor().as_ivec3();
-        let slides = |p: IVec3| world.layers_at(p).is_some() || world.at(p).is_some_and(Block::is_ice);
+        let slides = |p: IVec3| world.layers_at(p).is_some() || world.ice_in(p).is_some_and(Block::is_ice);
         match () {
             _ if self.afloat => IN_WATER,
             _ if slides(below) || slides(below + IVec3::Y) => ON_SNOW,
@@ -672,7 +675,7 @@ impl Boat {
                     body.pos.go(axis, by[axis] + 2.0 * GAP * by[axis].signum());
                     let is_rock = |p: &IVec3| {
                         let rock = |b: Block| b.is_rock() || b.is_any_ice() || b.is_spring();
-                        world.at(*p).is_some_and(rock)
+                        world.at(*p).is_some_and(|b| rock(b) || world.is_iced_with(*p, b))
                     };
                     if body.touched(world).iter().any(is_rock) {
                         torn |= self.tear(i);
@@ -775,6 +778,14 @@ impl Boat {
     fn hit(&self, from: Point, direction: Vec3) -> Option<(f32, BoatPart)> {
         let back = self.turn(self.yaw).inverse();
         let (from, direction) = (back * (from - self.pos - Vec3::Y * self.lift), back * direction);
+        self.boxes()
+            .into_iter()
+            .filter_map(|(part, min, max)| Some((Part { min, max, capped: false }.hit(from, direction)?.0, part)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
+    /// All that can be hit of it, and where that is before it's turned.
+    pub(crate) fn boxes(&self) -> Vec<(BoatPart, Vec3, Vec3)> {
         let mut boxes = Vec::new();
         for (i, s) in self.sections.iter().enumerate() {
             let (z, half) = (self.along(i), s.width as f32 / 2.0);
@@ -806,9 +817,6 @@ impl Boat {
             }
         }
         boxes
-            .into_iter()
-            .filter_map(|(part, min, max)| Some((Part { min, max, capped: false }.hit(from, direction)?.0, part)))
-            .min_by(|a, b| a.0.total_cmp(&b.0))
     }
 
     /// Whether a section can have ribs this wide.
@@ -1175,8 +1183,7 @@ impl Sim {
         let is_dry = |p: &Point| {
             let cell = p.floor().as_ivec3();
             let below = cell - IVec3::Y;
-            self.world.standing_height(below.x, below.y, below.z) == 1.0
-                && !self.world.at(cell).is_some_and(Block::is_water)
+            self.world.standing_height(below.x, below.y, below.z) == 1.0 && !self.world.has_water(cell)
         };
         let middle = Point::from(around.floor()) + Vec3::new(0.5, 0.0, 0.5);
         let cells = (-3..=3).flat_map(|x| (-1..=2).flat_map(move |y| (-3..=3).map(move |z| IVec3::new(x, y, z))));
@@ -1678,6 +1685,48 @@ mod tests {
         (0..20 * TICK_RATE as u32).for_each(|_| _ = boat.tick(&sim.world, &Input::default()));
         assert!(boat.burden() > 1.0 && boat.on_ground);
         assert_eq!(boat.water, 0.0);
+    }
+
+    #[test]
+    fn it_floats_in_the_water_over_slabs() {
+        let mut sim = crate::made::sim(1, 1);
+        let p = IVec3::Y * (crate::made::GROUND + 20);
+        let mut over = |block: Block, fill: u8, up: f32| {
+            for (x, z) in (-4..=4).flat_map(|x| (-4..=4).map(move |z| (x, z))) {
+                sim.world.set_soaked(p + IVec3::new(x, 0, z), block, Some(fill));
+            }
+            let boat = Boat { pos: (p.as_vec3() + Vec3::new(0.5, up, 0.5)).into(), ..built(&[1; 3], Hull::Wood) };
+            boat.surface(&sim.world)
+        };
+        assert_eq!(over(Block::Slab, 14, 0.8), Some((p.y as f32 + 0.875, true)));
+        // Not on what's higher than the water.
+        assert_eq!((over(Block::Slab, 2, 0.5), over(Block::TopSlab, 14, 1.0)), (None, None));
+        // Nor is it stuck in the ice around them if it lies on that.
+        over(Block::Slab, 14, 0.8);
+        sim.world.freeze(p, Block::Ice);
+        let at = |up: f32| Boat { pos: (p.as_vec3() + Vec3::new(0.5, up, 0.5)).into(), ..built(&[1], Hull::Wood) };
+        assert!(at(0.875).in_ice(&sim.world).is_empty() && !at(0.4).in_ice(&sim.world).is_empty());
+    }
+
+    #[test]
+    fn ice_around_a_block_tears_hide_as_other_ice_does() {
+        let tears = |block: Block, ice: Block| {
+            let mut sim = crate::made::sim(1, 1);
+            sim.world.prepare(0, 0);
+            let p = IVec3::new(8, crate::made::GROUND + 20, 8);
+            sim.world.set(p, Block::Water);
+            sim.world.set(p, block);
+            sim.world.freeze(p, ice);
+            let mut boat = Boat { pos: (p.as_vec3() + Vec3::new(3.0, 0.3, 0.5)).into(), ..built(&[1], Hull::Hide) };
+            (0..120).any(|_| {
+                boat.drift = Vec3::NEG_X * 3.0;
+                boat.advance(&sim.world)
+            })
+        };
+        for block in [Block::Water, Block::Ladder, Block::Fence] {
+            assert!(tears(block, Block::Ice), "{block:?}");
+        }
+        assert!(!tears(Block::Ladder, Block::Water));
     }
 
     #[test]

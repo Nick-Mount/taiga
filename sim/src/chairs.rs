@@ -31,10 +31,10 @@ impl Block {
 }
 
 impl World {
-    /// Whether someone can sit in a chair here: if it's there, not buried, and has room over it.
+    /// Whether someone can sit in a chair here: if it's there, not buried or under water, and has room over it.
     fn lets_sit(&self, p: IVec3) -> bool {
-        let has_room = self.at(p + IVec3::Y).is_none_or(|b| !b.is_solid() && !b.is_water());
-        self.at(p).is_some_and(Block::is_chair) && self.buried(p) <= BURIED && has_room
+        let has_room = self.at(p + IVec3::Y).is_none_or(|b| !b.is_solid()) && !self.has_water(p + IVec3::Y);
+        self.at(p).is_some_and(Block::is_chair) && self.buried(p) <= BURIED && has_room && !self.is_flooded(p, SEAT)
     }
 }
 
@@ -118,6 +118,15 @@ mod tests {
     }
 
     #[test]
+    fn nobody_sits_in_water_that_gets_to_the_seat() {
+        let (mut sim, p) = sitting();
+        sim.world.set_soaked(p, Block::PineChair, Some(4));
+        assert!(!sim.lost_chair());
+        sim.world.set_soaked(p, Block::PineChair, Some(14));
+        assert!(sim.lost_chair());
+    }
+
+    #[test]
     fn it_is_put_facing_the_player_and_a_click_sits_down_whatever_is_in_hand() {
         let (mut sim, p) = sitting();
         sim.leave_seat();
@@ -172,8 +181,8 @@ mod tests {
     #[test]
     fn who_sits_weighs_on_the_chair() {
         let (sim, p) = sitting();
-        let on: Vec<_> = sim.loads().blocks.into_iter().collect();
-        assert_eq!(on, [(p, sim.inventory.weight_with_body())]);
+        let loads = sim.loads_that_strain();
+        assert_eq!(loads[0].blocks, [(p, sim.inventory.weight_with_body())]);
     }
 
     #[test]

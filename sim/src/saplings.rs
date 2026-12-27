@@ -2,6 +2,7 @@
 //! there's a `Growing` for each that stands. They get higher by a block at a time, and leaves they lost grow back.
 
 use crate::chunk::{Chunk, ChunkPos, HEIGHT, SIZE};
+use crate::forage::stumps_in;
 use crate::generate::{Species, TREE_CELL, TREE_REACH, Tree};
 use crate::land::Made;
 use crate::noise::{place_hash, place_hash01};
@@ -32,6 +33,9 @@ const BY_LEAVES: f32 = 2.5;
 /// gone by autumn, however long the branch was.
 const MENDS: f32 = 0.4;
 
+/// After how many days that are as warm as trees need it a stump is gone, on average: about half a summer.
+const ROTS: f32 = 6.0;
+
 /// For how much of the time it takes to be as high as a generated young tree one is still a sapling.
 const IS_SAPLING: f64 = 0.5;
 /// Up to how high ones that still grow are slim, in blocks. Full-grown shapes look odd on lower ones.
@@ -58,6 +62,11 @@ pub(crate) struct Growing {
     pub height: i32,
     /// How high it'll be where it has all it needs. 0 if that's just as usual.
     pub most: i32,
+}
+
+/// How likely a stump is to be gone after a `STEP` in which it was this warm, of as warm as trees need it.
+fn rots(warmth: f32) -> f32 {
+    1.0 - (-warmth * (STEP / DAY) as f32 / ROTS).exp()
 }
 
 /// How many `STEP`s there have been by then.
@@ -103,6 +112,22 @@ impl Species {
         (Species::BogSpruce, "bog"),
         (Species::Dead, "dead"),
     ];
+    const YOUNG: [(Species, &'static str); 4] = [
+        (Species::YoungSpruce, "young spruce"),
+        (Species::YoungBirch, "young birch"),
+        (Species::YoungPine, "young pine"),
+        (Species::YoungLarch, "young larch"),
+    ];
+
+    /// Of any, also of those that will be another.
+    pub(crate) fn name(self) -> &'static str {
+        let all = Self::GROWN.iter().chain(&Self::YOUNG);
+        all.clone().find(|s| s.0 == self).expect("all of them have a name").1
+    }
+
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        Self::GROWN.iter().chain(&Self::YOUNG).find(|s| s.1 == name).map(|s| s.0)
+    }
 
     pub(crate) fn grown_name(self) -> &'static str {
         Self::GROWN.iter().find(|g| g.0 == self).map_or("spruce", |g| g.1)
@@ -184,7 +209,7 @@ impl Growing {
     }
 
     /// The tree that it is, unless it's a sapling.
-    fn tree(&self) -> Option<Tree> {
+    pub(crate) fn tree(&self) -> Option<Tree> {
         if self.stage == Stage::Sapling {
             return None;
         }
@@ -266,7 +291,7 @@ pub(crate) fn blocks_of(seed: u32, tree: &Tree) -> Places<IVec3, Block> {
     blocks
 }
 
-fn around(pos: ChunkPos) -> impl Iterator<Item = ChunkPos> {
+pub(crate) fn around(pos: ChunkPos) -> impl Iterator<Item = ChunkPos> {
     (-1..=1).flat_map(move |x| (-1..=1).map(move |z| ChunkPos::new(pos.x + x, pos.z + z)))
 }
 
@@ -358,7 +383,7 @@ impl World {
         }
     }
 
-    /// Let a chunk's trees catch up with how long they could have been growing.
+    /// Let a chunk's trees catch up with how long they could have been growing, and its stumps rot.
     pub(crate) fn tend(&mut self, pos: ChunkPos) {
         let now = steps(self.time);
         // Where nothing ever was, it starts now.
@@ -368,11 +393,17 @@ impl World {
         }
         let mut springlike = Vec::new();
         let needs = TREE.at(self.ground_height(pos).as_ivec3());
+        let mut stumps: Vec<_> =
+            self.chunk(pos).filter(|_| from < now).into_iter().flat_map(|c| stumps_in(pos, c)).collect();
         for step in from + 1..=now {
             let soils = self.soils.get(&pos);
             let warmth = soils.map_or(0.0, |soils| soils.warmth((step - 1) as f64 * STEP, STEP, &needs));
             if warmth <= 0.0 {
                 continue;
+            }
+            let seed = self.step_seed(step) ^ 0x5707;
+            for p in stumps.extract_if(.., |p| place_hash01(seed, p.x, p.z) < rots(warmth)) {
+                self.set(p, self.left_without(p));
             }
             if warmth >= SPRINGLIKE {
                 springlike.push(step);
@@ -455,7 +486,7 @@ impl World {
     }
 
     /// What's random in a step of growing.
-    fn step_seed(&self, step: i64) -> u32 {
+    pub(crate) fn step_seed(&self, step: i64) -> u32 {
         self.seed() ^ (step as u32).wrapping_mul(0x9E37_79B1)
     }
 
@@ -594,7 +625,9 @@ impl World {
         let (old, new) = (from.blocks(self.land.tree_seed()), to.blocks(self.land.tree_seed()));
         // Not the leaves of those around it.
         let others = self.trees_blocks_around(x, z);
-        let is_own = |world: &World, p: &IVec3, block: &Block| world.at(*p) == Some(*block) && !others.contains(p);
+        let is_own = |world: &World, p: &IVec3, block: &Block| {
+            world.at(*p).map(|b| b.without_cones().in_leaf()) == Some(*block) && !others.contains(p)
+        };
         let own: Vec<_> = old.iter().filter(|(p, b)| is_own(self, p, b)).map(|(p, _)| *p).collect();
         self.add_growing(to);
         for &p in own.iter().filter(|p| !new.contains_key(p)) {
@@ -606,7 +639,9 @@ impl World {
         }
         for (&p, &block) in &new {
             let Some(here) = self.at(p) else { continue };
-            if own.contains(&p) || block.grows_over(here) || block.is_log() {
+            // The leaves that stay keep their cones.
+            let stays = here.has_cones() && here.without_cones().in_leaf() == block;
+            if !stays && (own.contains(&p) || block.grows_over(here) || block.is_log()) {
                 self.grow_block(p, block);
             }
         }
@@ -616,8 +651,13 @@ impl World {
     }
 
     /// Change a block because a tree grew.
-    fn grow_block(&mut self, p: IVec3, block: Block) {
+    pub(crate) fn grow_block(&mut self, p: IVec3, block: Block) {
         let Some(old) = self.at(p) else { return };
+        let block = self.left_by(p, self.in_season(p, block));
+        // Water goes through thin logs, but not through whole ones. Few others matter to it, and there are many.
+        if old.holds_water() || old.is_water() {
+            self.touch_water(p, Some(old), block);
+        }
         match old.snow() {
             Some((layers, _)) if old.is_thin_snow() && block.stands_in_snow() => self.bury(p, layers),
             _ if !block.stands_in_snow() => self.bury(p, 0),
@@ -743,6 +783,13 @@ mod tests {
     }
 
     #[test]
+    fn stumps_rot_within_a_summer_or_so_and_not_in_the_cold() {
+        let left = |days: f64| (1.0 - rots(1.0)).powf((days * DAY / STEP) as f32);
+        assert!((left(f64::from(ROTS)) - 1.0 / (1f32).exp()).abs() < 0.01 && left(13.0) < 0.15);
+        assert!(rots(0.0) == 0.0 && rots(0.5) < rots(1.0));
+    }
+
+    #[test]
     fn trees_that_are_behind_do_not_jump_and_none_shrink() {
         let old = Growing { stage: Stage::Young, age: 100.0 * YEAR, ..growing(Species::Larch, 0) };
         assert_eq!(old.next(SEED, 5, 14).map(|t| (t.stage, t.height)), Some((Stage::Young, 6)));
@@ -803,6 +850,23 @@ mod tests {
         let birch =
             [Block::Air, Block::SpruceLeaves].map(|c| height_on(&mut world, Block::BirchSapling, Block::Dirt, 6, c));
         assert!(birch[0] > 0 && birch[1] == 0, "{birch:?}");
+    }
+
+    #[test]
+    fn a_tree_that_gets_higher_keeps_its_cones() {
+        let mut world = crate::made::world(1, 1);
+        world.prepare(0, 0);
+        height_on(&mut world, Block::SpruceSapling, Block::DarkEarth, 6, Block::Air);
+        let full = *world.growing_in(8, 8).unwrap();
+        // As if it was a block lower until now.
+        let lower = Growing { height: full.height - 1, ..full };
+        world.become_tree(&full, lower);
+        let (old, new) = (lower.blocks(world.land.tree_seed()), full.blocks(world.land.tree_seed()));
+        let stays = |p: &IVec3| old[p] == Block::SpruceLeaves && new.get(p) == old.get(p);
+        let stay: Vec<_> = old.keys().copied().filter(stays).collect();
+        stay.iter().for_each(|p| world.put(*p, Block::SpruceCones));
+        world.become_tree(&lower, full);
+        assert!(!stay.is_empty() && stay.iter().all(|p| world.at(*p) == Some(Block::SpruceCones)));
     }
 
     #[test]

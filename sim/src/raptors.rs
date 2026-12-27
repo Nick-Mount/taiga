@@ -5,7 +5,7 @@ use crate::birds::Flight;
 use crate::ecology::would_hunt;
 use crate::generate::Tree;
 use crate::senses::Creature;
-use crate::{Block, Flat, Point, Sim, Sound, TICK, World};
+use crate::{Flat, Point, Sim, Sound, TICK, World};
 use glam::{Vec2, Vec3};
 
 /// How high a tree is that's old, in blocks.
@@ -41,8 +41,8 @@ impl World {
     /// Whether a fish whose middle is here is just under open water.
     pub(crate) fn is_in_shallows(&self, at: Point) -> bool {
         let p = at.floor().as_ivec3();
-        let top = self.water_top(p.x, p.z);
-        self.at(p.with_y(top)).is_some_and(Block::is_water) && top as f32 + 1.0 - at.y < SHALLOW
+        let top = self.surface_in(p.x, p.z);
+        self.has_water(top) && self.ice_in(top).is_none() && top.y as f32 + 1.0 - at.y < SHALLOW
     }
 
     /// Somewhere for a bird of prey to sit: in an old tree, if it's an owl.
@@ -77,7 +77,7 @@ impl Sim {
 
     /// Returns which prey it struck, if it did.
     pub(crate) fn tick_raptor(&mut self, bird: &mut Animal, feared: &[Creature], prey: &[Creature]) -> Option<usize> {
-        bird.until_meal -= TICK;
+        bird.until_meal -= bird.since_it_decided();
         // The young are fed by their mother.
         let hungry = would_hunt(bird.kind, bird.food, self.time) && !bird.is_young();
         let hunts = hungry && bird.until_meal <= 0.0 && bird.fear <= 0.0;

@@ -118,18 +118,16 @@ struct Guest {
 impl Guest {
     fn join(mut sim: Sim) -> Self {
         sim.start_as(HOST);
-        while !sim.world.is_settled() {
-            sim.tick(&Input::default());
-        }
-        let (world, (here, _)) = ((sim.world.seed(), sim.world.load_radius()), channel());
+        crate::made::settle(&mut sim);
+        let (load_radius, (here, _)) = (sim.world.load_radius(), channel());
         let mut server = Server::of(sim, None, here);
         let (telling, told) = channel();
-        server.hear(Heard::Joined { client: 1, player: GUEST, news: telling });
+        server.hear(Heard::Joined { client: 1, player: GUEST.into(), news: telling });
         let (link, asked, _here, news) = Link::new(true);
         let mut down = Way::new();
         let (first, _, bytes) = down.pass(&told.recv().unwrap());
         news.send(first).unwrap();
-        let client = Client::of(link, world.0, world.1).unwrap();
+        let client = Client::of(link, load_radius).unwrap();
         let mut guest = Self {
             server,
             client,

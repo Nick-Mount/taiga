@@ -35,8 +35,12 @@ impl Sim {
                 self.world.grow_all();
             }
             self.tick_numbers();
+            // Land is only read once nests were looked for.
+            while self.find_hives() {}
+            self.live_bees(STEP as f32);
             self.tick_populations();
             self.tick_nests();
+            self.tick_lodges();
             self.bury_dead();
         }
         self.animals.all.iter_mut().for_each(|a| a.dozes = false);
@@ -68,6 +72,7 @@ mod tests {
     use crate::nests::{Egg, Nest};
     use crate::tally::Why;
     use crate::young::Life;
+    use glam::IVec3;
 
     #[test]
     fn a_step_is_that_of_the_ecology() {
@@ -86,7 +91,8 @@ mod tests {
         old.life = Life::aged(Kind::Hare.species().lives);
         sim.animals.all.extend([jay, old]);
         let warmed = Kind::Jay.species().young.hatches - 0.5 * DAY;
-        sim.animals.ecology.nests.push(Nest { eggs: vec![Egg::warmed(warmed)], ..Nest::new(Kind::Jay, 1, at.xz()) });
+        let place = at.floor().as_ivec3() + IVec3::X * 3;
+        sim.animals.ecology.nests.push(Nest { eggs: vec![Egg::warmed(warmed)], ..Nest::at(Kind::Jay, 1, place) });
         let (time, ticks) = (sim.time, sim.ticks);
         sim.live_alone(0.75);
         let tally = &sim.animals.ecology.tally;

@@ -7,7 +7,7 @@ use crate::heading;
 use crate::item::{CHEST_FROM, Inventory, Item, ON_CURSOR};
 use crate::players::PlayerId;
 use crate::species::Food;
-use crate::{Block, Point, Sim, Sound, TICK, World};
+use crate::{Point, Sim, Sound, TICK, World};
 use glam::{IVec3, Vec3};
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +31,8 @@ const OVER_BOTTOM: f32 = 0.4;
 const SEES: f32 = 9.0;
 const NOTICES: f32 = 2.0;
 const BITES: f32 = 0.35;
+/// How grown up they are at least then, 0 to 1.
+const BITES_FROM: f32 = 0.5;
 const BITES_OF_WIDTH: f32 = 0.9;
 /// How fast they swim to it, in blocks per second.
 const COMES: f32 = 1.5;
@@ -96,7 +98,7 @@ impl Line {
     fn bait(&self, world: &World) -> Option<(Item, Point)> {
         let (item, _) = self.on.filter(|_| self.floats && self.pulled.is_none())?;
         let cell = self.pos.floor().as_ivec3();
-        let wet = |y: &i32| world.at(cell.with_y(*y)).is_some_and(Block::is_water);
+        let wet = |y: &i32| world.has_water(cell.with_y(*y));
         let bottom = (0..=cell.y).rev().take_while(wet).last()? as f32;
         let y = (cell.y as f32 + world.fill(cell) - HANGS).max(bottom + OVER_BOTTOM);
         Some((item, self.pos.with_y(y)))
@@ -104,8 +106,8 @@ impl Line {
 
     /// Have a fish that isn't scared go for this bait, or bite. Returns which way it swims then.
     fn tempt(&mut self, world: &World, who: PlayerId, fish: &mut Animal, middle: Point) -> Option<Vec3> {
-        // Those too small to have any meat leave it alone.
-        let big = fish.gives()[0].1 > 0;
+        // The smallest leave it alone.
+        let big = fish.life.grown_up() > BITES_FROM;
         let (_, at) = self.bait(world).filter(|(item, _)| big && fish.kind.takes(*item))?;
         let to = at - middle;
         // A current may carry the bait along.
@@ -135,8 +137,11 @@ impl Line {
             (self.velocity, self.floats) = (Vec3::ZERO, false);
             return false;
         }
-        if block.is_water() {
-            let deep = world.at(cell + IVec3::Y).is_some_and(Block::is_water);
+        let deep = world.has_water(cell + IVec3::Y);
+        // A block may hold it up over the water that's around that.
+        let surface = self.pos.with_y(cell.y as f32 + world.fill(cell));
+        let is_held = world.is_soaked_with(cell, block) && !deep && world.top_of_item_holder(surface).is_some();
+        if world.has_water(cell) && !is_held {
             let up = if deep { 1.0 } else { cell.y as f32 + world.fill(cell) - self.pos.y };
             self.pos.y += up * (8.0 * TICK);
             self.velocity = world.current(self.pos + Vec3::NEG_Y * DRAFT);
@@ -392,10 +397,9 @@ impl Sim {
             dips = *time == 0.0;
             *time += TICK;
             if *time >= EATS {
-                let bait = line.on.take();
                 line.bitten = None;
-                if let Some((fish, (bait, _))) = biter.zip(bait) {
-                    fish.food = (fish.food + fish.kind.filled_by(bait.feeds())).min(1.0);
+                if let Some(fish) = biter {
+                    fish.eats(line.eat_bait());
                 }
             }
         }
@@ -411,7 +415,7 @@ impl Sim {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Berry, Cure, Meat};
+    use crate::{Berry, Block, Cure, Meat, Piece};
 
     const BERRIES: Item = Item::Berries(Berry::Blueberry);
 
@@ -425,7 +429,7 @@ mod tests {
 
     #[test]
     fn pike_only_take_meat() {
-        let baits = [Item::Meat(Meat::Game, Cure::Raw), BERRIES, Item::DriedBerries(Berry::Blueberry)];
+        let baits = [Item::Meat(Meat::Game(Piece::Small), Cure::Raw), BERRIES, Item::DriedBerries(Berry::Blueberry)];
         assert_eq!(baits.map(|bait| Kind::Pike.takes(bait)), [true, false, false]);
     }
 
@@ -476,6 +480,24 @@ mod tests {
         inventory.lift(CHEST_FROM, true);
         assert!(inventory.bait(CHEST_FROM).is_none());
         assert_eq!(inventory.on_cursor().unwrap().1 + inventory.slots()[0].unwrap().1, 1005);
+    }
+
+    #[test]
+    fn a_line_floats_over_a_slab_and_lies_on_one_with_little_water_at_its_foot() {
+        for (fill, floats) in [(14, true), (4, false)] {
+            let mut world = crate::made::world(1, 1);
+            let p = IVec3::Y * (crate::made::GROUND + 20);
+            world.prepare(0, 0);
+            world.set_soaked(p, Block::Slab, Some(fill));
+            let pos = Point::from(p.as_vec3() + Vec3::new(0.5, 1.5, 0.5));
+            let (on, bitten, pulled) = (None, None, None);
+            let mut line =
+                Line { pos, previous_pos: pos, velocity: Vec3::ZERO, on, caught: false, floats: false, bitten, pulled };
+            let plops = (0..200).filter(|_| line.step(&world, pos)).count();
+            assert_eq!((plops, line.floats), (usize::from(floats), floats));
+            let up = line.pos.y - p.y as f32;
+            assert!((up - if floats { 0.875 } else { 0.5 }).abs() < 0.02, "{up}");
+        }
     }
 
     #[test]

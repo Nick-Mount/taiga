@@ -53,7 +53,7 @@ pub enum Sound {
     Shoot,
     /// The float of a fishing line falls into water, or comes out.
     Plop,
-    /// A salmon leaps out of the water, or falls back in. Fish don't mind.
+    /// An animal goes into the water, or a salmon leaps out of it. Fish don't mind.
     Leap,
     /// A fish pulls it down.
     Dip,
@@ -79,8 +79,6 @@ pub enum Sound {
     Grunt,
     /// A deer calls in autumn.
     Bellow,
-    /// A beaver that's scared slaps the water with its tail.
-    Slap,
     /// A bird takes off.
     Wings,
     JayCall,
@@ -108,6 +106,8 @@ pub enum Sound {
     ColdBreath,
     /// A cave spider felt someone.
     Hiss,
+    /// A squirrel scolds someone from its tree.
+    Chatter,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
@@ -169,7 +169,7 @@ impl Material {
             _ if block.torch().is_some() || block.rails().is_some() || block.is_ladder() || block.is_cut() => {
                 Material::Wood
             }
-            _ if block.turner().is_some() || block.is_chair() => Material::Wood,
+            _ if block.turner().is_some() || block.is_chair() || block.is_sign() => Material::Wood,
             _ if block.is_leaves() || block.is_plant() => Material::Leaves,
             Block::Grass | Block::Needles | Block::Moss | Block::Lichen | Block::BogMoss => Material::Grass,
             // As soft.
@@ -192,7 +192,7 @@ impl Material {
     pub(crate) fn underfoot(world: &World, pos: Point) -> Option<Self> {
         let feet = pos.floor().as_ivec3();
         let on = (pos + Vec3::NEG_Y * 0.1).floor().as_ivec3();
-        if world.at(feet).is_some_and(Block::is_water) {
+        if world.reaches_water(feet, pos.y) {
             return Some(Material::Water);
         }
         if world.snow_at(feet).is_some() {
@@ -202,10 +202,10 @@ impl Material {
             return Self::of(lies);
         }
         // Fences are higher than their cell.
-        let ground = [on, on - IVec3::Y]
-            .into_iter()
-            .find(|&p| world.at(p).is_some_and(Block::is_solid) || world.snow_at(p).is_some())?;
-        Self::of(world.at(ground)?)
+        let ground = [on, on - IVec3::Y].into_iter().find(|&p| world.is_firm(p) || world.snow_at(p).is_some())?;
+        // On the ice around a block, and not on top of that.
+        let ice = world.ice_shape(ground).filter(|_| !world.is_over_ice(ground, pos.y));
+        if ice.is_some() { Self::of(Block::Ice) } else { Self::of(world.at(ground)?) }
     }
 }
 
@@ -233,11 +233,13 @@ impl World {
         let top = |p: IVec3| p.with_y(self.water_top(p.x, p.z));
         let columns = (0..SQUARE * SQUARE).map(|i| top(start + IVec3::new(i / SQUARE, 0, i % SQUARE)));
         // Lakes lie still.
-        let is_wet = |p: &IVec3| p.y > WATER_LEVEL && self.at(*p).is_some_and(|b| b.is_water() || b.is_spring());
+        // Nor is what's under the ice around a block heard, which `water_top` leaves out.
+        let runs_open = |p: IVec3| self.has_water(p) && !self.is_under_ice(p);
+        let is_wet = |p: &IVec3| p.y > WATER_LEVEL && (runs_open(*p) || self.at(*p).is_some_and(Block::is_spring));
         let wet: Vec<_> = columns.filter(is_wet).collect();
         let is_lower = |p: IVec3, way: IVec3| {
             let there = top(p + way);
-            there.y < p.y && self.at(there).is_some_and(Block::is_water)
+            there.y < p.y && self.has_water(there)
         };
         let ways = FLAT_SIDES;
         let is_loud =

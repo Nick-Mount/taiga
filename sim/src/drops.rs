@@ -5,6 +5,8 @@ use crate::food::Batch;
 use crate::item::Item;
 use crate::noise::hash01;
 use crate::player::{GRAVITY, HEIGHT};
+use crate::players::PlayerId;
+use crate::water::FULL;
 use crate::{Block, ON_CURSOR, Player, Point, Sim, TICK, World};
 use glam::{IVec3, Vec3};
 use serde::{Deserialize, Serialize};
@@ -47,6 +49,9 @@ pub struct Drop {
     pub points: Option<Vec3>,
     /// Whether it was thrown or shot and hasn't hit anything yet.
     pub flying: bool,
+    /// By whom, until it's loaded from a save.
+    #[serde(skip)]
+    pub(crate) thrown_by: Option<PlayerId>,
     pub(crate) velocity: Vec3,
     /// Seconds it has been lying where it's loaded. Less than 0 is until it can be picked up, if it was thrown.
     pub(crate) age: f32,
@@ -76,7 +81,8 @@ impl World {
             false if self.is_under_step(p, pos) => 0.0,
             false => self.holds_items(p),
         };
-        let tops = [cell, cell - IVec3::Y].map(|p| p.y as f32 + height(p));
+        let ice = |p: IVec3| if self.at(p).is_some_and(|b| self.is_iced_with(p, b)) { FULL } else { 0.0 };
+        let tops = [cell, cell - IVec3::Y].map(|p| p.y as f32 + height(p).max(ice(p)));
         tops.into_iter().find(|&top| top > pos.y)
     }
 }
@@ -96,6 +102,7 @@ impl Drop {
             yaw,
             points: None,
             flying: false,
+            thrown_by: None,
             velocity: Vec3::ZERO,
             age: 0.0,
             landed: false,
@@ -116,8 +123,8 @@ impl Drop {
         let sinks = self.item.is_spear();
         if sinks && world.is_in_water(self.pos) {
             self.sink(world.current(self.pos));
-        } else if !sinks && world.at(cell).is_some_and(Block::is_water) {
-            let deep = world.at(cell + IVec3::Y).is_some_and(Block::is_water);
+        } else if !sinks && world.has_water(cell) {
+            let deep = world.has_water(cell + IVec3::Y);
             let up = if deep { RISES } else { (cell.y as f32 + world.fill(cell) - UNDER - self.pos.y) * 4.0 };
             self.velocity += (world.current(self.pos) - self.velocity) * 0.1;
             self.velocity = self.velocity.with_y(up.clamp(-RISES, RISES));
@@ -203,7 +210,7 @@ impl Drop {
 
 impl Sim {
     /// One of what's lying there is gone.
-    pub(crate) fn eat_drop(&mut self, i: usize) {
+    pub(crate) fn lose_drop(&mut self, i: usize) {
         self.drops[i].batch.count -= 1;
         if self.drops[i].batch.count == 0 {
             self.drops.remove(i);

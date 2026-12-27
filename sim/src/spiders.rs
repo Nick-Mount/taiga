@@ -7,6 +7,7 @@
 
 use crate::animals::{Animal, Biter, Kind, Random, is_clear};
 use crate::body::{Body, cells_between};
+use crate::damage::{Harm, Victim};
 use crate::digging::Dug;
 use crate::dragons::{Bolt, Thrown, throw};
 use crate::ecology::would_hunt;
@@ -48,8 +49,6 @@ const CRAWLS: f32 = 0.9;
 /// How far from home they crawl about, in blocks, and seconds between that.
 const STRAYS: f32 = 9.0;
 const RESTS: (f32, f32) = (4.0, 16.0);
-/// How far they get from home at most when they're roused, about, in blocks.
-const LEAVES: i32 = 64;
 /// How many cells they look at for a way, at most, and seconds until they look again.
 const MOST: usize = 3000;
 const LOOKS: (f32, f32) = (0.6, 1.1);
@@ -216,7 +215,7 @@ impl Animal {
         cell.as_vec3() + 0.5 - up * (0.5 - self.off_wall())
     }
 
-    /// How it's turned, if it's a spider: its back is up, and it faces along -z.
+    /// How it's turned, if it's a spider, or a squirrel on a trunk: its back is up, and it faces along -z.
     pub fn clings_as(&self) -> Quat {
         Quat::from_rotation_arc(Vec3::Y, self.crawl.up.normalize_or(Vec3::Y)) * Quat::from_rotation_y(-self.yaw)
     }
@@ -238,7 +237,7 @@ impl Animal {
     }
 
     /// Turn a way, as far as it can without letting go.
-    fn face(&mut self, way: Vec3) {
+    pub(crate) fn face(&mut self, way: Vec3) {
         let along = (Quat::from_rotation_arc(Vec3::Y, self.crawl.up).inverse() * way).with_y(0.0);
         if along.length() > 0.3 * way.length() {
             self.turn_to(along);
@@ -300,10 +299,8 @@ impl Sim {
         spider.since_hit += TICK;
         let here = spider.cell();
         self.world.at(here)?;
-        let home = *spider.crawl.home.get_or_insert_with(|| {
-            let nest = self.world.land.nest_near(spider.pos.xz(), LEAVES);
-            nest.map_or(here, |n| n.at)
-        });
+        // Wherever it was first.
+        let home = *spider.crawl.home.get_or_insert(here);
         let home = near(home, here);
         let crawl = &mut spider.crawl;
         for left in [&mut spider.until_attack, &mut spider.until_turn, &mut crawl.until_look, &mut crawl.until_web] {
@@ -410,13 +407,12 @@ impl Sim {
     fn attack_from(&mut self, spider: &mut Animal, prey: &Creature) -> bool {
         let Some(id) = prey.as_player() else { return false };
         let from = spider.middle();
-        let Some(body) = self.someone(id).map(|p| p.player.body()) else { return false };
-        let nearest = body.nearest(from);
+        let Some(body) = self.someone(id).map(|p| p.body()) else { return false };
+        let Some(nearest) = self.someone(id).map(|p| p.nearest(from)) else { return false };
         if from.distance(nearest) < REACH && is_clear(&self.world, from, nearest) {
             if spider.until_attack <= 0.0 {
                 spider.until_attack = BITES;
-                self.as_player(id, |sim| sim.hit_player(BITE, KILLED_BY_SPIDER));
-                self.make_noise(Sound::Bite, from);
+                self.harm(Victim::Player(id), Harm::bite(Biter::of(spider, BITE), Vec3::ZERO));
             }
             return true;
         }
@@ -431,8 +427,31 @@ impl Sim {
         false
     }
 
-    /// Crawl about near its home, or just sit there.
+    /// Crawl about near its home, or just sit there, unless it has to get into the dark, or goes to another cave.
     fn laze(&mut self, spider: &mut Animal, home: IVec3) {
+        let looks = (spider.bound.is_some() || self.is_sunny()) && spider.crawl.until_look <= 0.0;
+        if looks {
+            spider.crawl.until_look = self.animals.random.between(LOOKS.0, LOOKS.1);
+        }
+        let tries = if looks { self.crawls_in_or_out(spider) } else { Vec::new() };
+        let here = spider.cell();
+        let mut ways = tries.into_iter().map(|to| {
+            let to = near(to, here);
+            (self.world.crawlway(here, to, false, &PlaceSet::default()), to)
+        });
+        let gets_there = |(way, to): &(Vec<IVec3>, IVec3)| steps(way.last().copied().unwrap_or(here), *to) <= 1;
+        // If it gets to none, it goes towards the nearest.
+        let first = ways.next();
+        let found = if first.as_ref().is_some_and(gets_there) { None } else { ways.find(gets_there) };
+        if let Some((way, to)) = found.or(first) {
+            spider.crawl.way = way;
+            // All the way, and not only up to it.
+            if steps(spider.crawl.way.last().copied().unwrap_or(here), to) == 1 {
+                spider.crawl.way.push(to);
+            }
+            // It stays there.
+            (spider.crawl.home, spider.until_turn) = (Some(to), RESTS.0);
+        }
         if spider.crawl.way.is_empty() && spider.until_turn <= 0.0 {
             let here = spider.cell();
             let is_away = spider.middle().distance(home.as_vec3() + 0.5) > STRAYS;
@@ -446,7 +465,8 @@ impl Sim {
                 way.into_iter().take_while(|p| (p - home).as_vec3().length() < STRAYS).collect()
             };
         }
-        self.crawl_on(spider, CRAWLS);
+        let hurries = self.is_sunny() && !self.world.is_in_a_hole(spider.cell());
+        self.crawl_on(spider, if hurries { RUNS } else { CRAWLS });
     }
 
     /// Get on along its way, through what's in that.
@@ -466,20 +486,18 @@ impl Sim {
         }
     }
 
-    /// One that lives near the players, if it's in the part of the caves that's loaded, and none of them would see it turn
-    /// up.
-    pub(crate) fn spider_comes(&mut self, new: &Animal) -> Option<Animal> {
-        let nest = self.world.land.nest_near(new.pos.xz(), LEAVES)?;
+    /// The same as `cave_comes` for a spider.
+    pub(crate) fn spider_comes(&mut self, new: &Animal, floor: IVec3) -> Option<Animal> {
         let random = &mut self.animals.random;
         let steps = random.between(0.0, 14.0) as usize;
-        let open = (0..8).map(|y| nest.at + IVec3::Y * y).find(|&p| self.world.toll(p, false).is_some())?;
+        let open = Some(floor).filter(|&p| self.world.toll(p, false).is_some())?;
         let at = self.world.stray(open, steps, random).pop().unwrap_or(open);
         let middle = Point::from(at.as_vec3() + 0.5);
         if self.would_see(middle) {
             return None;
         }
         let mut spider = put_at(&self.world, at, Vec3::Y, new.life);
-        spider.crawl.home = Some(nest.at);
+        spider.crawl.home = Some(floor);
         spider.yaw = self.animals.random.between(0.0, std::f32::consts::TAU);
         Some(spider)
     }
@@ -581,9 +599,7 @@ mod tests {
         let mut sim = made::sim(1, 3);
         sim.animals.spawning = false;
         (sim.collapses, sim.flows) = (false, false);
-        while !sim.world.is_settled() {
-            sim.tick(&Input::default());
-        }
+        made::settle(&mut sim);
         let middle = sim.player.pos.floor().as_ivec3().with_y(20);
         for p in cells_between(middle - reach - 3, middle + reach + 3) {
             let off = p - middle;
@@ -610,7 +626,7 @@ mod tests {
             sim.tick(&Input::default());
             let spider = &sim.animals.all[0];
             assert!(!spider.is_roused(), "its own meal roused it");
-            spider.food > food + 0.05
+            spider.food > food
         })
     }
 

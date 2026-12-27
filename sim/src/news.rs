@@ -1,15 +1,20 @@
 //! What a server tells a client after each tick, so that it knows as much of the world as it takes to draw and hear it:
 //! what changed since the last time. How that's turned into bytes is in `told`.
 
+mod roll;
 mod told;
 
+pub(crate) use roll::Roll;
+use roll::{RollNews, RollTold};
 #[cfg(test)]
 pub(crate) use told::NewsKnown;
 
 use crate::air::Near;
 use crate::bees::Hive;
 use crate::changes::LogReader;
+use crate::chat::Said;
 use crate::chunk::{Chunk, SIZE};
+use crate::climate;
 use crate::cover::{CoverTold, RowNews};
 use crate::dragons::Bolt;
 use crate::engines::Engine;
@@ -129,6 +134,7 @@ same! {
     torches: Places<IVec3, torches::Placed>,
     crates: Places<IVec3, food::Stored>,
     tables: Places<IVec3, tables::Laid>,
+    signs: Places<IVec3, String>,
     open_chest: Option<OpenChest>,
     sleds: Vec<Sled>,
     bolts: Vec<Bolt>,
@@ -148,6 +154,8 @@ same! {
     sleep: Option<Sleep>,
     waypoints: Vec<Waypoint>,
     deaths: Vec<IVec2>,
+    times_died: u32,
+    killer: Option<String>,
 }
 
 /// A field of `Sim` that's new has to be told of too, unless clients needn't know it. Then it goes to the latter here.
@@ -177,6 +185,7 @@ const _: fn(Sim) = |sim| {
         torches: _,
         crates: _,
         tables: _,
+        signs: _,
         open_chest: _,
         sleds: _,
         bolts: _,
@@ -196,8 +205,9 @@ const _: fn(Sim) = |sim| {
         sleep: _,
         waypoints: _,
         deaths: _,
+        times_died: _,
+        killer: _,
         // Not at all.
-        ways: _,
         crops: _,
         searched: _,
         away: _,
@@ -324,8 +334,8 @@ impl Sim {
             Question::Surfaces => {
                 let here = self.player.pos.floor().as_ivec3();
                 let is_seen =
-                    |s: &Surface| wrap(s.x - here.x).abs().max(wrap(s.z - here.z).abs()) <= water::SHOWN as i32 / 2;
-                Answer::Surfaces(self.world.surfaces().filter(is_seen).collect())
+                    |at: IVec2| wrap(at.x - here.x).abs().max(wrap(at.y - here.z).abs()) <= water::SHOWN as i32 / 2;
+                Answer::Surfaces(self.world.surfaces_in(is_seen).collect())
             }
             Question::Flowing(p) => {
                 // Snow may lie on the ice.
@@ -333,6 +343,24 @@ impl Sim {
             }
             Question::RunningWater => Answer::RunningWater(self.world.running_water(self.player.pos)),
             Question::Bed => Answer::Bed(self.bed()),
+        }
+    }
+}
+
+/// The animals that a client sees.
+pub(crate) enum Shown {
+    /// All of them, as they are, for one in the same place.
+    Whole(Vec<Animal>),
+    /// For one elsewhere, only what's new of them.
+    New(RollNews),
+}
+
+impl Shown {
+    /// What a client learns. What's new of them was made whole when it was read.
+    fn all(self) -> Vec<Animal> {
+        match self {
+            Self::Whole(all) => all,
+            Self::New(_) => unreachable!("only the bytes of these are sent"),
         }
     }
 }
@@ -347,8 +375,12 @@ pub struct News {
     pub(crate) finished: Option<Result<(), String>>,
     /// Where friends can join now, or why they can't.
     pub(crate) opened: Option<Result<String, String>>,
+    /// What was said since the last time.
+    pub(crate) said: Vec<Said>,
     /// How far the client is with loading, of 100. None once it has all that it needs, and the player is there.
     pub(crate) loading: Option<u8>,
+    /// How many ticks a second the server runs, if that's news.
+    pub(crate) ticks_per_second: Option<u32>,
     same: Same,
     death: New<Option<&'static str>>,
     /// What's in the open chest, if there's anything.
@@ -357,8 +389,10 @@ pub struct News {
     here: New<Here>,
     /// How fast the water goes where the player is.
     current: Vec3,
+    /// As `climate::aurora`.
+    aurora: f32,
     /// These hardly ever stay the same.
-    animals: Vec<Animal>,
+    animals: Shown,
     flocks: Vec<Flock>,
     noises: Vec<Noise>,
     /// Other players.
@@ -394,6 +428,7 @@ pub struct Teller {
     land: LandTold,
     skies: SkiesTold,
     cover: CoverTold,
+    roll: RollTold,
 }
 
 impl Teller {
@@ -412,9 +447,19 @@ impl Teller {
         has == all && (world.covering.is_none() || world.cover.is_known()) && self.cover.has_all(&world.cover)
     }
 
+    /// The client is told nothing in this tick.
+    pub(crate) fn miss(&mut self, roll: &Roll) {
+        self.roll.miss(roll);
+    }
+
     /// Tell the client of the player whose turn it is. `noises` is what's been heard since the last time, and `most` is how
     /// many chunks it can be told of that it doesn't have yet.
     pub fn tell(&mut self, sim: &Sim, noises: Vec<Noise>, most: usize) -> News {
+        self.tell_with(sim, noises, most, None)
+    }
+
+    /// The same, with what's known of the animals elsewhere, if the client is.
+    pub(crate) fn tell_with(&mut self, sim: &Sim, noises: Vec<Noise>, most: usize, roll: Option<&Roll>) -> News {
         // Those on sleds are told of with them.
         let chest = sim.open_chest.and_then(|open| match open {
             OpenChest::At(p) => Some((p, sim.chests.get(&p)?.clone())),
@@ -428,21 +473,33 @@ impl Teller {
         let is_seen = |p: Point| is_near(ChunkPos::containing(p));
         let (chunks, unloaded, changes) = self.tell_chunks(&sim.world, &centers, is_near, most);
         // That comes with how it was made, as it's mostly still the same.
-        let land = sim.world.land.news(&mut self.land, chunks.iter().map(|chunk| chunk.pos), most);
+        let here = ChunkPos::containing(sim.player.pos);
+        let land = sim.world.land.news(
+            &mut self.land,
+            chunks.iter().map(|chunk| chunk.pos),
+            here,
+            most.saturating_mul(SUMMARIES),
+        );
         News {
             heard: 0,
             answers: Vec::new(),
             not_saved: None,
             finished: None,
             opened: None,
+            said: Vec::new(),
             loading: None,
+            ticks_per_second: None,
             same: self.same.news(sim),
             death: self.death.news(&sim.death),
             chest: self.chest.news(&chest),
             rooms: self.rooms.news(sim.heat.shared_rooms()),
             here: self.here.news(&sim.heat.here),
             current: sim.player.current(&sim.world),
-            animals: sim.animals.all.iter().filter(|a| is_seen(a.pos)).cloned().collect(),
+            aurora: climate::aurora(sim.world.seed(), sim.time),
+            animals: match roll {
+                Some(roll) => Shown::New(self.roll.news(roll, here, is_seen)),
+                None => Shown::Whole(sim.animals.all.iter().filter(|a| is_seen(a.pos)).cloned().collect()),
+            },
             flocks: sim.animals.flocks.clone(),
             noises,
             others: sim.looks(),
@@ -509,6 +566,8 @@ impl Teller {
     }
 }
 
+/// How many summaries of chunks to tell of in the time of a whole chunk: they're a lot shorter.
+const SUMMARIES: usize = 4;
 /// How exact a client elsewhere knows how long flames last, a part of a second, and how the player is, of 100.
 const FLAME_STEPS: f32 = 8.0;
 const VITALS_STEPS: f32 = 32.0;
@@ -582,16 +641,16 @@ impl News {
             seen.chests = chest.into_iter().collect();
         }
         seen.heat.learn(self.rooms.map(|new| new.0), self.here.map(|new| new.0));
-        seen.world.told_current = self.current;
-        (seen.animals.all, seen.animals.flocks, seen.noises) = (self.animals, self.flocks, self.noises);
+        (seen.world.told_current, seen.world.told_aurora) = (self.current, self.aurora);
+        (seen.animals.all, seen.animals.flocks, seen.noises) = (self.animals.all(), self.flocks, self.noises);
         seen.moved.learn(self.swung);
     }
 }
 
 impl Sim {
-    /// What a client knows before it's told anything: whose land it is.
-    pub(crate) fn unknown(seed: u32, load_radius: i32) -> Self {
-        let land = Arc::new(Land::new(seed));
+    /// What a client knows before it's told anything.
+    pub(crate) fn unknown(load_radius: i32) -> Self {
+        let land = Arc::new(Land::told());
         let mut sim = Self::empty(World::seen(land, load_radius), Player::at(glam::Vec3::ZERO));
         // Not where the server has them, whatever it says.
         sim.moves = u64::MAX;

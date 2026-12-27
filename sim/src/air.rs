@@ -81,7 +81,7 @@ pub(crate) struct Air {
 
 /// The air in all cells at the start of a step: its wind along x and z, warmth and wetness, in `STEPS_OF`. So it's exactly the
 /// same once it's been saved or told.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Hash, Debug)]
 pub(crate) struct Frame(Vec<Packed>);
 
 pub(crate) type Packed = [i16; 4];
@@ -209,6 +209,18 @@ impl Air {
 /// How the air was in the past year and is at the start of `step` and the next, if nothing ever changed it. The oldest is
 /// first. Also returns what those last two carry along.
 pub(crate) fn past_year(seed: u32, step: i64) -> (Vec<Arc<Frame>>, [State; 2]) {
+    // Tests play in the same new worlds again and again. In a released game, it'd only take memory.
+    #[cfg(debug_assertions)]
+    {
+        static KNOWN: crate::by_seed::BySeed<(Vec<Arc<Frame>>, [State; 2]), (u32, i64)> =
+            crate::by_seed::BySeed::new(4);
+        KNOWN.get((seed, step), || find_past_year(seed, step))
+    }
+    #[cfg(not(debug_assertions))]
+    find_past_year(seed, step)
+}
+
+fn find_past_year(seed: u32, step: i64) -> (Vec<Arc<Frame>>, [State; 2]) {
     let first = step - STEPS_A_YEAR as i64;
     let mut state = State::still();
     for step in first - (BEFORE * STEPS) as i64..first {
@@ -216,8 +228,9 @@ pub(crate) fn past_year(seed: u32, step: i64) -> (Vec<Arc<Frame>>, [State; 2]) {
     }
     let mut frames = Vec::with_capacity(STEPS_A_YEAR + 2);
     for step in first..step {
-        frames.push(Arc::new(state.frame()));
-        state = state.next(seed, step);
+        let (frame, next) = state.frame_and_next(seed, step);
+        frames.push(Arc::new(frame));
+        state = next;
     }
     let next = state.next(seed, step);
     frames.extend([&state, &next].map(|state| Arc::new(state.frame())));
@@ -279,8 +292,9 @@ impl Day {
     fn new(seed: u32, start: i64, mut state: State) -> Self {
         let mut frames = Vec::with_capacity(STEPS + 1);
         for step in start..start + STEPS as i64 {
-            frames.push(Arc::new(state.frame()));
-            state = state.next(seed, step);
+            let (frame, next) = state.frame_and_next(seed, step);
+            frames.push(Arc::new(frame));
+            state = next;
         }
         frames.push(Arc::new(state.frame()));
         Self { frames, end: state }
@@ -334,7 +348,11 @@ impl State {
     }
 
     fn seen(&self) -> Vec<Vec4> {
-        let cells = self.0.iter().zip(self.winds());
+        self.seen_in(&self.winds())
+    }
+
+    fn seen_in(&self, winds: &[Vec2]) -> Vec<Vec4> {
+        let cells = self.0.iter().zip(winds);
         cells.map(|(cell, wind)| Vec4::new(wind.x, wind.y, cell.y, cell.z)).collect()
     }
 
@@ -409,7 +427,17 @@ impl State {
 
     /// What becomes of it in a step.
     pub fn next(&self, seed: u32, step: i64) -> Self {
-        let (winds, starting) = (self.winds(), starting(seed, start_of(step)));
+        self.next_in(&self.winds(), seed, step)
+    }
+
+    /// Both what it's like and what becomes of it, as its winds take most of the time.
+    fn frame_and_next(&self, seed: u32, step: i64) -> (Frame, Self) {
+        let winds = self.winds();
+        (Frame::of(&self.seen_in(&winds)), self.next_in(&winds, seed, step))
+    }
+
+    fn next_in(&self, winds: &[Vec2], seed: u32, step: i64) -> Self {
+        let starting = starting(seed, start_of(step));
         let mut cells = Vec::with_capacity(CELLS * CELLS);
         for z in 0..CELLS {
             let (at, [north, south]) = (row(z), [-CELL, CELL].map(|by| row(z) + by));

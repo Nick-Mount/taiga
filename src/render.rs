@@ -2,8 +2,10 @@
 
 use crate::bees;
 use crate::boats;
-use crate::cold::Cold;
+use crate::chat::Chat;
+use crate::cold::{Cold, Glow};
 use crate::cover;
+use crate::debug::{self, Debug};
 use crate::dragons;
 use crate::far::{self, Far};
 use crate::flames;
@@ -16,11 +18,15 @@ use crate::map::{self, Cartographer};
 use crate::menu::Menu;
 use crate::mesh::{FACES, Mesh, Neighborhood, Vertex};
 use crate::needs;
+use crate::perspective::{Perspective, Viewpoint};
 use crate::precipitation::{self, Precipitation};
+use crate::rooms;
+use crate::roster;
 use crate::settings::Settings;
 use crate::shader;
 use crate::shelter::Shelter;
 use crate::sight::Sight;
+use crate::signs;
 use crate::sky::{self, Sky};
 use crate::sleds;
 use crate::smoke;
@@ -38,6 +44,7 @@ use std::time::Instant;
 use taiga_sim::changes::LogReader;
 use taiga_sim::chunk::{HEIGHT, SIZE};
 use taiga_sim::generate::WATER_LEVEL;
+use taiga_sim::hitboxes::Hitbox;
 use taiga_sim::news::{Answer, Question};
 use taiga_sim::noise::smoothstep;
 use taiga_sim::torus::{closest, near};
@@ -88,8 +95,8 @@ const MAX_MESHING: usize = 3 * MESH_THREADS;
 const MAX_ANEW: usize = 2 * MESH_THREADS;
 /// How long changes in a chunk that isn't near add up before it's drawn anew once more, in seconds.
 const ADD_UP: f32 = 0.5;
-/// How much farther chunks may be shown than the frame before, in blocks, so that the change is gradual.
-const NEAR_GROWTH: f32 = 2.0;
+/// How much farther chunks may be shown each second, in blocks, so that the change is gradual.
+const NEAR_GROWTH: f32 = 120.0;
 
 /// How many samples each pixel has, for edges to be smooth.
 fn samples(low: bool) -> u32 {
@@ -137,8 +144,7 @@ impl Medium {
 pub struct Camera {
     /// It goes on past the seam of the world, or patterns that go by where they are, like clouds, would change there.
     pub eye: Vec3,
-    raw_eye: Vec3,
-    pub direction: Vec3,
+    from: Viewpoint,
     pub medium: Medium,
     pub sky: Sky,
     /// The color of daylight, or at night, of what there is instead.
@@ -171,12 +177,14 @@ pub struct Camera {
     /// How thick smoke is where the eye is, 0 to 1, and how much firelight there is.
     pub in_smoke: f32,
     pub firelight: f32,
-    /// Where torches in hands are, from the eye, and how bright, 0 to 1. The player's own is at the eye.
+    /// Where torches in hands are, from the eye, and how bright, 0 to 1. The player's own is at their eyes.
     pub torches: [Vec4; friends::TORCHES],
     /// Other players, animals, and what those throw.
     pub creatures: Vec<Vertex>,
     /// What other players are called, over their heads.
     pub names: Vec<(Vec3, String)>,
+    /// Where things can be hit, if that's shown.
+    pub hitboxes: Vec<Hitbox>,
     /// What's in crates, and lying around, sleds, boats, lines, what turns, sparks, trees that are falling, and bees.
     pub items: Vec<Vertex>,
     /// What keeps water from being seen inside of boats.
@@ -195,12 +203,19 @@ impl Camera {
         flow: &Flow,
         from: Vec3,
         field_of_view: f32,
+        perspective: Perspective,
         t: f32,
         playing: bool,
     ) -> Self {
         let wider = (field_of_view / 2.0).to_radians().tan() / (HANDS_FIELD_OF_VIEW / 2.0).to_radians().tan();
-        let seen_from = sim.eye(t);
+        let view = Viewpoint::new(sim, perspective, wider, t);
+        let seen_from = view.eye;
         let eye = going_on(from, seen_from);
+        let mut cold = Cold::of_player(sim, t);
+        if !view.is_first() {
+            // It's right in front of their own eyes.
+            cold.breath = 0.0;
+        }
         let medium = Medium::at(&sim.world, eye);
         let p = eye.floor().as_ivec3();
         let weather = sim.weather();
@@ -208,11 +223,9 @@ impl Camera {
         // Over the clouds, it's always clear.
         let under = sky::under_clouds(eye.y);
         let clouds = here.clouds * under;
-        let sky = Sky::at(sim.world.seed(), sim.time + f64::from(t * TICK), clouds);
+        let sky = Sky::at(sim.world.aurora(), sim.time + f64::from(t * TICK), clouds);
         Self {
             eye,
-            raw_eye: seen_from.raw(),
-            direction: sim.look_direction(t),
             medium,
             daylight: sky.light
                 * (1.0
@@ -229,28 +242,30 @@ impl Camera {
             bareness: climate::bareness(sim.time, eye.z),
             leaf_turn: climate::leaf_turn(sim.time, eye.z),
             ripple_time: ((sim.time + f64::from(t * TICK)) % RIPPLE_PERIOD) as f32,
-            cold: Cold::of_player(sim, t),
+            cold,
             wind: here.way * here.wind,
             gusts: wind::waves(sim.time + f64::from(t * TICK), here.way),
             doors: sim.swung_doors(t),
             precipitation: Precipitation::around(sim, lights, eye, t, medium != Medium::Air),
-            flames: flames::paint(sim, seen_from, wider, t),
-            smoke: smoke::paint(sim, lights, &flow.warm, seen_from, wider, t),
+            flames: flames::paint(sim, &view, t),
+            smoke: smoke::paint(sim, lights, &flow.warm, &view, t),
             in_smoke: sim.heat.smoke_at(p),
             firelight: lights.at(eye).fire,
             torches: friends::torches(sim, seen_from, playing, t),
-            creatures: [friends::paint(sim, lights, seen_from, t), dragons::bolts(sim, lights, t)].concat(),
+            creatures: [friends::paint(sim, lights, &view, t), dragons::bolts(sim, lights, t)].concat(),
             names: friends::names(sim, seen_from, t)
                 .into_iter()
                 .chain(if playing { needs::names(sim, seen_from, t) } else { Vec::new() })
                 .map(|(from_eye, name)| (eye + from_eye, name))
                 .collect(),
+            hitboxes: Vec::new(),
             items: [
                 crates::paint(sim, lights, seen_from),
+                signs::paint(sim, lights, seen_from),
                 drops::paint(sim, lights, seen_from, t),
                 sleds::paint(sim, lights, seen_from, t),
-                if playing { fishing::paint(sim, lights, seen_from, wider, t) } else { Vec::new() },
-                friends::lines(sim, lights, t),
+                if playing && view.is_first() { fishing::paint(sim, lights, &view, t) } else { Vec::new() },
+                friends::lines(sim, lights, view.shows_player, t),
                 boats::paint(sim, lights, seen_from, t),
                 turning::paint(sim, lights, seen_from, t),
                 flames::sparks(sim, seen_from, t),
@@ -260,7 +275,8 @@ impl Camera {
             ]
             .concat(),
             lids: boats::lids(sim, seen_from, t),
-            hand: if playing { hand::paint(sim, lights, wider, t) } else { Vec::new() },
+            hand: if playing && view.is_first() { hand::paint(sim, lights, wider, t) } else { Vec::new() },
+            from: view,
         }
     }
 
@@ -281,7 +297,7 @@ impl Camera {
         // Depth is 1 up close and 0 infinitely far, which keeps it precise in the distance.
         let projection =
             glam::camera::rh::proj::directx::perspective_infinite_reverse(field_of_view.to_radians(), aspect, 0.05);
-        let turn = glam::camera::rh::view::look_to_mat4(Vec3::ZERO, self.direction, Vec3::Y);
+        let turn = glam::camera::rh::view::look_to_mat4(Vec3::ZERO, self.from.direction, Vec3::Y);
         View {
             view_proj: projection * turn * Mat4::from_translation(-self.eye),
             from_eye: projection * turn,
@@ -365,7 +381,7 @@ struct Globals {
     glowing_layers: u32,
     outdoors: f32,
     daylight: Vec4,
-    /// Ripple time, and how bare trees are, the texture that is, and how far up and down hands are seen.
+    /// Ripple time, how bare trees far away are, the texture of the leaves of larches, and how far up and down hands are seen.
     ripples_and_leaves: Vec4,
     /// The block that's being broken, and how far along that is.
     breaking: Vec4,
@@ -471,8 +487,14 @@ pub struct Renderer {
     /// Where the player is, counted on from where they were, also past the seam of the world.
     here: Vec3,
     pub sight: Sight,
+    pub perspective: Perspective,
+    pub debug: Debug,
+    /// Whether to show who's on the server.
+    pub lists_players: bool,
     thermal: Thermal,
     stress: Stress,
+    /// What thermal vision shows of a room.
+    room: Vec<far::Vertex>,
     flow_texture: wgpu::Texture,
     pub flow: Flow,
     map_texture: wgpu::Texture,
@@ -489,6 +511,7 @@ pub struct Renderer {
     chunks: HashMap<ChunkPos, ChunkBuffers>,
     lights: Lights,
     pub settings: Settings,
+    pub glow: Glow,
     far: Far<Option<FarTile>>,
     cover: cover::Around,
     /// Where chunks give way to the far view, in blocks from the eye.
@@ -546,8 +569,12 @@ impl Renderer {
             cover_texture,
             here: Vec3::ZERO,
             sight: Sight::default(),
+            perspective: Perspective::default(),
+            debug: Debug::default(),
+            lists_players: false,
             thermal,
             stress,
+            room: Vec::new(),
             flow_texture,
             flow: Flow::default(),
             map_texture,
@@ -561,6 +588,7 @@ impl Renderer {
             chunks: HashMap::new(),
             lights: Lights::default(),
             settings: Settings::default(),
+            glow: Glow::default(),
             far: Far::new(land.clone()),
             cover: cover::Around::default(),
             near_distance: 0.0,
@@ -590,6 +618,7 @@ impl Renderer {
         self.drawn_anew.clear();
         self.log = LogReader::default();
         self.breaking = None;
+        self.glow = Glow::default();
         // Meshes of the old world that are still being made go nowhere.
         self.meshes = start_meshing();
     }
@@ -626,8 +655,8 @@ impl Renderer {
         }
     }
 
-    /// Catch up with the world: which chunks there are to draw. Doesn't block.
-    pub fn update(&mut self, sim: &Sim) {
+    /// Catch up with the world, so many seconds after the last time: which chunks there are to draw. Doesn't block.
+    pub fn update(&mut self, sim: &Sim, passed: f32) {
         let (world, player) = (&sim.world, &sim.player);
         self.here = going_on(self.here, player.pos);
         let here = ChunkPos::containing(self.here);
@@ -651,7 +680,7 @@ impl Renderer {
         }
         let Self { device, indices, index_faces, .. } = self;
         let distance = self.settings.view_distance();
-        self.far.update(here, distance, low, |mesh| {
+        self.far.update(here, distance, low, passed, |mesh| {
             let faces = upload(device, indices, index_faces, &mesh.vertices())?;
             Some(FarTile { faces, counts: mesh.counts() })
         });
@@ -663,7 +692,7 @@ impl Renderer {
         let most = ((radius - 3) * SIZE) as f32;
         let missing = nearby.iter().filter(|pos| !self.chunks.contains_key(pos));
         let reach = missing.map(|&pos| distance_to(pos, self.here)).fold(most, f32::min);
-        self.near_distance = reach.min(self.near_distance + NEAR_GROWTH);
+        self.near_distance = grown(self.near_distance, reach, passed);
         self.near_settled = self.near_distance == most;
 
         // Blocks also decide how those next to them look, which can be in the next chunk, and how far light gets.
@@ -693,6 +722,8 @@ impl Renderer {
         }
 
         self.update_breaking(sim);
+        self.glow.update(sim);
+        self.room = if self.sight == Sight::Thermal { rooms::paint(sim) } else { Vec::new() };
 
         for pos in nearby {
             if self.meshing.len() >= MAX_MESHING {
@@ -713,10 +744,10 @@ impl Renderer {
         }
     }
 
-    /// Catch up with what a client knows by now: a new frame starts. Returns the answers there were to what it asked, for
-    /// whoever else asked any of it.
-    pub fn follow(&mut self, client: &mut Client) -> Vec<Answer> {
-        self.update(client);
+    /// Catch up with what a client knows by now: a new frame starts, so many seconds after the last. Returns
+    /// the answers there were to what it asked, for whoever else asked any of it.
+    pub fn follow(&mut self, client: &mut Client, passed: f32) -> Vec<Answer> {
+        self.update(client, passed);
         let answers = client.answers();
         answers.iter().for_each(|answer| self.learn(answer));
         answers
@@ -791,6 +822,11 @@ impl Renderer {
         self.device.poll(wgpu::PollType::Poll).expect("the GPU failed");
     }
 
+    /// Whether there's something to draw of a chunk, though it may be out of date.
+    pub fn draws(&self, pos: &ChunkPos) -> bool {
+        self.chunks.contains_key(pos)
+    }
+
     /// Whether every chunk that can be drawn, will be.
     pub fn is_settled(&self) -> bool {
         let near = self.meshing.is_empty() && self.stale.is_empty() && self.near_settled;
@@ -813,9 +849,11 @@ impl Renderer {
     /// What the player sees, `t` (0 to 1) of the way from the last tick to this one. `playing` as in `Camera::of_player`.
     pub fn camera(&self, sim: &Sim, t: f32, playing: bool) -> Camera {
         let field_of_view = self.settings.field_of_view();
-        let mut camera = Camera::of_player(sim, &self.lights, &self.flow, self.here, field_of_view, t, playing);
+        let mut camera =
+            Camera::of_player(sim, &self.lights, &self.flow, self.here, field_of_view, self.perspective, t, playing);
+        camera.cold.glow = self.glow.shown;
         let View { from_eye, .. } = camera.view(field_of_view, self.aspect());
-        let eye = Point::from(camera.raw_eye);
+        let eye = camera.from.eye;
         let is_seen = |animal: &Animal| {
             let (at, reach) = (animal.pos - eye, Vec3::splat(animals::reach(animal)));
             let (min, max) = (at - reach, at + reach);
@@ -827,14 +865,35 @@ impl Renderer {
         let mut names = std::mem::take(&mut camera.names);
         names.retain(|&(at, _)| !camera.is_hidden((at, at)));
         camera.names = names;
+        if self.debug.hitboxes {
+            camera.hitboxes = sim.hitboxes(t);
+        }
         camera
     }
 
-    /// Draw that, with what's on the screen on top, if anything is.
-    pub fn show(&mut self, target: &wgpu::TextureView, camera: &Camera, sim: &Sim, screen: Option<&hud::Screen>) {
+    /// Draw that, with what's on the screen on top, if anything is, and what was said.
+    pub fn show(
+        &mut self,
+        target: &wgpu::TextureView,
+        camera: &Camera,
+        sim: &Sim,
+        screen: Option<&hud::Screen>,
+        chat: &Chat,
+    ) {
         let told = self.told(sim);
+        self.debug.frames.count(Instant::now());
+        let (debug, lists_players) = (self.debug, self.lists_players);
         self.draw(target, camera, |size, view| {
-            screen.map_or_else(Vec::new, |screen| hud::paint(sim, screen, size, view, &camera.names, told))
+            let Some(screen) = screen else { return Vec::new() };
+            // Under all else.
+            let mut out = debug::paint(debug, sim, screen, size, view, &camera.hitboxes);
+            out.extend(hud::paint(sim, screen, size, view, &camera.from, &camera.names, told, chat));
+            if lists_players {
+                let mut ui = hud::Painter::new(size);
+                roster::paint(&mut ui, sim);
+                out.extend(ui.out);
+            }
+            out
         });
     }
 
@@ -866,7 +925,7 @@ impl Renderer {
             ripples_and_leaves: Vec4::new(
                 camera.ripple_time,
                 camera.bareness,
-                f32::from(textures::FALLING),
+                f32::from(textures::TURNING[1]),
                 (HANDS_FIELD_OF_VIEW / 2.0).to_radians().tan(),
             ),
             breaking: breaking.map_or(Vec4::ZERO, |b| near(b.pos, eye_block).as_vec3().extend(b.progress)),
@@ -878,7 +937,7 @@ impl Renderer {
             ],
             cold: Vec4::new(camera.cold.frost, camera.cold.glow, self.size.0 as f32, self.size.1 as f32),
             breath: Vec4::new(camera.cold.breath, camera.cold.breath_phase, camera.in_smoke, camera.firelight),
-            season: Vec4::new(camera.leaf_turn, f32::from(textures::TURNING), snows, camera.clouds),
+            season: Vec4::new(camera.leaf_turn, f32::from(textures::TURNING[0]), snows, camera.clouds),
             weather_corner: camera.weather.corner.xz().extend(camera.weather.drift.x).extend(camera.weather.drift.y),
             cover_corner: self.cover.corner().extend(textures::THIN_ICE.into()).extend(0.0),
             sight: match self.sight {
@@ -923,7 +982,7 @@ impl Renderer {
             write_map(&self.queue, &self.ground, bytemuck::cast_slice(&camera.precipitation.ground));
         }
         // What's around the player is told from where they are, not from where the camera has gone on to.
-        let hud = hud(self.size, &(from_eye * Mat4::from_translation(-camera.raw_eye)));
+        let hud = hud(self.size, &(from_eye * Mat4::from_translation(-camera.from.raw_eye)));
         let hud = self.upload(&hud);
 
         let flames = self.upload(&camera.flames);
@@ -933,6 +992,7 @@ impl Renderer {
         let items = self.upload(&camera.items);
         let lids = self.upload(&camera.lids);
         let ghost = upload(&self.device, &mut self.indices, &mut self.index_faces, &self.stress.ghost);
+        let room = upload(&self.device, &mut self.indices, &mut self.index_faces, &self.room);
         let hand = self.upload(&camera.hand);
 
         // Those past where the far view starts wouldn't show.
@@ -1052,6 +1112,8 @@ impl Renderer {
             }
             pass.set_pipeline(self.pipelines.of(Kind::Ghost));
             draw(&mut pass, &ghost);
+            pass.set_pipeline(self.pipelines.of(Kind::Room));
+            draw(&mut pass, &room);
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1175,6 +1237,11 @@ fn distance_to(chunk: ChunkPos, from: Vec3) -> f32 {
 fn bounds(chunk: ChunkPos, from: Vec3) -> (Vec3, Vec3) {
     let min = near(IVec3::new(chunk.x * SIZE, 0, chunk.z * SIZE), from.as_ivec3());
     (min.as_vec3(), (min + IVec3::new(SIZE, HEIGHT, SIZE)).as_vec3())
+}
+
+/// How far chunks are shown, if that was `shown` so many seconds ago, and there are chunks to show as far as `reach`.
+fn grown(shown: f32, reach: f32, passed: f32) -> f32 {
+    reach.min(shown + NEAR_GROWTH * passed)
 }
 
 /// Whether a chunk that changed may be drawn anew yet, while so many are being drawn, and if it was drawn anew just before.
@@ -1472,6 +1539,8 @@ enum Kind {
     Rain,
     Smoke,
     Ghost,
+    /// What thermal vision shows of a room.
+    Room,
     Sky,
     Far,
     /// The far view where there are no chunks for it to give way to, which is faster.
@@ -1484,7 +1553,7 @@ enum Kind {
 
 impl Kind {
     /// As they're listed above.
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::Solid,
         Self::Held,
         Self::Water,
@@ -1494,6 +1563,7 @@ impl Kind {
         Self::Rain,
         Self::Smoke,
         Self::Ghost,
+        Self::Room,
         Self::Sky,
         Self::Far,
         Self::Farther,
@@ -1566,6 +1636,7 @@ impl<'a> PipelineMaker<'a> {
             Kind::Snow | Kind::Rain => ("fall_vertex", "fall_fragment"),
             Kind::Smoke => ("block_vertex", "smoke_fragment"),
             Kind::Ghost => ("block_vertex", "ghost_fragment"),
+            Kind::Room => ("room_vertex", "room_fragment"),
             Kind::Far => ("far_vertex", "far_fragment"),
             Kind::Farther => ("far_vertex", "farther_fragment"),
             Kind::Sky => ("sky_vertex", "sky_fragment"),
@@ -1574,7 +1645,7 @@ impl<'a> PipelineMaker<'a> {
             Kind::Globe => ("globe_vertex", "globe_fragment"),
         };
         let (array_stride, attributes): (_, &[wgpu::VertexAttribute]) = match kind {
-            Kind::Far | Kind::Farther => {
+            Kind::Far | Kind::Farther | Kind::Room => {
                 (size_of::<far::Vertex>(), &wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4])
             }
             Kind::Hud => {
@@ -1636,7 +1707,10 @@ impl<'a> PipelineMaker<'a> {
                 targets: &[Some(wgpu::ColorTargetState {
                     format: self.format,
                     blend: (on_top
-                        || matches!(kind, Kind::Water | Kind::Flame | Kind::Rain | Kind::Smoke | Kind::Ghost))
+                        || matches!(
+                            kind,
+                            Kind::Water | Kind::Flame | Kind::Rain | Kind::Smoke | Kind::Ghost | Kind::Room
+                        ))
                     .then_some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: if kind == Kind::Lid { wgpu::ColorWrites::empty() } else { wgpu::ColorWrites::ALL },
                 })],
@@ -1658,6 +1732,15 @@ mod tests {
         assert!(!may_draw_anew(false, 0, true), "changes add up first");
         assert!(!may_draw_anew(false, MAX_ANEW, false));
         const { assert!(MAX_ANEW < MAX_MESHING, "there's room for new land") };
+    }
+
+    #[test]
+    fn land_appears_as_fast_at_any_frame_rate() {
+        for rate in [30, 60, 144] {
+            let shown = (0..rate).fold(0.0, |shown, _| grown(shown, 1000.0, 1.0 / rate as f32));
+            assert!((shown - NEAR_GROWTH).abs() < 0.1, "{shown} at {rate}");
+        }
+        assert_eq!(grown(100.0, 50.0, 0.01), 50.0, "a missing chunk is never shown");
     }
 
     #[test]

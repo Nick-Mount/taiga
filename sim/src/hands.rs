@@ -50,6 +50,8 @@ const GRIND_INTERVAL: f32 = SWING;
 /// Seconds that the button is held to eat a piece of food, after how many of them it's chewed, and how long that takes each
 /// time, as it sounds.
 const EAT_TIME: f32 = 1.0;
+/// How many kcal of small things, like berries, are eaten at once, and how many of them at most.
+const MOUTHFUL: (f32, f32) = (500.0, 5.0);
 const CHEW_FROM: f32 = 0.25;
 const CHEW_TIME: f32 = 0.2;
 const CHEWS: f32 = 3.0;
@@ -103,6 +105,11 @@ pub struct Hands {
     pub(crate) swing: Option<f32>,
     /// Whether the other arm swings along, to hit with a knife in each hand.
     pub(crate) both_swing: bool,
+}
+
+/// How many of something with so many kcal are eaten at once.
+fn mouthful(kcal: f32) -> u32 {
+    (MOUTHFUL.0 / kcal).clamp(1.0, MOUTHFUL.1) as u32
 }
 
 impl Hands {
@@ -211,13 +218,18 @@ impl Hands {
         // Float sums fall a little short.
         if time < EAT_TIME - TICK / 2.0 {
             self.eating = Some((item, time));
-        } else if let Some(food) = item.food().filter(|_| inventory.take(item, 1)) {
-            vitals.food = (vitals.food + food).min(100.0);
+        } else if let Some(kcal) = item.food() {
+            let count = mouthful(kcal).min(inventory.count(item));
+            if count == 0 || !inventory.take(item, count) {
+                return None;
+            }
+            let fills = Vitals::filled_by(kcal * count as f32);
+            vitals.food = (vitals.food + fills).min(100.0);
             if let Some(empty) = item.emptied() {
-                inventory.add(empty, 1);
+                inventory.add(empty, count);
             }
             // More, for as long as none of it goes to waste.
-            self.eating = (vitals.food + food <= 100.0).then_some((item, 0.0));
+            self.eating = (vitals.food + fills <= 100.0).then_some((item, 0.0));
         }
         (was < CHEW_FROM && time >= CHEW_FROM).then_some(Sound::Eat)
     }
@@ -253,6 +265,8 @@ enum Click {
     UseStored(IVec3, Block),
     Sleep(IVec3),
     Sit(IVec3),
+    /// On a sign.
+    Write(IVec3),
     /// With what's in this slot.
     Tend(usize, IVec3, Block, Tending),
     PickUp(IVec3),
@@ -313,7 +327,7 @@ impl Block {
     /// Whether it takes a press of the button for each: what was just pulled up, or made in a fire, shouldn't be placed
     /// right away.
     fn is_put_singly(self) -> bool {
-        self.has_to_root() || self == Block::Pot || self.lone().is_some()
+        self.has_to_root() || self == Block::Pot || self.lone().is_some() || self.is_sign()
     }
 
     /// What's taken from the inventory to place it.
@@ -389,6 +403,7 @@ fn dig_time(block: Block) -> (f32, Option<(Tool, f32)>) {
         // As long as all of its layers would take.
         Block::PackedSnow => (2.0, Some((Tool::Shovel, 0.56))),
         _ if block.is_snow() => (0.25, Some((Tool::Shovel, 0.07))),
+        _ if block.has_cones() => (0.05, None),
         _ if block.is_leaves() => (0.25, None),
         _ if block.is_campfire() || (block.is_bush() && !block.is_ripe_bush()) => (0.6, None),
         Block::Lodge => (2.0, Some((Tool::Axe, 0.8))),
@@ -401,7 +416,7 @@ fn dig_time(block: Block) -> (f32, Option<(Tool, f32)>) {
         _ if block.rails().is_some() || block.is_ladder() || block == Block::Rug || block.is_animal_bed() => {
             (0.4, None)
         }
-        _ if block.is_trap() => (0.4, None),
+        _ if block.is_trap() || block.is_sign() => (0.4, None),
         _ if block.is_plant() || block.torch().is_some() => (0.05, None),
         _ => (0.8, Some((Tool::Shovel, 0.25))),
     }
@@ -425,12 +440,14 @@ fn wears_tools(block: Block) -> bool {
     !block.is_snow()
 }
 
-fn drops(block: Block, p: IVec3) -> Vec<(Item, u32)> {
+/// What a block gives. `now` is the tick it breaks in: with leaves it's by chance each time, not by where they are.
+fn drops(block: Block, p: IVec3, now: u32) -> Vec<(Item, u32)> {
     let half = |salt| u32::from(place_hash(salt, p.x, p.z).is_multiple_of(2));
     let third = || u32::from(place_hash(p.y as u32, p.x, p.z).is_multiple_of(3));
+    let twig = || u32::from(place_hash(now ^ (p.y as u32) << 20, p.x, p.z).is_multiple_of(3));
     match block {
         // The top of reeds is cut along with what's under it.
-        Block::Air | Block::LooseDirt | Block::ReedsTop => vec![],
+        Block::Air | Block::ReedsTop => vec![],
         // How thick ice on water is, `gather` knows, and `drop_torch` how much of a torch is left.
         _ if block.is_wet() || block.torch().is_some() => vec![],
         _ if let Some(layers) = block.ice_layers() => vec![(ICE, layers.into())],
@@ -446,7 +463,7 @@ fn drops(block: Block, p: IVec3) -> Vec<(Item, u32)> {
         _ if block == Block::TallGrass2 || block.snowy_grass().is_some() => vec![(Item::Fiber, half(0xF1B))],
         _ if block.is_tall_grass() => vec![],
         _ if let Some(harvest) = block.harvest() => harvest,
-        Block::Mound => vec![(Item::Block(Block::Dirt), 1)],
+        _ if block.is_dug_out() => vec![(Item::Block(Block::Dirt), 1)],
         Block::Lodge => vec![(Item::Stick, 1), (Item::Block(Block::Mud), third())],
         Block::Branches | Block::Sticks => vec![(Item::Stick, 2)],
         Block::Stump => vec![(Item::Stick, 1)],
@@ -455,10 +472,12 @@ fn drops(block: Block, p: IVec3) -> Vec<(Item, u32)> {
         Block::RockSalt => vec![(Item::Salt, 2)],
         Block::CoalSeam => vec![(Item::Coal, 2)],
         Block::BogMoss | Block::Peat => vec![(Item::Block(Block::Mud), 1)],
+        _ if block.has_cones() => vec![(Item::Cone, 1)],
         // They'd be no use to build with: they let snow through.
-        _ if block.is_shed() => vec![(Item::Stick, third())],
+        _ if block.is_shed() => vec![(Item::Stick, twig())],
         Block::Reeds => vec![(Item::Reeds, 3)],
-        _ if block.is_leaves() => vec![(Item::Block(block), 1), (Item::Stick, third())],
+        // Never both, or putting them back and breaking them again would give sticks without end.
+        _ if block.is_leaves() => vec![(Item::Block(block), 1 - twig()), (Item::Stick, twig())],
         _ if block.is_small_bed() => {
             vec![(Item::Block(Block::SmallBed), 1), (Item::Egg, block.eggs().unwrap_or(0).into())]
         }
@@ -471,6 +490,7 @@ fn drops(block: Block, p: IVec3) -> Vec<(Item, u32)> {
             std::iter::once(built).chain(out_of_combs(combs.into())).collect()
         }
         Block::Mushroom | Block::CaveFungus => vec![(Item::Mushroom, 1)],
+        _ if let Some(count) = block.cones() => vec![(Item::Cone, count.into())],
         Block::Pebbles => vec![(Item::Rock, 2)],
         Block::CopperNugget => vec![(Item::Nugget(Metal::Copper), 1)],
         Block::IronNugget => vec![(Item::Nugget(Metal::Iron), 1)],
@@ -479,10 +499,11 @@ fn drops(block: Block, p: IVec3) -> Vec<(Item, u32)> {
     }
 }
 
-/// The same for all of it: also the bush that berries were picked from.
-pub(crate) fn all_drops(block: Block, p: IVec3) -> Vec<(Item, u32)> {
-    let bush = block.bush().filter(|b| b.1 == Bush::Ripe).map(|(berry, _)| drops(berry.bush(Bush::Bare), p));
-    drops(block, p).into_iter().chain(bush.into_iter().flatten()).collect()
+/// The same for all of it: also the bush that berries were picked from, or the leaves that cones were.
+pub(crate) fn all_drops(block: Block, p: IVec3, now: u32) -> Vec<(Item, u32)> {
+    let bush = block.bush().filter(|b| b.1 == Bush::Ripe).map(|(berry, _)| berry.bush(Bush::Bare));
+    let left = bush.or_else(|| block.has_cones().then(|| block.without_cones()));
+    drops(block, p, now).into_iter().chain(left.into_iter().flat_map(|left| drops(left, p, now))).collect()
 }
 
 impl Block {
@@ -492,7 +513,7 @@ impl Block {
             || self.snowy_grass().is_some()
             || (self.is_crop() && !self.is_ripe_crop())
             || (self.is_bush() && !self.is_ripe_bush());
-        self.is_plant() && !self.is_nest() && !self.is_hive() && !self.is_spun() && !only_dug
+        self.has_cones() || self.is_plant() && !self.is_nest() && !self.is_hive() && !self.is_spun() && !only_dug
     }
 }
 
@@ -568,7 +589,7 @@ impl Sim {
     /// front of it.
     pub fn looked_at(&self, reach: f32) -> Option<IVec3> {
         let (eye, dir) = (self.player.eye(1.0), self.player.look_direction());
-        let in_water = self.world.at(eye.floor().as_ivec3()).is_some_and(Block::is_water);
+        let in_water = self.world.has_water(eye.floor().as_ivec3());
         let target = self.look(reach, !in_water)?;
         let pos = target.pos;
         let distance = eye.distance(pos.as_vec3() + 0.5);
@@ -583,7 +604,7 @@ impl Sim {
         let (eye, dir) = (self.player.eye(1.0), self.player.look_direction());
         for Step { mut front, pos, .. } in march(eye, dir, reach) {
             let block = self.world.at(pos)?;
-            if water && block.is_water() {
+            if water && self.is_water_hit(pos, block, eye, dir, reach) {
                 return Some(Target { pos, front });
             }
             // Rocks or sticks on snow that's less than a block.
@@ -624,6 +645,17 @@ impl Sim {
         None
     }
 
+    /// Whether someone who looks into a cell sees water there, and not what's in it first.
+    fn is_water_hit(&self, p: IVec3, block: Block, eye: crate::Point, dir: Vec3, reach: f32) -> bool {
+        if block.is_water() || !self.world.has_water_with(p, block) {
+            return block.is_water();
+        }
+        let water = Part::between(Vec3::ZERO, Vec3::ONE.with_y(self.world.fill(p))).moved(p.as_vec3());
+        let hit = |part: &Part| part.hit(eye, dir).map(|(at, _)| at);
+        let is_first = |at: f32| self.world.aimed_at(p).iter().filter_map(hit).all(|block| at < block);
+        hit(&water).is_some_and(|at| at <= reach && is_first(at))
+    }
+
     /// Take in hand what the block that's looked at is made with, or what it gives, if the player has any.
     pub fn pick_block(&mut self) {
         if !self.is_up() || self.sleep.is_some() {
@@ -636,7 +668,7 @@ impl Sim {
             None => [Item::Block(block.upright()); 2],
         };
         // Of what it may give, too: that's not the same everywhere.
-        let gives = drops(block, pos).into_iter().map(|d| d.0);
+        let gives = drops(block, pos, self.ticks).into_iter().map(|d| d.0);
         let _ = same.into_iter().chain(gives).any(|item| self.inventory.take_in_hand(item));
     }
 
@@ -685,9 +717,10 @@ impl Sim {
         self.hands.lifted &= input.dig;
         // They aren't dug with, as the button is held to throw or shoot.
         let dig = if aims { stab } else { input.dig };
-        let animal = self.animal_in_reach().filter(|_| dig);
-        let strikes = animal.filter(|_| self.hands.until_next_hit <= 0.0);
-        self.hands.keep_swinging(if animal.is_some() {
+        // Going over everyone takes long, so only if it matters.
+        let victim = if dig { self.victim_in_reach() } else { None };
+        let strikes = victim.filter(|_| self.hands.until_next_hit <= 0.0);
+        self.hands.keep_swinging(if victim.is_some() {
             strikes.is_some()
         } else {
             dig || (throw && aims_with.is_some_and(Item::is_spear))
@@ -697,14 +730,14 @@ impl Sim {
             Some(spear) if throw => self.throw_spear(spear),
             _ => {}
         }
-        if let Some(i) = strikes {
+        if let Some(victim) = strikes {
             self.hands.until_next_hit = HIT_INTERVAL;
-            self.strike(i);
+            self.strike(victim);
         }
         self.hands.needs = None;
         let digs = dig && !aims;
         match target {
-            _ if animal.is_some() || self.hands.lifted => self.hands.stop_digging(),
+            _ if victim.is_some() || self.hands.lifted => self.hands.stop_digging(),
             _ if let Some(i) = self.carcass_in_reach().filter(|_| digs) => {
                 self.hands.stop_digging();
                 let slices = self.hands.until_dig_sound <= 0.0;
@@ -808,17 +841,19 @@ impl Sim {
             || self.boat_in_reach().is_some()
     }
 
-    /// For a client: place what the server is about to.
-    pub(crate) fn place_ahead(&mut self, used: &Use, from: Motion) {
+    /// For a client: place what the server is about to. Returns where, if it's a sign.
+    pub(crate) fn place_ahead(&mut self, used: &Use, from: Motion) -> Option<IVec3> {
         self.standing(from, used, |sim| {
-            let Some((block, target)) = sim.to_place(Some(used.target), used.pressed) else { return };
+            let (block, target) = sim.to_place(Some(used.target), used.pressed)?;
             // How it floats up is only known to the server.
             let floats = |(p, _): (IVec3, Block)| sim.world.at(p).is_some_and(Block::is_water);
             if Item::Block(block) == ICE && sim.placed_ice(target).is_some_and(floats) {
-                return;
+                return None;
             }
+            let sign = if block.is_sign() { sim.placed(block, target).first().map(|&(p, _)| p) } else { None };
             sim.put(block, target);
-        });
+            sign
+        })
     }
 
     /// What would light the campfire or the engine that the player looks at, or that of an engine car that they're in or
@@ -853,7 +888,7 @@ impl Sim {
     /// Take rocks or sticks off the ground, unless there's no room for them.
     fn pick_up(&mut self, pos: IVec3) {
         let Some(block) = self.world.at(pos) else { return };
-        if !drops(block, pos).iter().all(|&(item, _)| self.inventory.has_room_for(item)) {
+        if !drops(block, pos, self.ticks).iter().all(|&(item, _)| self.inventory.has_room_for(item)) {
             return;
         }
         self.block_noise(Sound::PickUp, block, pos);
@@ -959,8 +994,14 @@ impl Sim {
             self.take_apart(at, size);
             (pos, block) = (at, size.block());
         }
-        let given: Vec<_> =
-            drops(block, pos).into_iter().map(|(item, count)| (item, Batch { rot: 0.0, count })).collect();
+        let mut given = drops(block, pos, self.ticks);
+        if block.combs().is_some()
+            && let Some(combs) = self.break_hive(pos).filter(|_| block.is_hive())
+        {
+            // More than it looks like.
+            given = out_of_combs(combs).into();
+        }
+        let given: Vec<_> = given.into_iter().map(|(item, count)| (item, Batch { rot: 0.0, count })).collect();
         self.spill(pos);
         // Over all of a door.
         let above = self.world.door_at(pos).map_or(pos, |other| pos.max(other)) + IVec3::Y;
@@ -968,19 +1009,19 @@ impl Sim {
             (Some((layers, false)), _) => Block::of_snow(layers - 1),
             (_, Some(layers)) => Block::of_snow(layers),
             _ if let Some((berry, Bush::Ripe)) = block.bush() => berry.bush(Bush::Bare),
+            _ if block.has_cones() => block.without_cones(),
             _ => self.world.left_without(pos),
         };
         if block.is_ice() {
             let count = self.world.mine_ice(pos).into();
             return vec![(ICE, Batch { rot: 0.0, count })];
         }
-        if block.combs().is_some() {
-            self.break_hive(pos);
-        }
         if block.is_small_bed() {
             self.lose_eggs(pos);
         }
         self.world.set(pos, left);
+        // Ice that was around it stays.
+        let left = self.world.at(pos).unwrap_or(left);
         self.fires.remove(&pos);
         // Rocks and sticks have come down by themselves, and nests of bees hang on trunks.
         let breaks =
@@ -988,7 +1029,7 @@ impl Sim {
         if !left.is_solid() {
             let comes_off = |b: &Block| breaks(*b) || b.is_thin_snow() || b.is_dug_out();
             if let Some(on_it) = self.world.at(above).filter(comes_off) {
-                for (item, count) in all_drops(on_it, above).into_iter().filter(|_| breaks(on_it)) {
+                for (item, count) in all_drops(on_it, above, self.ticks).into_iter().filter(|_| breaks(on_it)) {
                     self.drop_item(item, Batch { rot: 0.0, count }, above.as_vec3() + 0.5);
                 }
                 if on_it.is_small_bed() {
@@ -1036,6 +1077,14 @@ impl Sim {
             .or_else(|| self.click_with(self.inventory.off_hand()?, target, pressed))
     }
 
+    /// The sign that the button would write on now.
+    pub(crate) fn clicked_sign(&self) -> Option<IVec3> {
+        match self.click(self.target(), true)? {
+            Click::Write(pos) => Some(pos),
+            _ => None,
+        }
+    }
+
     /// What the button does with the block that's looked at, rather than with what's in hand by itself.
     fn click_on_block(&self, pos: IVec3, pressed: bool) -> Option<Click> {
         let block = self.world.at(pos)?;
@@ -1056,6 +1105,7 @@ impl Sim {
             _ if self.holds_things_at(pos) && in_sight => Click::UseStored(pos, block),
             _ if block.bed().is_some() && !covers => Click::Sleep(pos),
             _ if block.is_chair() && !covers => Click::Sit(pos),
+            _ if block.is_sign() && in_sight => Click::Write(pos),
             _ if let Some(click) = self.hand_slots().into_iter().find_map(tends) => click,
             _ if block.is_litter() && picks => Click::PickUp(pos),
             // The nest stays, and something is only placed there with another click.
@@ -1173,6 +1223,8 @@ impl Sim {
             Click::UseTable(pos) => self.use_table(pos),
             Click::Sleep(pos) => self.go_to_sleep(pos),
             Click::Sit(pos) => self.sit_down(pos),
+            // Whoever clicked says what, once they've typed it.
+            Click::Write(_) => {}
             Click::TakeEggs(pos, block) => {
                 self.block_noise(Sound::PickUp, block, pos);
                 let (eggs, feathers) = self.take_eggs(pos);
@@ -1181,6 +1233,9 @@ impl Sim {
             }
             Click::TakeComb(pos, block) => {
                 // The hive stays.
+                if block.combs() > Some(0) {
+                    self.anger_bees(pos);
+                }
                 let combs = self.take_comb(pos);
                 if combs > 0 {
                     self.block_noise(Sound::PickUp, block, pos);
@@ -1216,8 +1271,11 @@ impl Sim {
 
     /// Whether water is in reach, in front of anything else.
     fn looks_at_water(&self) -> bool {
-        let water = self.look(REACH, true).filter(|t| self.world.at(t.pos).is_some_and(Block::is_water));
-        water.is_some()
+        let is_water = |t: Target| {
+            let (eye, dir) = (self.player.eye(1.0), self.player.look_direction());
+            self.world.at(t.pos).is_some_and(|block| self.is_water_hit(t.pos, block, eye, dir, REACH))
+        };
+        self.look(REACH, true).is_some_and(is_water)
     }
 
     /// Make dough of flour and water: of snow that's melted, if that's given.
@@ -1406,6 +1464,7 @@ impl Sim {
         match block {
             _ if block.is_ladder() => return self.placed_ladder(block, target, pos).into_iter().collect(),
             _ if !self.has_room(pos) => return Vec::new(),
+            _ if block.is_sign() => return self.placed_sign(block, target, pos).into_iter().collect(),
             Block::Bed => return self.placed_bed(pos),
             Block::LargeBed => return self.placed_large_bed(pos),
             _ if block.in_spruce() == Block::Door => return self.placed_door(block, pos),
@@ -1444,7 +1503,7 @@ impl Sim {
     }
 
     /// Whether a block could be built here, if nobody is in the way.
-    fn has_room(&self, p: IVec3) -> bool {
+    pub(crate) fn has_room(&self, p: IVec3) -> bool {
         (0..HEIGHT).contains(&p.y) && self.world.at(p).is_some_and(|b| b.is_water() || b.has_room())
     }
 
@@ -1542,7 +1601,8 @@ impl Sim {
     }
 
     fn carries_snow(&self, p: IVec3) -> bool {
-        self.world.buried(p) == 8 || self.world.at(p).is_some_and(|b| b.is_solid() && !b.stands_in_snow())
+        self.world.buried(p) == 8
+            || self.world.at(p).is_some_and(|b| (b.is_solid() && !b.stands_in_snow()) || self.world.is_iced_with(p, b))
     }
 
     /// Add a layer of snow to what's there.
@@ -1551,7 +1611,8 @@ impl Sim {
             let room = self.world.at(p).is_some_and(Block::stands_in_snow) && self.world.buried(p) < 8;
             let ground = p - IVec3::Y;
             let on_step = self.world.at(p).is_some_and(Block::has_step);
-            room && (on_step || self.world.at(ground).is_some_and(Block::is_solid) || self.world.buried(ground) == 8)
+            room && !self.world.is_soaked(p)
+                && (on_step || self.world.is_firm(ground) || self.world.buried(ground) == 8)
         });
         if let Some(p) = around {
             if !self.inventory.take(Item::Block(Block::Snow1), 1) {
@@ -1610,11 +1671,77 @@ impl Sim {
 mod tests {
     use super::*;
     use crate::milk::Vessel;
-    use crate::{Cure, Meat};
+    use crate::{Cure, Meat, Piece};
+
+    #[test]
+    fn water_around_a_block_is_seen_past_it_and_not_from_within() {
+        let mut sim = crate::made::sim(1, 1);
+        let eye = sim.player.eye(1.0).floor().as_ivec3();
+        (sim.player.yaw, sim.player.pitch) = (0.0, 0.0);
+        let ahead = sim.player.look_direction().round().as_ivec3();
+        for y in -1..=1 {
+            (0..4).for_each(|far| sim.world.set(eye + ahead * far + IVec3::Y * y, Block::Air));
+        }
+        sim.world.set(eye + ahead * 3, Block::Stone);
+        // It's under or over where they look.
+        let slab = if sim.player.eye(1.0).y.fract() > 0.5 { Block::Slab } else { Block::TopSlab };
+        sim.world.set_soaked(eye + ahead * 2, slab, Some(14));
+        assert!(sim.looks_at_water());
+        assert_eq!(sim.looked_at(9.0), Some(eye + ahead * 2));
+        sim.world.set_soaked(eye, Block::OpenDoor, Some(14));
+        assert_eq!(sim.looked_at(9.0), Some(eye + ahead * 3), "it's in the water itself");
+    }
+
+    #[test]
+    fn ice_around_a_block_stops_a_look_and_keeps_its_snow_without_the_block() {
+        let mut sim = crate::made::sim(1, 1);
+        let p = sim.player.eye(1.0).floor().as_ivec3() - IVec3::Y * 2;
+        (0..=2).for_each(|up| sim.world.set(p + IVec3::Y * up, Block::Air));
+        sim.world.set(p - IVec3::Y, Block::Stone);
+        sim.world.set_soaked(p, Block::Fence, Some(14));
+        // Past the post.
+        sim.player.look_at(p.as_vec3() + Vec3::new(0.1, 0.3, 0.1));
+        sim.world.freeze(p, Block::Ice);
+        assert_eq!(sim.look(9.0, false).map(|t| t.pos), Some(p));
+        sim.world.pile(p, 3);
+        sim.gather(p, Block::Fence);
+        assert_eq!((sim.world.at(p), sim.world.snow_on(p)), (Some(Block::Ice), 3));
+    }
+
+    /// A slab that's looked at from above, under as much water as that.
+    fn over_slab(fill: u8) -> bool {
+        let mut sim = crate::made::sim(1, 1);
+        let p = sim.player.eye(1.0).floor().as_ivec3() - IVec3::Y * 2;
+        (0..=2).for_each(|up| sim.world.set(p + IVec3::Y * up, Block::Air));
+        sim.world.set_soaked(p, Block::Slab, Some(fill));
+        sim.player.look_at(p.as_vec3() + Vec3::new(0.5, 0.5, 0.5));
+        assert_eq!(sim.target().map(|t| t.pos), Some(p));
+        sim.looks_at_water()
+    }
+
+    #[test]
+    fn a_block_comes_before_the_water_at_its_foot_but_not_before_what_covers_it() {
+        assert!(over_slab(14));
+        assert!(!over_slab(1));
+    }
 
     #[test]
     fn every_wood_takes_as_long_to_break() {
         assert!(Block::ALL.iter().all(|&b| dig_time(b) == dig_time(b.in_spruce())));
+    }
+
+    #[test]
+    fn small_things_are_eaten_by_the_handful() {
+        let small = Item::Meat(Meat::Game(Piece::Small), Cure::Roast);
+        let few = [Item::Berries(crate::Berry::Blueberry), small, Item::Turnip, Item::Honey];
+        assert_eq!(few.map(|item| mouthful(item.food().unwrap())), [5, 5, 1, 1]);
+        let (mut hands, mut inventory, mut vitals) =
+            (Hands::default(), Inventory::default(), Vitals { food: 50.0, ..Vitals::default() });
+        inventory.add(small, 7);
+        hands.eating = Some((small, EAT_TIME));
+        hands.eat(Some(small), &mut inventory, &mut vitals);
+        assert_eq!(inventory.count(small), 2);
+        assert_eq!(vitals.food, 50.0 + Vitals::filled_by(5.0 * small.food().unwrap()));
     }
 
     #[test]
@@ -1638,7 +1765,7 @@ mod tests {
 
     #[test]
     fn cave_fungi_give_something_to_eat() {
-        let given = drops(Block::CaveFungus, IVec3::ZERO);
+        let given = drops(Block::CaveFungus, IVec3::ZERO, 0);
         assert!(!given.is_empty() && given.iter().all(|(item, count)| item.food().is_some() && *count > 0));
     }
 
@@ -1654,7 +1781,7 @@ mod tests {
             assert_eq!(ground.tilled(), tilled, "{ground:?}");
             assert!(tilled.is_none_or(Block::is_tilled), "it can be sown on");
             for dug in tilled.into_iter().chain([ground]) {
-                assert_eq!(drops(dug, IVec3::ZERO), [(Item::Block(earth), 1)], "{dug:?}");
+                assert_eq!(drops(dug, IVec3::ZERO, 0), [(Item::Block(earth), 1)], "{dug:?}");
             }
         }
     }
@@ -1662,7 +1789,7 @@ mod tests {
     /// What ten of a plant give, each in its own place.
     fn ten_give(block: Block, item: Item) -> u32 {
         let places = (1..=2).flat_map(|x| (-2..=2).map(move |z| IVec3::new(x, 0, z)));
-        places.flat_map(|p| drops(block, p)).filter(|d| d.0 == item).map(|d| d.1).sum()
+        places.flat_map(|p| drops(block, p, 0)).filter(|d| d.0 == item).map(|d| d.1).sum()
     }
 
     #[test]
@@ -1685,6 +1812,19 @@ mod tests {
     }
 
     #[test]
+    fn leaves_give_themselves_or_a_stick_by_chance() {
+        for block in [Block::SpruceLeaves, Block::PineLeaves] {
+            // In the same place each time, as when they're put back.
+            let sticks = (0..300).filter(|&now| {
+                let given: Vec<_> = drops(block, IVec3::new(3, 70, -5), now).into_iter().filter(|d| d.1 > 0).collect();
+                assert!(given == [(Item::Block(block), 1)] || given == [(Item::Stick, 1)], "{block:?} {given:?}");
+                given[0].0 == Item::Stick
+            });
+            assert!((70..130).contains(&sticks.count()), "{block:?}");
+        }
+    }
+
+    #[test]
     fn wild_crops_give_their_seeds() {
         for (block, seeds) in [
             (Block::WildTurnip, Item::TurnipSeeds),
@@ -1698,7 +1838,7 @@ mod tests {
 
     #[test]
     fn a_fire_makes_pots_cheese_and_roasts() {
-        const ROAST_MEAT: Item = Item::Meat(Meat::Game, Cure::Roast);
+        const ROAST_MEAT: Item = Item::Meat(Meat::Game(Piece::Small), Cure::Roast);
         let [pot, bucket] = Vessel::ALL.map(Vessel::empty);
         let [potful, bucketful] = Vessel::ALL.map(Item::Milk);
         for (from, makes) in [
@@ -1706,8 +1846,8 @@ mod tests {
             (potful, &[(Item::Cheese, 1), (pot, 1)]),
             (bucketful, &[(Item::Cheese, 2), (bucket, 1)]),
             (Item::Turnip, &[(Item::RoastTurnip, 1)]),
-            (Item::Meat(Meat::Game, Cure::Raw), &[(ROAST_MEAT, 1)]),
-            (Item::Meat(Meat::Game, Cure::Dried), &[(ROAST_MEAT, 1)]),
+            (Item::Meat(Meat::Game(Piece::Small), Cure::Raw), &[(ROAST_MEAT, 1)]),
+            (Item::Meat(Meat::Game(Piece::Small), Cure::Dried), &[(ROAST_MEAT, 1)]),
         ] {
             let Some(Tending::Roast(roast)) = Block::LitCampfire.tended_with(from) else { panic!("{from:?}") };
             let mut inventory = Inventory::default();
@@ -1722,7 +1862,7 @@ mod tests {
     #[test]
     fn eating_is_heard_once_for_each_piece_and_the_pot_of_milk_stays() {
         let (berries, milk) = (Item::Berries(crate::Berry::Blueberry), Item::Milk(Vessel::Pot));
-        for (item, feeds, left) in [(berries, 0.0, None), (milk, 14.0, Some(Vessel::Pot.empty()))] {
+        for (item, feeds, left) in [(berries, 0.0, None), (milk, 4.0, Some(Vessel::Pot.empty()))] {
             let mut hands = Hands { eating: Some((item, 0.0)), ..Hands::default() };
             let (mut inventory, mut vitals) = (Inventory::default(), Vitals { food: 50.0, ..Vitals::default() });
             inventory.add(item, 1);
@@ -1829,12 +1969,12 @@ mod tests {
                 assert!(shape.is_bricks() && shape.whole() == whole && dig_time(shape) == dig_time(whole));
             }
             for block in Block::ALL.iter().copied().filter(|b| b.whole() == whole && *b != whole) {
-                let given = drops(block, IVec3::ZERO);
+                let given = drops(block, IVec3::ZERO, 0);
                 assert!(given.len() == 1 && shapes.map(|s| (Item::Block(s), 1)).contains(&given[0]), "{block:?}");
                 assert_eq!(block.is_stairs(), given[0].0 == Item::Block(shapes[0]), "{block:?}");
             }
         }
-        assert_eq!(drops(UpsideDownStairsEast, IVec3::ZERO), [(Item::Block(Stairs), 1)]);
+        assert_eq!(drops(UpsideDownStairsEast, IVec3::ZERO, 0), [(Item::Block(Stairs), 1)]);
     }
 
     #[test]

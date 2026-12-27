@@ -1,12 +1,13 @@
-//! What animals eat: plants, moss and lichen, and the bark and twigs of trees. How that grows is up to `wild`.
+//! What animals eat: plants, moss and lichen, cones, and the bark and twigs of trees. How that grows is up to `wild`.
 
+use crate::bees::flowers_on;
 use crate::by_chunk::ByChunk;
 use crate::chunk::{Chunk, ChunkPos, SIZE, all_columns};
 use crate::chunk_manager::{ChunkEvent, ChunkListener, gone};
 use crate::feeding::TREE;
 use crate::generate::{
-    Lie, MUSHROOM_SHARE, Species, TREE_CELL, Tree, WATER_LEVEL, berries, lie_for_plants, reed_share, sedge_share,
-    shrub_share,
+    Lie, MUSHROOM_SHARE, Species, TREE_CELL, TREE_REACH, Tree, WATER_LEVEL, berries, lie_for_plants, reed_share,
+    sedge_share, shrub_share,
 };
 use crate::hash::HashMap;
 use crate::noise::place_hash01;
@@ -14,8 +15,9 @@ use crate::paths::center;
 use crate::places::{PlaceSet, same};
 use crate::regions::kinds::{FOOD, Food};
 use crate::regions::real::grows_as;
+use crate::saplings::steps;
 use crate::torus::near;
-use crate::{Block, Bush, Point, World, caves, grass};
+use crate::{Block, Bush, Point, World, grass};
 use glam::IVec3;
 use std::borrow::Cow;
 
@@ -29,6 +31,7 @@ impl Block {
     fn is_browsed(self) -> bool {
         self.is_ripe_bush()
             || matches!(self, Block::Mushroom | Block::CaveFungus | Block::Shrub | Block::Sedge | Block::Reeds)
+            || self.cones().is_some()
     }
 }
 
@@ -45,14 +48,16 @@ pub enum Plant {
     Mushrooms,
     /// Those in caves.
     Fungi,
+    /// On trees, and in the hoards of squirrels.
+    Cones,
 }
 
 /// How many kinds there are.
-pub(crate) const PLANTS: usize = 6;
+pub(crate) const PLANTS: usize = 7;
 
 impl Plant {
     pub const ALL: [Plant; PLANTS] =
-        [Plant::Grass, Plant::Berries, Plant::Moss, Plant::Shrubs, Plant::Mushrooms, Plant::Fungi];
+        [Plant::Grass, Plant::Berries, Plant::Moss, Plant::Shrubs, Plant::Mushrooms, Plant::Fungi, Plant::Cones];
 
     /// Which of them a block is that animals eat.
     pub(crate) fn of(block: Block) -> Self {
@@ -62,6 +67,7 @@ impl Plant {
             Block::Shrub | Block::Sedge => Plant::Shrubs,
             Block::Mushroom => Plant::Mushrooms,
             Block::CaveFungus => Plant::Fungi,
+            _ if block.cone_count().is_some() => Plant::Cones,
             _ => Plant::Grass,
         }
     }
@@ -72,12 +78,28 @@ pub(crate) fn has_bark(tree: &Tree) -> bool {
     !matches!(tree.species, Species::Spruce | Species::Dead)
 }
 
+/// Whether beavers fell a tree and eat it: any that's alive.
+fn is_for_beavers(tree: &Tree) -> bool {
+    tree.species != Species::Dead
+}
+
+/// How much of the food in a chunk was eaten while it wasn't loaded, 0 to 1.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Eaten {
+    /// Each of `Plant::ALL`.
+    pub plants: [f32; PLANTS],
+    /// The bark and twigs of trees.
+    pub bark: f32,
+    /// Whole trees, which beavers felled.
+    pub trees: f32,
+}
+
 /// How far off animals find something to eat, in blocks, and up or down.
 const FINDS: f32 = 8.0;
 const FINDS_UP: f32 = 2.5;
-/// The same for berries and those that like them best.
-const FINDS_BERRIES: f32 = 22.0;
-const FINDS_BERRIES_UP: f32 = 5.0;
+/// The same for berries and those that like them best, and for honey.
+pub(crate) const FINDS_BERRIES: f32 = 22.0;
+pub(crate) const FINDS_BERRIES_UP: f32 = 5.0;
 /// A plant or a tree that animals eat.
 #[derive(Clone, Copy)]
 struct Growth {
@@ -105,8 +127,7 @@ fn rank(seed: u32, p: IVec3) -> f32 {
 /// much was eaten is known; which plants those are follows from their ranks when they're loaded.
 #[derive(Default)]
 pub(crate) struct Forage {
-    /// How much of each of `Plant::ALL`, and of the trees, has been eaten, 0 to 1, by chunk.
-    pub shares: HashMap<ChunkPos, ([f32; PLANTS], f32)>,
+    pub shares: HashMap<ChunkPos, Eaten>,
     /// What grew in the chunks that are loaded when they were last looked at.
     plants: HashMap<ChunkPos, Vec<Growth>>,
     trees: HashMap<ChunkPos, Vec<Growth>>,
@@ -158,12 +179,34 @@ fn is_grass_or_snow(block: Block) -> bool {
 
 /// Whether what grew somewhere is still there, given what's there now.
 fn is_there(growth: &Growth, now: Block) -> bool {
-    if growth.block.is_tall_grass() { now.is_tall_grass() || now.snowy_grass().is_some() } else { now == growth.block }
+    match growth.block {
+        block if block.is_tall_grass() => now.is_tall_grass() || now.snowy_grass().is_some(),
+        // Hoards grow and shrink.
+        block if block.cone_count().is_some() => now.cone_count().is_some(),
+        block => now == block,
+    }
 }
 
-/// So many trees with bark: that's food both for beavers and for others.
-fn add_trees(all: &mut [f32; FOOD], trees: f32) {
-    [Food::Twigs, Food::Bark].iter().for_each(|food| all[*food as usize] += trees * TREE);
+/// How many kcal of a plant go when something eats it: all of it, but only one cone out of several.
+pub(crate) fn eaten_at_once(block: Block) -> f32 {
+    if block.cone_count().is_some() { Plant::Cones.feeds() } else { block.worth() }
+}
+
+/// So many living trees: that's food for beavers, and those with bark that animals eat are for others.
+fn add_trees(all: &mut [f32; FOOD], trees: f32, with_bark: f32) {
+    all[Food::Trees as usize] += trees * TREE;
+    all[Food::Twigs as usize] += with_bark * TREE;
+}
+
+/// The stumps of trees that beavers felled.
+pub(crate) fn stumps_in(pos: ChunkPos, chunk: &Chunk) -> impl Iterator<Item = IVec3> {
+    chunk.filled().filter(|(_, b)| *b == Block::Stump).map(move |(i, _)| Chunk::cell(pos, i))
+}
+
+/// How many of the trees that stand have to be felled for this share of all to be stumps. `luck` is for less than one.
+fn to_fell(trees: usize, stumps: usize, share: f32, luck: f32) -> usize {
+    let gone = ((trees + stumps) as f32 * share + luck) as usize;
+    gone.saturating_sub(stumps).min(trees)
 }
 
 /// Whether something lies or grows on the ground without being what animals find there.
@@ -172,7 +215,7 @@ fn is_over_plants(block: Block) -> bool {
     matches!(block, Block::Air | Block::ReedsTop) || is_tree || is_grass_or_snow(block)
 }
 
-/// How much of each food, in what it feeds, the ground of a column bears, given its blocks from the bottom up, without the
+/// How many kcal of each food the ground of a column bears, given its blocks from the bottom up, without the
 /// trees. That goes by the ground as it is now, and by the rules by which things come up on it: see `World::come_up`.
 fn borne(seed: u32, (x, z): (i32, i32), column: &[Block], level: i32, all: &mut [f32; FOOD]) {
     let Some(y) = column.iter().rposition(|&b| !is_over_plants(b)) else { return };
@@ -191,17 +234,16 @@ fn borne(seed: u32, (x, z): (i32, i32), column: &[Block], level: i32, all: &mut 
     add_plants(all, borne_on(seed, (x, z), (on, y as i32), level, if shaded { 1.0 } else { 0.0 }), 1.0);
 }
 
-/// Some of what's in a column, by what it feeds.
+/// Some of what's in a column, in kcal.
 fn add_plants(all: &mut [f32; FOOD], plants: impl IntoIterator<Item = (Plant, f32)>, share: f32) {
     plants.into_iter().for_each(|(plant, worth)| all[grows_as(Some(plant)) as usize] += worth * share);
 }
 
-/// What grows on the ground of a column without a bush, on average, in what it feeds. That's given by its top and the y of
+/// What grows on the ground of a column without a bush, on average, in kcal. That's given by its top and the y of
 /// that, the level of the water, and how much of it is under leaves.
 fn borne_on(seed: u32, (x, z): (i32, i32), (on, y): (Block, i32), level: i32, shaded: f32) -> [(Plant, f32); 4] {
     let over_water = y - level;
-    let light = 1.0 - shaded * (1.0 - grass::UNDER_LEAVES);
-    let grass = if on.is_grassy() { grass::density(seed, x, z) * light } else { 0.0 };
+    let grass = tall_grass_on(seed, (x, z), on, shaded);
     let reeds = reed_share(seed, x, z, (on, y), over_water);
     let shrubs = shrub_share(seed, x, z, on, false) + sedge_share(seed, x, z, on, (0..=2).contains(&over_water));
     let mushrooms = if on.is_forest_floor() { MUSHROOM_SHARE } else { 0.0 };
@@ -215,10 +257,37 @@ fn borne_on(seed: u32, (x, z): (i32, i32), (on, y): (Block, i32), level: i32, sh
     .map(|(plant, share)| (plant, share * plant.feeds()))
 }
 
-/// How much of each food world generation puts in a column of new land, on average, in what it feeds. It's `None` in water.
-/// Nothing is generated for that, and rivers and ponds are left out. What's in caves isn't in it.
+/// How likely tall grass grows on the ground of a column, as in `borne_on`.
+fn tall_grass_on(seed: u32, (x, z): (i32, i32), on: Block, shaded: f32) -> f32 {
+    let light = 1.0 - shaded * (1.0 - grass::UNDER_LEAVES);
+    if on.is_grassy() { grass::density(seed, x, z) * light } else { 0.0 }
+}
+
+/// How much tall grass is in a column of new land, and how much of all that counts as grass, as in `borne_on_new_land`.
+pub(crate) fn grass_on_new_land(seed: u32, x: i32, z: i32) -> Option<(f32, f32)> {
+    let all = borne_on_new_land(seed, x, z)?[Food::Grass as usize];
+    let Lie { ground: (on, _), trees, .. } = lie_for_plants(seed, x, z);
+    let tall = tall_grass_on(seed, (x, z), on, trees) * (1.0 - berries(seed, x, z, on));
+    Some((tall * Plant::Grass.feeds(), all))
+}
+
+/// What world generation puts in a column of new land, on average.
+pub(crate) struct NewLand {
+    /// How many kcal of each food. What's in caves isn't in it, nor honey, which goes by all the land around.
+    pub borne: [f32; FOOD],
+    /// How many flowers there are, and trees per tree cell, which bees' nests go by: see `bees::honey_on_new_land`.
+    pub flowers: f32,
+    pub trees: f32,
+}
+
+/// The kcal of each food of `new_land`.
 pub(crate) fn borne_on_new_land(seed: u32, x: i32, z: i32) -> Option<[f32; FOOD]> {
-    let Lie { ground: (on, y), trees, barked } = lie_for_plants(seed, x, z);
+    new_land(seed, x, z).map(|land| land.borne)
+}
+
+/// What's in a column of new land. It's `None` in water. Nothing is generated for that, and rivers and ponds are left out.
+pub(crate) fn new_land(seed: u32, x: i32, z: i32) -> Option<NewLand> {
+    let Lie { ground: (on, y), trees, living, barked, cones } = lie_for_plants(seed, x, z);
     if y < WATER_LEVEL {
         return None;
     }
@@ -226,19 +295,10 @@ pub(crate) fn borne_on_new_land(seed: u32, x: i32, z: i32) -> Option<[f32; FOOD]
     let bushes = berries(seed, x, z, on);
     add_plants(&mut all, [(Plant::Berries, Plant::Berries.feeds())], bushes);
     add_plants(&mut all, borne_on(seed, (x, z), (on, y), WATER_LEVEL, trees), 1.0 - bushes);
-    add_trees(&mut all, barked / (TREE_CELL * TREE_CELL) as f32);
-    Some(all)
-}
-
-/// The same for fungi on the floors of caves.
-fn fungi_borne(seed: u32, (x, z): (i32, i32), column: &[Block]) -> f32 {
-    let free = |b: Block| matches!(b, Block::Air | Block::CaveFungus);
-    let deep = column.iter().rposition(|b| b.is_ground()).unwrap_or(0).saturating_sub(caves::FUNGI_DEPTH as usize);
-    let floors = column.windows(2).take(deep).filter(|b| free(b[1]) && (b[0].is_stone() || b[0] == Block::Gravel));
-    let mud = column.windows(2).take(deep).filter(|b| free(b[1]) && b[0] == Block::Mud);
-    let [bare, mud] = [(floors.count(), false), (mud.count(), true)]
-        .map(|(count, mud)| if count > 0 { count as f32 * caves::fungi_share(seed, x, z, mud) } else { 0.0 });
-    (bare + mud) * Plant::Fungi.feeds()
+    let [living, barked, cones] = [living, barked, cones].map(|trees| trees / (TREE_CELL * TREE_CELL) as f32);
+    add_plants(&mut all, [(Plant::Cones, Plant::Cones.feeds())], cones);
+    add_trees(&mut all, living, barked);
+    Some(NewLand { borne: all, flowers: flowers_on(seed, (x, z), on), trees })
 }
 
 /// The plants in a chunk that animals eat.
@@ -260,6 +320,9 @@ fn plants_in(seed: u32, pos: ChunkPos, chunk: &Chunk) -> Vec<Growth> {
                 _ => {}
             }
         }
+        let tree = column.iter().enumerate().rev().take_while(|(_, b)| is_over_plants(**b));
+        let cones = tree.filter(|(_, b)| b.has_cones());
+        plants.extend(cones.map(|(y, &block)| growth(corner + IVec3::new(x, y as i32, z), block)));
         // What's under all that. Hardly any have some, and this is a lot quicker than to look for where.
         if column.iter().fold(false, |any, b| any | (*b == Block::CaveFungus)) {
             let fungi = column.iter().enumerate().filter(|(_, b)| **b == Block::CaveFungus);
@@ -270,15 +333,18 @@ fn plants_in(seed: u32, pos: ChunkPos, chunk: &Chunk) -> Vec<Growth> {
 }
 
 impl World {
-    /// How much of each food really stands in a chunk that's like this, in what it feeds, loaded or not.
+    /// How many kcal of each food really stand in a chunk that's like this, loaded or not.
     pub(crate) fn standing_in(&self, pos: ChunkPos, chunk: &Chunk) -> [f32; FOOD] {
         let mut all = [0.0; FOOD];
         let found = self.forage.plants.get(&pos).map_or_else(|| plants_in(self.seed(), pos, chunk).into(), Cow::from);
         for growth in found.iter().filter(|g| is_there(g, chunk.at(g.p))) {
-            all[grows_as(Some(Plant::of(growth.block))) as usize] += growth.block.worth();
+            let is_cones = growth.block.cone_count().is_some();
+            let block = if is_cones { chunk.at(growth.p) } else { growth.block };
+            all[grows_as(Some(Plant::of(block))) as usize] += block.worth();
         }
-        let trees = self.trees_in_chunk(pos).into_iter().filter(has_bark);
-        add_trees(&mut all, trees.filter(|t| !self.forage.is_stripped(t.foot())).count() as f32);
+        let trees = self.trees_in_chunk(pos);
+        let with_bark = trees.iter().filter(|t| has_bark(t) && !self.forage.is_stripped(t.foot())).count();
+        add_trees(&mut all, trees.iter().filter(|t| is_for_beavers(t)).count() as f32, with_bark as f32);
         all
     }
 
@@ -288,34 +354,81 @@ impl World {
         for ((x, z), at) in all_columns().zip(pos.columns()) {
             let column = chunk.under_sky(x, z);
             borne(self.seed(), at, column, chunk.level(x, z), &mut all);
-            all[Food::Fungi as usize] += fungi_borne(self.seed(), at, column);
         }
-        add_trees(&mut all, self.trees_in_chunk(pos).iter().filter(|t| has_bark(t)).count() as f32);
+        let fungi = self.holes(pos).iter().map(|hole| hole.fungi).sum::<u32>();
+        all[Food::Fungi as usize] += fungi as f32 * Plant::Fungi.feeds();
+        // What squirrels brought here is there already.
+        let hoarded = chunk.filled().filter_map(|(_, b)| b.cones()).map(f32::from).sum::<f32>();
+        all[Food::Cones as usize] += (self.cone_spots(pos, chunk).len() as f32 + hoarded) * Plant::Cones.feeds();
+        let trees = self.trees_in_chunk(pos);
+        let count = |is: fn(&Tree) -> bool| trees.iter().filter(|t| is(t)).count() as f32;
+        // Where beavers felled one, another can grow.
+        let stumps = stumps_in(pos, chunk).count() as f32;
+        add_trees(&mut all, count(is_for_beavers) + stumps, count(has_bark));
         all
     }
 
-    /// Something ate so much of a food in a chunk, in what that feeds, without going to any of it. Which plants that takes
+    /// Something ate so many kcal of a food in a chunk, without going to any of it. Which plants that takes
     /// goes by their ranks, and for less than one, by `luck`.
-    pub(crate) fn graze(&mut self, pos: ChunkPos, food: Food, mut feeds: f32, mut luck: impl FnMut() -> f32) {
+    pub(crate) fn graze(&mut self, pos: ChunkPos, food: Food, mut kcal: f32, mut luck: impl FnMut() -> f32) {
+        if food == Food::Trees {
+            return self.fell_some(pos, kcal, luck);
+        }
         let Some(chunk) = self.chunk(pos) else { return };
         let its = |g: &&Growth| grows_as(Some(Plant::of(g.block))) == food && is_there(g, chunk.at(g.p));
         let plants = self.forage.plants.get(&pos).into_iter().flatten().filter(its);
-        let mut all: Vec<_> = plants.map(|g| (g.rank, g.p, g.block.worth(), false)).collect();
-        if matches!(food, Food::Twigs | Food::Bark) {
+        let mut all: Vec<_> = plants.map(|g| (g.rank, g.p, eaten_at_once(g.block), false)).collect();
+        if food == Food::Twigs {
             let trees = self.forage.trees.get(&pos).into_iter().flatten();
             let barked = trees.filter(|g| chunk.at(g.p) == g.block && !self.forage.is_stripped(g.p));
             all.extend(barked.map(|g| (g.rank, g.p, TREE, true)));
         }
         all.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, p, worth, is_tree) in all {
-            if feeds <= 0.0 {
+            if kcal <= 0.0 {
                 break;
             }
-            if luck() < feeds / worth {
-                self.eat(p, is_tree);
+            if luck() < kcal / worth {
+                self.lose_growth(p, is_tree);
             }
-            feeds -= worth;
+            kcal -= worth;
         }
+    }
+
+    /// The trees in a chunk that beavers eat, by which are felled first. That changes over time, or it would always be those
+    /// in the same places.
+    fn trees_to_fell(&self, pos: ChunkPos) -> Vec<Tree> {
+        let mut trees = self.trees_in_chunk(pos);
+        trees.retain(|t| is_for_beavers(t) && self.stands(t));
+        // Not in the order in which they lose their bark, or all that did would be felled.
+        let seed = self.step_seed(steps(self.time)) ^ 0xFE11;
+        trees.sort_by(|a, b| rank(seed, a.foot()).total_cmp(&rank(seed, b.foot())));
+        trees
+    }
+
+    /// Beavers ate so many kcal of the trees in a chunk without going to any: see `graze`.
+    fn fell_some(&mut self, pos: ChunkPos, mut kcal: f32, mut luck: impl FnMut() -> f32) {
+        for tree in self.trees_to_fell(pos) {
+            if kcal <= 0.0 {
+                break;
+            }
+            if luck() < kcal / TREE {
+                self.fell(&tree);
+            }
+            kcal -= TREE;
+        }
+    }
+
+    /// The trees that beavers ate far away are felled in a chunk that was just loaded. Those that are stumps already count.
+    pub(crate) fn fell_shares(&mut self, pos: ChunkPos) {
+        let share = self.forage.shares.get(&pos).map_or(0.0, |eaten| eaten.trees);
+        let Some(chunk) = self.chunk(pos).filter(|_| share > 0.0) else { return };
+        let stumps = stumps_in(pos, chunk).count();
+        let trees = self.trees_to_fell(pos);
+        // The same each time, or coming back often would fell more.
+        let luck = place_hash01(self.seed() ^ 0xFE12, pos.x, pos.z);
+        let count = to_fell(trees.len(), stumps, share, luck);
+        trees.iter().take(count).for_each(|tree| self.fell(tree));
     }
 
     /// Know what grows in a chunk now.
@@ -337,7 +450,7 @@ impl World {
     /// What animals ate far away is missing in a chunk that was just loaded. The same plants go each time, so those that are
     /// missing already count.
     pub(crate) fn eat_shares(&mut self, pos: ChunkPos) {
-        let Some(&(plants, trees)) = self.forage.shares.get(&pos) else { return };
+        let Some(&Eaten { plants, bark, .. }) = self.forage.shares.get(&pos) else { return };
         // Moss is only found once what stood on it is gone.
         for _ in 0..2 {
             for growth in self.forage.plants.get(&pos).cloned().unwrap_or_default() {
@@ -348,7 +461,7 @@ impl World {
             self.find_plants(pos);
         }
         for growth in self.forage.trees.get(&pos).cloned().unwrap_or_default() {
-            if growth.rank < trees {
+            if growth.rank < bark {
                 self.set_stripped(growth.p, true);
             }
         }
@@ -388,6 +501,9 @@ impl World {
     /// Remove a plant that was eaten, if it's still there. The bush is left of one with berries.
     fn remove_plant(&mut self, &Growth { p, block, .. }: &Growth) {
         let Some(here) = self.at(p) else { return };
+        if block.cone_count().is_some() {
+            return self.take_cones(p, u8::MAX);
+        }
         let is_grass = block.is_tall_grass();
         match here.bush() {
             _ if is_grass && here.snowy_grass().is_some() => {
@@ -432,6 +548,31 @@ impl World {
         self.growth_near(&self.forage.plants, at, (FINDS_BERRIES, FINDS_BERRIES_UP), berries)
     }
 
+    /// The cones around here that aren't high up, on trees or in hoards.
+    pub(crate) fn cones_near(&self, at: Point, deepest: f32) -> Vec<IVec3> {
+        let cones = |g: &Growth| Plant::of(g.block) == Plant::Cones && self.is_edible(g, deepest);
+        self.growth_near(&self.forage.plants, at, (FINDS, FINDS_BERRIES_UP), cones)
+    }
+
+    /// Know of cones that weren't here before.
+    pub(crate) fn note_cones(&mut self, p: IVec3, block: Block) {
+        let rank = rank(self.seed(), p);
+        if let Some(plants) = self.forage.plants.get_mut(&ChunkPos::of_block(p.x, p.z)) {
+            plants.retain(|g| !same(g.p, p));
+            plants.push(Growth { p, block, rank });
+        }
+    }
+
+    /// The cones that hang on a tree. Some may be on the branches of one beside it.
+    pub(crate) fn cones_on(&self, tree: &Tree) -> Vec<IVec3> {
+        let at = center(tree.foot());
+        let its = |g: &Growth| {
+            let up = g.p.y - tree.y;
+            (1..=tree.height + 2).contains(&up) && g.block.has_cones() && self.is_edible(g, f32::INFINITY)
+        };
+        self.growth_near(&self.forage.plants, at, (TREE_REACH as f32 + 0.1, f32::INFINITY), its)
+    }
+
     /// The plants around here that an animal eats, and that aren't under more than so many layers of snow.
     pub(crate) fn plants_near(&self, at: Point, deepest: f32, eats: impl Fn(Plant) -> bool) -> Vec<IVec3> {
         let edible = |g: &Growth| eats(Plant::of(g.block)) && self.is_edible(g, deepest);
@@ -441,8 +582,23 @@ impl World {
     /// The trees around here with bark, or just those that beavers like.
     pub(crate) fn bark_near(&self, at: Point, best: bool) -> Vec<IVec3> {
         let liked = |g: &Growth| !best || matches!(g.block, Block::ThinBirchLog | Block::LarchLog);
-        let is_bark = |g: &Growth| liked(g) && !self.forage.is_stripped(g.p) && self.at(g.p) == Some(g.block);
-        self.growth_near(&self.forage.trees, at, (FINDS, FINDS_UP), is_bark)
+        self.growth_near(&self.forage.trees, at, (FINDS, FINDS_UP), |g| liked(g) && self.is_bark(g))
+    }
+
+    /// Whether a plant that an animal found is still there, and not under more than so many layers of snow.
+    pub(crate) fn has_plant(&self, p: IVec3, deepest: f32) -> bool {
+        let plants = self.forage.plants.get(&ChunkPos::of_block(p.x, p.z));
+        plants.into_iter().flatten().find(|g| same(g.p, p)).is_some_and(|g| self.is_edible(g, deepest))
+    }
+
+    /// Whether a tree that an animal found is still there, with its bark.
+    pub(crate) fn has_bark_left(&self, p: IVec3) -> bool {
+        let trees = self.forage.trees.get(&ChunkPos::of_block(p.x, p.z));
+        trees.into_iter().flatten().find(|g| same(g.p, p)).is_some_and(|g| self.is_bark(g))
+    }
+
+    fn is_bark(&self, g: &Growth) -> bool {
+        !self.forage.is_stripped(g.p) && self.at(g.p) == Some(g.block)
     }
 
     /// Which plant grows here that an animal found.
@@ -472,6 +628,7 @@ impl World {
                 let above = self.at(p + IVec3::Y);
                 here == block && above.is_some_and(|b| b == Block::Air || b.is_thin_snow())
             }
+            _ if block.cone_count().is_some() => here.cone_count().is_some(),
             _ => here == block,
         }
     }
@@ -487,18 +644,18 @@ impl World {
     /// there was any.
     pub(crate) fn peel(&mut self, p: IVec3) -> bool {
         let Some(bottom) = self.bark_at(p) else { return false };
-        self.eat(bottom, true);
+        self.lose_growth(bottom, true);
         true
     }
 
-    /// Eat what was found near an animal.
-    pub(crate) fn eat(&mut self, p: IVec3, is_tree: bool) {
+    /// A plant that was found is gone, or the bark of a tree.
+    pub(crate) fn lose_growth(&mut self, p: IVec3, is_tree: bool) {
         if is_tree {
             return self.set_stripped(p, true);
         }
         let plants = self.forage.plants.get(&ChunkPos::of_block(p.x, p.z));
         if let Some(growth) = plants.and_then(|all| all.iter().find(|g| same(g.p, p))).copied() {
-            self.remove_plant(&growth);
+            if growth.block.cone_count().is_some() { self.take_cones(p, 1) } else { self.remove_plant(&growth) }
         }
     }
 }
@@ -506,32 +663,34 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::animals::Kind;
-    use crate::{Animal, Berry, Input, Sim, made};
+    use crate::animals::{Kind, Meal};
+    use crate::climate::YEAR;
+    use crate::eating::Mouthful;
+    use crate::{Animal, Berry, DAY, Input, Sim, made};
     use glam::Vec3;
 
     fn settled() -> Sim {
         let mut sim = made::sim(1, 4);
         sim.animals.spawning = false;
-        while !sim.world.is_settled() {
-            sim.tick(&Input::default());
-        }
+        made::settle(&mut sim);
         sim
     }
 
     #[test]
     fn about_as_many_trees_stand_on_new_land_as_it_seems() {
-        let (mut seems, mut barked, mut stand, mut with_bark) = (0.0, 0.0, 0.0, 0.0);
+        let (mut seems, mut stand) = ([0.0; 3], [0.0; 3]);
         for i in 0..1500 {
             let (cell_x, cell_z) = (i % 40 * 11, i / 40 * 13);
             let lie = lie_for_plants(1, cell_x * TREE_CELL + 1, cell_z * TREE_CELL + 1);
-            (seems, barked) = (seems + lie.trees, barked + lie.barked);
+            seems.iter_mut().zip([lie.trees, lie.living, lie.barked]).for_each(|(all, share)| *all += share);
             let Some(tree) = crate::generate::tree(1, cell_x, cell_z) else { continue };
-            stand += 1.0;
-            with_bark += if has_bark(&tree) { 1.0 } else { 0.0 };
+            let is = [true, is_for_beavers(&tree), has_bark(&tree)];
+            stand.iter_mut().zip(is).for_each(|(all, is)| *all += f32::from(is));
         }
-        assert!(stand > 100.0 && f32::abs(seems / stand - 1.0) < 0.2, "{seems} {stand}");
-        assert!(f32::abs(barked / with_bark - 1.0) < 0.3, "{barked} {with_bark}");
+        assert!(stand[0] > 100.0, "{stand:?}");
+        for (i, off) in [0.2, 0.2, 0.3].into_iter().enumerate() {
+            assert!(f32::abs(seems[i] / stand[i] - 1.0) < off, "{seems:?} {stand:?}");
+        }
     }
 
     #[test]
@@ -572,7 +731,8 @@ mod tests {
         let left = |world: &World| chunks.iter().map(|pos| world.forage.plants[pos].len()).sum::<usize>();
         let all = left(&sim.world);
         assert!(all > 1000, "{all}");
-        sim.world.forage.shares = chunks.iter().map(|&pos| (pos, ([0.5; PLANTS], 0.5))).collect();
+        sim.world.forage.shares =
+            chunks.iter().map(|&pos| (pos, Eaten { plants: [0.5; PLANTS], bark: 0.5, trees: 0.0 })).collect();
         chunks.iter().for_each(|&pos| sim.world.eat_shares(pos));
         let once = left(&sim.world);
         assert!((0.4..0.6).contains(&(once as f32 / all as f32)), "{once} of {all}");
@@ -584,6 +744,108 @@ mod tests {
         // And that's saved.
         let loaded = made::load(&sim.save(), 4).unwrap().world;
         assert_eq!(loaded.forage.stripped.iter().map(|(_, all)| all.len()).sum::<usize>(), stripped);
+    }
+
+    #[test]
+    fn a_bear_eats_cones_off_low_branches_and_out_of_hoards() {
+        let eaten = [(0, Block::Cones3, Some(Block::Cones2)), (3, Block::PineCones, Some(Block::PineLeaves))];
+        for (up, block, left) in eaten.into_iter().chain([(6, Block::PineCones, None)]) {
+            let mut sim = made::sim(1, 1);
+            (sim.animals.spawning, sim.time) = (false, 1.5 * DAY);
+            let top = sim.world.prepare(0, 0).floor().as_ivec3();
+            let p = top + IVec3::new(3, up, 0);
+            sim.world.set(p, block);
+            sim.world.forage.plants.values_mut().for_each(Vec::clear);
+            sim.world.note_cones(p, block);
+            let mut bear = Animal::at(Kind::Bear, center(top));
+            (bear.food, bear.on_ground) = (0.5, true);
+            let goes = sim.find_meal(&mut bear);
+            assert_eq!(goes, left.map(|_| (p, Meal::Cones)), "{up} up");
+            let Some(left) = left else { continue };
+            sim.animals.all = vec![bear];
+            let eats = (0..1200).any(|_| {
+                sim.player.pos = Point::from(center(top) + Vec3::X * 60.0);
+                sim.tick(&Input::default());
+                sim.world.at(p) == Some(left)
+            });
+            assert!(eats, "{up} up: {:?}, it's at {}", sim.world.at(p), sim.animals.all[0].pos);
+        }
+        assert!(!Kind::Deer.eats(crate::species::Food::Cones));
+    }
+
+    #[test]
+    fn a_bear_does_not_look_for_a_way_to_cones_that_are_too_high_each_time_it_ate() {
+        let mut sim = made::sim(1, 1);
+        (sim.animals.spawning, sim.time) = (false, 1.5 * DAY);
+        let top = sim.world.prepare(0, 0).floor().as_ivec3();
+        let p = top + IVec3::new(3, 4, 0);
+        sim.world.set(p, Block::PineCones);
+        sim.world.forage.plants.values_mut().for_each(Vec::clear);
+        sim.world.note_cones(p, Block::PineCones);
+        assert_eq!(sim.world.cones_near(center(top), 0.0).len(), 1);
+        let mut bear = Animal::at(Kind::Bear, center(top));
+        (bear.food, bear.on_ground) = (0.5, true);
+        let mut looks = |bear: &mut Animal| {
+            sim.animals.looks.set(0);
+            assert_eq!(sim.find_meal(bear), None);
+            // It had another meal since.
+            bear.looked[crate::paths::Aim::Meal as usize] = 0;
+            sim.ticks += 5 * crate::TICK_RATE as u32;
+            sim.animals.looks.get()
+        };
+        assert!(looks(&mut bear) > 0);
+        assert_eq!(looks(&mut bear), 0);
+    }
+
+    /// Those that beavers ate where nobody is.
+    #[test]
+    fn trees_eaten_far_away_are_felled_once_and_can_grow_back() {
+        let mut sim = settled();
+        let chunks: Vec<_> = sim.world.grown.keys().copied().collect();
+        let foods = |world: &World| {
+            let sum = |of: &dyn Fn(ChunkPos, &Chunk) -> [f32; FOOD]| {
+                chunks.iter().map(|&pos| of(pos, &world.chunks[&pos])[Food::Trees as usize] / TREE).sum::<f32>()
+            };
+            (sum(&|pos, chunk| world.standing_in(pos, chunk)), sum(&|pos, chunk| world.borne_in(pos, chunk)))
+        };
+        let (all, bears) = foods(&sim.world);
+        assert!(all > 20.0 && all == bears, "{all} {bears}");
+        sim.world.forage.shares = chunks.iter().map(|&pos| (pos, Eaten { trees: 0.5, ..Eaten::default() })).collect();
+        let mut visit = |later: f64| {
+            sim.time += later;
+            sim.world.time = sim.time;
+            chunks.iter().for_each(|&pos| sim.world.tend(pos));
+            let before = foods(&sim.world).0;
+            chunks.iter().for_each(|&pos| sim.world.fell_shares(pos));
+            let (left, bears) = foods(&sim.world);
+            (before - left, left, bears)
+        };
+        let (_, left, bears) = visit(0.0);
+        assert!((0.4..0.6).contains(&(left / all)), "{left} of {all}");
+        assert_eq!(bears, all, "others can grow there");
+        assert_eq!(visit(0.0), (0.0, left, bears), "they're only felled once");
+        // Neither do stumps pile up, nor does it end.
+        for _ in 0..6 {
+            let (felled, left, bears) = visit(YEAR);
+            assert!(felled > all / 4.0 && bears - left < 2.0 * all, "{felled} {left} {bears} of {all}");
+        }
+    }
+
+    #[test]
+    fn stumps_count_as_eaten_and_others_are_felled_only_for_the_rest() {
+        assert_eq!([0.0, 0.5, 0.96].map(|luck| to_fell(10, 0, 0.45, luck)), [4, 5, 5]);
+        assert_eq!([0, 4, 5, 10].map(|stumps| to_fell(10 - stumps, stumps, 0.5, 0.0)), [5, 1, 0, 0]);
+        assert_eq!(to_fell(3, 0, 1.0, 0.99), 3);
+    }
+
+    #[test]
+    fn other_trees_are_felled_later() {
+        let mut world = settled().world;
+        let pos = *world.grown.keys().max_by_key(|pos| world.trees_to_fell(**pos).len()).unwrap();
+        let first = world.trees_to_fell(pos);
+        assert!(first.len() > 3 && first == world.trees_to_fell(pos));
+        world.time += YEAR;
+        assert_ne!(first, world.trees_to_fell(pos));
     }
 
     #[test]
@@ -599,6 +861,102 @@ mod tests {
             deer.looks_again(crate::paths::Aim::Meal, sim.ticks)
         };
         assert_eq!([1, 29, 61].map(&mut looks_after), [false, false, true]);
+    }
+
+    #[test]
+    fn who_cant_get_to_any_food_gives_up_though_each_look_takes_all_that_one_tick_has() {
+        let mut sim = made::sim(1, 2);
+        let top = sim.world.prepare(0, 0).floor().as_ivec3();
+        // Up in the air.
+        let p = top + IVec3::new(2, 2, 0);
+        sim.world.set(p, Block::Shrub);
+        sim.world.forage.plants.clear();
+        let growth = Growth { p, block: Block::Shrub, rank: 0.5 };
+        sim.world.forage.plants.entry(ChunkPos::of_block(p.x, p.z)).or_default().push(growth);
+        let mut deer = Animal::at(Kind::Deer, center(top));
+        deer.food = 0.9;
+        // Any look is the last in its tick.
+        sim.animals.looks.set(crate::paths::MOST - 1);
+        assert_eq!(sim.find_meal(&mut deer), None);
+        assert!(sim.has_to_wait(&deer) && !deer.finds_nothing, "it has looked as far as it may in one tick");
+        for tick in 1..5 {
+            sim.ticks = tick;
+            sim.animals.looks.set(crate::paths::MOST - 1);
+            assert_eq!(sim.find_meal(&mut deer), None);
+        }
+        assert!(deer.finds_nothing);
+    }
+
+    #[test]
+    fn food_is_only_there_for_whoever_gets_to_it_first() {
+        let mut sim = made::sim(1, 1);
+        let p = sim.world.prepare(0, 0).floor().as_ivec3();
+        sim.world.set(p, Block::ThinBirchLog);
+        let growth = Growth { p, block: Block::ThinBirchLog, rank: 0.5 };
+        sim.world.forage.trees.entry(ChunkPos::of_block(p.x, p.z)).or_default().push(growth);
+        assert!(sim.world.has_bark_left(p));
+        assert_eq!(sim.world.eat_bark(p, false), sim.world.eat_bark(p, true));
+        assert_eq!(sim.world.eat_bark(p, true), Mouthful::NOTHING);
+        assert!(!sim.world.has_bark_left(p));
+        let p = p + IVec3::X;
+        sim.world.set(p, Block::Shrub);
+        let growth = Growth { p, block: Block::Shrub, rank: 0.5 };
+        sim.world.forage.plants.clear();
+        sim.world.forage.plants.entry(ChunkPos::of_block(p.x, p.z)).or_default().push(growth);
+        assert!(sim.world.has_plant(p, f32::INFINITY));
+        assert_eq!(sim.world.eat_plant(p, false), sim.world.eat_plant(p, true));
+        assert_eq!(sim.world.eat_plant(p, true), Mouthful::NOTHING);
+        assert!(!sim.world.has_plant(p, f32::INFINITY));
+    }
+
+    #[test]
+    fn who_has_to_wait_for_their_turn_finds_food_right_after() {
+        let mut sim = made::sim(1, 1);
+        let top = sim.world.prepare(0, 0).floor().as_ivec3();
+        let shrub = top + IVec3::X * 2;
+        let growth = Growth { p: shrub, block: Block::Shrub, rank: 0.5 };
+        sim.world.forage.plants = [(ChunkPos::of_block(top.x, top.z), vec![growth])].into_iter().collect();
+        sim.world.set(shrub, Block::Shrub);
+        let mut deer = Animal::at(Kind::Deer, center(top));
+        deer.food = 0.9;
+        let mut finds = |deer: &mut Animal, looks: usize, ticks: u32| {
+            (sim.ticks, _) = (ticks, sim.animals.looks.set(looks));
+            sim.find_meal(deer)
+        };
+        let meal = Some((shrub, Meal::Plant));
+        assert_eq!(finds(&mut deer, usize::MAX, 0), None);
+        assert_eq!(finds(&mut deer, 0, 1), meal);
+    }
+
+    #[test]
+    fn animals_go_on_to_the_meal_they_chose_unless_its_gone_or_they_are_stuck() {
+        let mut sim = made::sim(1, 1);
+        let top = sim.world.prepare(0, 0).floor().as_ivec3();
+        let (chosen, nearer) = (top + IVec3::X * 6, top - IVec3::X);
+        let growth = |p| Growth { p, block: Block::Shrub, rank: 0.5 };
+        let grow = |sim: &mut Sim, all: &[IVec3]| {
+            sim.world.forage.plants.clear();
+            for &p in all {
+                sim.world.forage.plants.entry(ChunkPos::of_block(p.x, p.z)).or_default().push(growth(p));
+                sim.world.set(p, Block::Shrub);
+            }
+        };
+        let goes_to = |sim: &mut Sim, deer: &mut Animal, tick: u32, p: IVec3| {
+            (sim.ticks, _) = (tick, sim.animals.looks.set(0));
+            sim.find_meal(deer).is_some_and(|m| same(m.0, p))
+        };
+        let mut deer = Animal::at(Kind::Deer, center(top));
+        deer.food = 0.9;
+        grow(&mut sim, &[chosen]);
+        assert!(goes_to(&mut sim, &mut deer, 0, chosen));
+        grow(&mut sim, &[chosen, nearer]);
+        deer.pos += Vec3::X;
+        assert!(goes_to(&mut sim, &mut deer, 1000, chosen), "it's on its way there");
+        assert!(goes_to(&mut sim, &mut deer, 2000, nearer), "it got no farther");
+        deer.pos = center(nearer);
+        assert!(goes_to(&mut sim, &mut deer, 3000, nearer), "it stands there and eats");
+        sim.world.set(nearer, Block::Air);
+        assert!(goes_to(&mut sim, &mut deer, 4000, chosen), "someone else ate it");
     }
 
     #[test]
@@ -621,12 +979,12 @@ mod tests {
         };
         sim.world.bury(near, 6);
         sim.world.bury(far, 3);
-        assert_eq!(meal(&sim, 0.9), Some((far, false)), "what's under less snow comes first");
+        assert_eq!(meal(&sim, 0.9), Some((far, Meal::Plant)), "what's under less snow comes first");
         sim.world.bury(far, 7);
-        assert_eq!(meal(&sim, 0.3), Some((near, false)));
+        assert_eq!(meal(&sim, 0.3), Some((near, Meal::Plant)));
         sim.world.set(tree, Block::ThinBirchLog);
-        assert_eq!(meal(&sim, 0.3), Some((tree, true)));
-        assert_eq!(meal(&sim, 0.9), Some((near, false)), "only hungry ones eat bark");
+        assert_eq!(meal(&sim, 0.3), Some((tree, Meal::Tree)));
+        assert_eq!(meal(&sim, 0.9), Some((near, Meal::Plant)), "only hungry ones eat bark");
         sim.world.bury(near, 7);
         assert_eq!(meal(&sim, 0.9), None);
     }
@@ -638,7 +996,7 @@ mod tests {
             if !plants_left {
                 let all: Vec<_> = sim.world.forage.plants.values().flatten().map(|g| g.p).collect();
                 // What had something on it, too.
-                (0..2).for_each(|_| all.iter().for_each(|&p| sim.world.eat(p, false)));
+                (0..2).for_each(|_| all.iter().for_each(|&p| sim.world.lose_growth(p, false)));
             }
             // By a birch, where there's nothing in its way.
             let distance = |g: &Growth| (g.p.as_vec3() - sim.player.pos).with_y(0.0).length();

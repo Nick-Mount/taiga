@@ -2,22 +2,28 @@
 
 use crate::SEED;
 use crate::book::Book;
-use crate::cold::Cold;
+use crate::chat::Chat;
+use crate::cold::{Cold, Glow};
 use crate::command::Command;
+use crate::debug::Debug;
 use crate::hud::{self, Naming, Open, Screen};
 use crate::map::Map;
 use crate::menu::{Menu, Page};
+use crate::perspective::Perspective;
 use crate::render::{Renderer, open_gpu};
 use crate::scout;
+use crate::servers::Server;
 use crate::settings::{Setting, Settings};
 use crate::sight::Sight;
+use crate::signs::Writing;
 use crate::staging::{self, Moored, full_crate};
 use crate::stress::Stress;
 use crate::thermal::Thermal;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use taiga_sim::LOAD_RADIUS;
 use taiga_sim::animals::Kind;
 use taiga_sim::character::Feature;
+use taiga_sim::chat::Said;
 use taiga_sim::client::Seen;
 use taiga_sim::dragons::{Attack, Strike};
 use taiga_sim::food::{Batch, Stored};
@@ -31,10 +37,12 @@ use taiga_sim::tables::TABLE_SLOTS;
 use taiga_sim::torches::Placed;
 use taiga_sim::torus::off;
 use taiga_sim::trains::{ENGINE, Link, Motor};
+use taiga_sim::worlds::Saved;
 use taiga_sim::young::Life;
 use taiga_sim::{
     Action, Animal, Block, Character, DAY, Group, Input, Item, Player, PlayerId, Sign, Sim, Sled, Stage, TICK, Waypoint,
 };
+use taiga_sim::{NOT_LISTED, Nearby};
 
 /// In pixels.
 const SIZE: (u32, u32) = (1600, 900);
@@ -91,7 +99,7 @@ pub struct Options {
     clear: Option<[i32; 3]>,
     /// Trees to grow before then: from which saplings, where, to which stage, and how high, or 0 for as high as it is then.
     grow: Vec<(Block, i32, i32, Stage, i32)>,
-    /// How warm the player is, 0 to 100.
+    /// How warm the player is, 0 to 100. With `--frames`, they stay that warm, and it shows.
     warmth: Option<f32>,
     /// How long the player has slept in the bed they look at, in seconds.
     asleep: Option<f32>,
@@ -109,7 +117,12 @@ pub struct Options {
     out_for: Option<u32>,
     settings: Settings,
     hud: Option<Screen>,
+    /// What was said just before.
+    said: Vec<Said>,
     sight: Sight,
+    perspective: Perspective,
+    debug: Debug,
+    lists_players: bool,
     /// Blocks to put somewhere first, by name, and to fill up to another corner. Fires burn, and beehives have bees. Engines burn and face z. Water gets to flow while waiting.
     put: Vec<(taiga_sim::Block, glam::IVec3, glam::IVec3)>,
     /// What to put in crates, racks, casts and pots after that, or on tables and shelves, where each goes in the next slot: how many of what, and where those are. Charcoal may go
@@ -127,6 +140,10 @@ pub struct Options {
     /// How many more frames to draw, one after another at 60 per second, each to its own file, and how fast the player goes
     /// ahead meanwhile, in blocks per second.
     frames: Option<(f32, f32)>,
+    /// How many ticks pass from each of those to the next, for a clip that's longer, with fewer frames per second.
+    frame_ticks: Option<u32>,
+    /// Whether nobody notices who's looking, as when spectating.
+    unnoticed: bool,
     /// The inventory's recipe book, and where the cursor is, in pixels.
     book: Book,
     cursor: (f32, f32),
@@ -165,6 +182,8 @@ pub struct Options {
     dragons_laid: Option<f32>,
     /// What those attack with, how many seconds ago that started, and which way.
     dragons_attack: Option<Attack>,
+    /// Whether the last of `animals` is a dragon that comes to drive the one before it out of its nest, where that is.
+    dragons_raid: bool,
     /// How they have a deer that they killed.
     dragons_kill: Option<Grip>,
     /// What spiders hold on to best: floors, ceilings, or walls to the west, east, north and south.
@@ -350,6 +369,7 @@ impl Options {
                 "--animals-age" => options.animals_age = Some(value.parse().ok()?),
                 "--dragons-age" => options.dragons_age = Some(value.parse().ok()?),
                 // "held" or "eaten".
+                "--dragons-raid" => options.dragons_raid = value.parse().ok()?,
                 "--dragons-kill" => {
                     options.dragons_kill = Some(match value.as_str() {
                         "held" => Grip::Held,
@@ -429,6 +449,25 @@ impl Options {
                 "--group" => options.book.group = Group::ALL.into_iter().find(|g| g.name() == value)?,
                 "--search" => options.book.search = value.clone(),
                 "--only-makeable" => options.book.only_makeable = value.parse().ok()?,
+                // Like `text,hitboxes,chunks,ticks=60`. With `--time`, it knows how many frames there are in a second. There's
+                // no server here to say how many ticks.
+                "--debug" => {
+                    for part in value.split(',') {
+                        match part {
+                            "text" => options.debug.text = true,
+                            "hitboxes" => options.debug.hitboxes = true,
+                            "chunks" => options.debug.chunks = true,
+                            _ => options.debug.ticks = Some(part.strip_prefix("ticks=")?.parse().ok()?),
+                        }
+                    }
+                }
+                "--perspective" => {
+                    options.perspective = match value.as_str() {
+                        "behind" => Perspective::Behind,
+                        "facing" => Perspective::Facing,
+                        _ => return None,
+                    }
+                }
                 "--stress" => options.see(Sight::Stress, value)?,
                 "--flow" => options.see(Sight::Flow, value)?,
                 "--put" => options.put = boxes(value)?,
@@ -459,7 +498,9 @@ impl Options {
                 "--cursor" => options.cursor = pair(value)?,
                 "--view-distance" => options.settings.set(Setting::ViewDistance, value.parse().ok()?),
                 "--time" => options.time = value.parse().ok()?,
+                "--unnoticed" => options.unnoticed = value.parse().ok()?,
                 "--frames" => options.frames = Some(pair(value)?),
+                "--frame-ticks" => options.frame_ticks = Some(value.parse().ok()?),
                 "--low-graphics" => {
                     options.settings.set(Setting::LowGraphics, f32::from(u8::from(value.parse::<bool>().ok()?)))
                 }
@@ -467,10 +508,22 @@ impl Options {
                 "--hud" => {
                     options.hud = Some(match value.as_str() {
                         "play" => Screen::Playing,
+                        // Who's on the server, as with Tab held.
+                        "players" => {
+                            options.lists_players = true;
+                            Screen::Playing
+                        }
                         "inventory" => Screen::Inventory(Open::default()),
                         "map" => Screen::Map(Map::new(glam::Vec3::ZERO, glam::Vec2::ZERO)),
                         // Of what's looked at.
                         "naming" => Screen::Naming(Naming::default()),
+                        // The sign that's looked at.
+                        "writing" => Screen::Writing(Writing::default()),
+                        // What was said shows, and in the first, more is typed.
+                        "chat" | "said" => {
+                            options.said = some_chat();
+                            if value == "chat" { Screen::Chat("On my way".into()) } else { Screen::Playing }
+                        }
                         "command" => Screen::Command(Command::of("/weather s")),
                         "pause" => Screen::Menu(Menu::new(Page::Paused, Settings::default())),
                         "menu" => Screen::Menu(Menu::new(Page::Main, Settings::default())),
@@ -496,24 +549,42 @@ impl Options {
                             menu.error = Some("There's already a world called Long winter".into());
                             Screen::Menu(menu)
                         }
-                        "join" | "version" => {
+                        "servers" | "unlisted" | "version" | "full" | "starting" => {
+                            Screen::Menu(menu_with_servers(value))
+                        }
+                        "join" | "copied" => {
                             let mut menu = Menu::new(Page::Join, Settings::default());
-                            if value == "version" {
-                                let why = "it needs version dev-1a2b3c4d, and you have dev-5e6f7a8b";
-                                menu.error = Some(format!("Couldn't join: {why}"));
+                            if value == "copied" {
+                                menu.copied = Some(taiga_sim::Key::from_secret([1; 32]).id());
                             }
                             menu.address = "example.org:25000".into();
-                            let nearby = |(name, address): (&str, &str)| taiga_sim::Nearby {
-                                name: name.into(),
-                                address: address.into(),
-                            };
-                            let all = [("World 1", "192.168.1.24"), ("Server", "192.168.1.30:25000")];
-                            menu.list_nearby(all.into_iter().map(nearby).collect());
                             Screen::Menu(menu)
                         }
                         "loading" => {
-                            let mut menu = Menu::new(Page::Loading, Settings::default());
+                            let mut menu = Menu::new(Page::Loading { here: true }, Settings::default());
                             menu.loaded = 40;
+                            Screen::Menu(menu)
+                        }
+                        // With the server gone meanwhile, or not.
+                        "opening" | "opens" | "returning" => {
+                            let mut menu = Menu::new(Page::Opening, Settings::default());
+                            let long = std::time::Duration::from_secs(3 * 3600 + 25 * 60 + 7);
+                            let left = if value == "opens" { std::time::Duration::from_millis(2900) } else { long };
+                            menu.crowd = taiga_sim::Waiting { names: vec!["Zoë".into(), "Max".into()], more: 3 };
+                            menu.opens_in = left;
+                            menu.is_returning = value == "returning";
+                            Screen::Menu(menu)
+                        }
+                        // Kicked, who died in a hardcore world, and joining it again.
+                        "kicked" => {
+                            let mut menu = Menu::new(Page::Main, Settings::default());
+                            menu.died = Some("You were crushed.".into());
+                            menu.back = Some(std::time::Instant::now() + std::time::Duration::from_secs(9 * 60 + 49));
+                            Screen::Menu(menu)
+                        }
+                        "out" => {
+                            let mut menu = Menu::new(Page::Out, Settings::default());
+                            menu.back = Some(std::time::Instant::now() + std::time::Duration::from_secs(9 * 60 + 49));
                             Screen::Menu(menu)
                         }
                         "password" | "wrong" => {
@@ -542,8 +613,8 @@ impl Options {
                             });
                             Screen::Menu(menu)
                         }
+                        "crashed" => Screen::Menu(Menu::new(Page::Crashed, Settings::default())),
                         "character" => Screen::Menu(Menu::new(Page::Character { paused: false }, Settings::default())),
-                        "load" => Screen::Menu(Menu::new(Page::Load, Settings::default())),
                         "controls" => Screen::Menu(Menu::new(Page::Controls { paused: false }, Settings::default())),
                         "settings" => Screen::Menu(Menu::new(Page::Settings { paused: false }, Settings::default())),
                         _ => return None,
@@ -717,7 +788,8 @@ struct Viewer {
 impl Viewer {
     fn update(&mut self, sim: &Sim) {
         self.seen.learn(self.teller.tell(sim, Vec::new(), usize::MAX));
-        self.renderer.update(&self.seen);
+        // However long it really took.
+        self.renderer.update(&self.seen, TICK);
         for question in self.renderer.ask(&self.seen) {
             self.renderer.learn(&sim.answer(&question));
         }
@@ -735,6 +807,7 @@ impl Viewer {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
+        sim.finish_far_view();
         self.settle(sim);
     }
 
@@ -817,9 +890,11 @@ pub fn take(options: &mut Options) {
     sim.collapses = !options.still;
 
     let (adapter, device, queue) = open_gpu(&wgpu::Instance::default(), None);
-    let seen = Seen::new(sim.world.seed(), LOAD_RADIUS);
+    let seen = Seen::new(LOAD_RADIUS);
     let mut renderer = Renderer::new(device.clone(), queue.clone(), &seen.world.land, FORMAT, width, height);
     renderer.settings = options.settings;
+    // All that's in it has to be generated, unless it's in the save. With a shorter view distance, that's a lot quicker.
+    sim.world.see_far(renderer.settings.view_distance() as i32 / taiga_sim::chunk::SIZE + 1);
     let mut viewer = Viewer { renderer, teller: Teller::default(), seen };
     viewer.load(&mut sim);
     if let Some((kind, (x, z))) = options.burrow {
@@ -1007,6 +1082,13 @@ pub fn take(options: &mut Options) {
         (animal.since_hit, animal.dead_for) = (since_hit, since_hit);
         sim.animals.all.push(animal);
     }
+    if let [.., lives, comes] = &mut sim.animals.all[..]
+        && options.dragons_raid
+    {
+        lives.be_raided_by(comes, 1500);
+        // Those that meet are looked for as others come and go.
+        sim.animals.spawning = true;
+    }
     for (i, name) in options.animals_named.iter().enumerate() {
         sim.animals.all[i].life.tame = true;
         sim.give_name(i, name);
@@ -1043,7 +1125,7 @@ pub fn take(options: &mut Options) {
         sim.act(&Action::Become(character.clone()));
     }
     for (n, ([x, z, yaw, pitch], height, _, has)) in options.friends.iter().enumerate() {
-        let id = PlayerId(n as u64 + 1);
+        let id = PlayerId(n as u128 + 1);
         sim.join(id);
         sim.as_player(id, |sim| {
             let ground = sim.world.prepare(x.floor() as i32, z.floor() as i32);
@@ -1052,6 +1134,8 @@ pub fn take(options: &mut Options) {
             if let Some(character) = options.characters.get(n) {
                 sim.act(&Action::Become(character.clone()));
             }
+            // To have something in the list.
+            sim.times_died = [2, 0, 14][n % 3];
             // So that they can eat.
             sim.vitals.food = 50.0;
             for &item in has {
@@ -1063,7 +1147,7 @@ pub fn take(options: &mut Options) {
             }
         });
     }
-    let mut rowers = (1..=options.friends.len() as u64).map(PlayerId);
+    let mut rowers = (1..=options.friends.len() as u128).map(PlayerId);
     options.boats.iter().for_each(|boat| boat.launch(&mut sim, &mut rowers));
     if let Some(by_player) = options.carts_ridden {
         let mut riders = by_player.then_some(sim.id).into_iter().chain(&mut rowers);
@@ -1074,13 +1158,13 @@ pub fn take(options: &mut Options) {
     }
     for (n, (_, _, input, _)) in options.friends.iter().enumerate() {
         let ticks = (options.friends_do.unwrap_or(FRIENDS_DO) / TICK).round() as u32;
-        sim.as_player(PlayerId(n as u64 + 1), |sim| (0..ticks).for_each(|_| sim.tick(input)));
+        sim.as_player(PlayerId(n as u128 + 1), |sim| (0..ticks).for_each(|_| sim.tick(input)));
     }
     put(&mut sim, &options.last_put);
     if let Some(seconds) = options.friends_cast {
         let fishes = |has: &[Item]| has.contains(&Item::FishingRod);
         let who = options.friends.iter().enumerate().filter(|(_, f)| fishes(&f.3));
-        who.for_each(|(n, _)| staging::cast(&mut sim, PlayerId(n as u64 + 1), seconds));
+        who.for_each(|(n, _)| staging::cast(&mut sim, PlayerId(n as u128 + 1), seconds));
     }
     if let Some(seconds) = options.last_wait {
         pass(&mut sim, seconds);
@@ -1141,11 +1225,20 @@ pub fn take(options: &mut Options) {
         sim.player.pos = (eye - glam::Vec3::Y * EYE_HEIGHT).into();
         sim.player.previous_pos = sim.player.pos;
     }
+    if options.unnoticed {
+        sim.rules.cheats = true;
+        sim.act(&Action::Spectate);
+    }
     // They're somewhere else now than where what draws this had them.
     sim.notice_move();
     let renderer = &mut viewer.renderer;
     renderer.sight = options.sight;
+    renderer.perspective = options.perspective;
+    renderer.debug = options.debug;
+    renderer.lists_players = options.lists_players;
     renderer.flow.renew();
+    // It has no time to fade.
+    renderer.glow = Glow::default();
     let updates = match options.sight {
         Sight::Stress => Stress::UPDATES,
         Sight::Thermal => Thermal::UPDATES,
@@ -1193,14 +1286,19 @@ pub fn take(options: &mut Options) {
     if let Some(Screen::Naming(naming)) = &mut options.hud {
         *naming = Naming::of(&sim).expect("no animal is looked at that can be named");
     }
+    if let Some(Screen::Writing(writing)) = &mut options.hud {
+        *writing = Writing::of(&sim, sim.sign_to_write().expect("no sign is looked at"));
+    }
     viewer.update(&sim);
     if let Some((count, speed)) = options.frames {
         let view = texture.create_view(&Default::default());
         let name = options.file.strip_suffix(".png").unwrap_or(&options.file);
         for frame in 0..count as u32 {
-            let part = frame % FRAMES_PER_TICK;
-            if part == 0 {
+            let frames_per_tick = if options.frame_ticks.is_some() { 1 } else { FRAMES_PER_TICK };
+            let part = frame % frames_per_tick;
+            for _ in 0..if part == 0 { options.frame_ticks.unwrap_or(1) } else { 0 } {
                 pass(&mut sim, TICK);
+                sim.vitals.warmth = options.warmth.unwrap_or(sim.vitals.warmth);
                 // Where the eye was set to be, not where they fell to.
                 let way = sim.player.look_direction().with_y(0.0).normalize_or_zero();
                 sim.player.pos = sim.player.previous_pos;
@@ -1209,22 +1307,27 @@ pub fn take(options: &mut Options) {
                 viewer.update(&sim);
             }
             let Viewer { renderer, seen, .. } = &mut viewer;
-            let t = (part + 1) as f32 / FRAMES_PER_TICK as f32;
+            let t = (part + 1) as f32 / frames_per_tick as f32;
             let mut camera = renderer.camera(seen, t, false);
-            camera.cold = Cold::default();
-            renderer.show(&view, &camera, seen, None);
+            if options.warmth.is_none() {
+                camera.cold = Cold::default();
+            }
+            renderer.show(&view, &camera, seen, None, &Chat::default());
             develop(&format!("{name}-{frame:03}.png"), &device, &queue, &texture);
         }
     }
     let Viewer { mut renderer, seen, .. } = viewer;
     let view = texture.create_view(&Default::default());
+    // Not before all that takes long, or it would have faded.
+    let mut chat = Chat::default();
+    chat.hear(std::mem::take(&mut options.said));
     let mut draw = || {
         let mut camera = renderer.camera(&seen, 1.0, options.hud.as_ref().is_some_and(Screen::is_in_world));
         if options.eye.is_some() {
             // It isn't the player who's looking.
             camera.cold = Cold::default();
         }
-        renderer.show(&view, &camera, &seen, options.hud.as_ref());
+        renderer.show(&view, &camera, &seen, options.hud.as_ref(), &chat);
     };
     draw();
     if options.time > 0 {
@@ -1355,4 +1458,50 @@ pub fn write(file: &str, (width, height): (u32, u32), pixels: &[u8]) {
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().expect("couldn't write the file");
     writer.write_image_data(pixels).expect("couldn't write the file");
+}
+
+/// Some of all that can be said.
+fn some_chat() -> Vec<Said> {
+    let event = |what: &str| Said::Event(what.into());
+    let message = |name: &str, text: &str| Said::Message { name: name.into(), text: text.into() };
+    vec![
+        event("Zoë joined."),
+        message("Zoë", "Hello! Where is everyone?"),
+        message("Bo", "At the lake east of the start, by the two big spruces. Bring some wood, it's getting cold"),
+        event("A bear killed Bo."),
+        event("Ida left."),
+    ]
+}
+
+/// Where a world is picked, with some of each kind, and what may go wrong.
+fn menu_with_servers(value: &str) -> Menu {
+    let ago = |hours: u64| SystemTime::now() - Duration::from_secs(hours * 3600);
+    let mut menu = Menu::new(Page::Play, Settings::default());
+    let world = |(name, day, hours): (&str, u32, u64)| Saved {
+        path: name.into(),
+        name: name.into(),
+        day: Some(day),
+        changed: Some(ago(hours)),
+        release: None,
+    };
+    menu.worlds = [("Home", 37, 5), ("World 1", 2, 90)].map(world).into();
+    let server = |(address, name, hours): (&str, Option<&str>, u64)| Server {
+        address: address.into(),
+        name: name.map(String::from),
+        password: None,
+        joined: ago(hours),
+    };
+    let servers = [("example.org", None, 1), ("203.0.113.7:25000", Some("Cabin"), 30)];
+    menu.list_servers(servers.map(server).into());
+    menu.list_nearby(vec![Nearby { name: "Long winter".into(), address: "192.168.1.24".into() }]);
+    menu.select_last_played();
+    let why = match value {
+        "unlisted" => NOT_LISTED,
+        "full" => "it's full (8 of 8 players). Try again later",
+        "version" => "it needs version dev-1a2b3c4d, and you have dev-5e6f7a8b",
+        "starting" => "it's still starting up (40%). Try again soon",
+        _ => return menu,
+    };
+    (menu.error, menu.needs_id) = (Some(format!("Couldn't join: {why}")), value == "unlisted");
+    menu
 }
