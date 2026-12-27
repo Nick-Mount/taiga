@@ -11,6 +11,7 @@
 
 use super::kinds::{DEER, Food, GOOSE, layer_of};
 use super::{CHUNKS, KINDS, NONE_LEFT, Regions, SIDE, STEPS, YEAR_DAYS, chunk, index, warmth};
+use crate::DAY;
 use crate::Flat;
 use crate::chunk::SIZE;
 use crate::hash::HashMap;
@@ -113,6 +114,12 @@ pub(super) fn middle(i: usize) -> Flat {
 /// Whether a chunk is among those that a herd around a spot is in, if its kind can be there: see `gathers_in`.
 pub(super) fn reaches(spot: usize, i: usize) -> bool {
     chunk(spot).distance_squared(chunk(i)) <= GATHERS * GATHERS
+}
+
+/// The day that herds move by after so many steps, at a time. Until all had their turn it stays the same, or some would miss
+/// the day that they leave on.
+pub(super) fn day_of(steps: usize, time: f64) -> usize {
+    (time / DAY - (steps % STEPS) as f64 / STEPS as f64) as usize
 }
 
 impl Regions {
@@ -321,13 +328,10 @@ impl Regions {
         }
     }
 
-    /// The herds that move in one of the `STEPS` of a day. Each does so once a day, but all at once would make a tick long.
-    pub(super) fn move_some_herds(&mut self, step: usize) {
-        self.move_herds(|herd| herd.tag as usize % STEPS == step % STEPS);
-    }
-
-    /// Herds are as big as what's left of them, and those that it's time for move on.
-    pub(super) fn move_herds(&mut self, is_time: impl Fn(&Herd) -> bool) {
+    /// Once a step has passed: herds are as big as what's left of them, and those whose turn it is move on. Each does so once
+    /// a day, but all at once would make a tick long.
+    pub(super) fn move_herds(&mut self, step: usize) {
+        let is_time = |herd: &Herd| herd.tag as usize % STEPS == step % STEPS;
         self.size_herds();
         let day = self.day % YEAR_DAYS;
         for i in (0..self.herds.len()).filter(|i| is_time(&self.herds[*i])).collect::<Vec<_>>() {
@@ -397,9 +401,11 @@ impl Regions {
     fn split_off(&mut self, i: usize, size: f32, here: u32) -> u32 {
         let herd = self.herds[i].clone();
         let spot = self.other_spot(herd.kind, herd.at(), |i| i != herd.spot).unwrap_or(herd.spot);
-        let tag = self.next_tag;
+        // Its turn to move is the same, or it could move twice in a day, or not at all.
+        let turns = STEPS as u32;
+        let tag = self.next_tag + (herd.tag % turns + turns - self.next_tag % turns) % turns;
         self.herds.push(Herd { tag, size, here, spot, from: herd.spot, ..herd });
-        self.next_tag += 1;
+        self.next_tag = tag + 1;
         tag
     }
 
@@ -531,6 +537,10 @@ mod tests {
         world
     }
 
+    fn move_all(world: &mut Regions) {
+        (0..STEPS).for_each(|step| world.move_herds(step));
+    }
+
     #[test]
     fn a_herd_goes_south_in_autumn_and_back_in_spring() {
         let mut world = strip(10.0);
@@ -554,10 +564,32 @@ mod tests {
         let mut went = Vec::new();
         for step in 0..STEPS {
             let before = world.herds[0].along;
-            world.move_some_herds(step);
+            world.move_herds(step);
             went.extend(Some(world.herds[0].along - before).filter(|far| *far > 0));
         }
         assert_eq!(went, [habits(DEER).a_day]);
+    }
+
+    #[test]
+    fn the_day_is_the_same_until_all_herds_had_their_turn() {
+        // Whatever time of day the first of them have it.
+        for start in [0.0, 0.3, 0.99] {
+            let days = (0..3 * STEPS).map(|steps| day_of(steps, (4.0 + start + steps as f64 / STEPS as f64) * DAY));
+            assert!(days.enumerate().all(|(steps, day)| day == 4 + steps / STEPS), "{start}");
+        }
+    }
+
+    #[test]
+    fn a_herd_that_splits_off_has_the_same_turn() {
+        let mut world = strip(2.5 * habits(DEER).splits);
+        world.split_herds();
+        world.next_tag += 3;
+        world.herds[0].size = 2.5 * habits(DEER).splits;
+        world.split_herds();
+        let turn = |herd: &Herd| herd.tag as usize % STEPS;
+        assert!(world.herds.len() > 4 && world.herds.iter().all(|herd| turn(herd) == turn(&world.herds[0])));
+        let tags: std::collections::HashSet<_> = world.herds.iter().map(|herd| herd.tag).collect();
+        assert_eq!(tags.len(), world.herds.len());
     }
 
     #[test]
@@ -569,15 +601,15 @@ mod tests {
         world.add_herd(GOOSE, north as u32, 100.0);
         world.count_herds();
         for day in 0..=habits(GOOSE).leaves {
-            (world.day = day, world.move_herds(|_| true));
+            (world.day = day, move_all(&mut world));
         }
         for day in habits(GOOSE).leaves + 1..YEAR_DAYS {
-            (world.day = day, world.move_herds(|_| true));
+            (world.day = day, move_all(&mut world));
             if (winter..habits(GOOSE).returns).contains(&day) {
                 assert!(warm(&world) >= habits(GOOSE).warm.unwrap(), "{day}: {}", warm(&world));
             }
         }
-        (world.day = 0, world.move_herds(|_| true));
+        (world.day = 0, move_all(&mut world));
         assert!(warm(&world) < -15.0);
     }
 

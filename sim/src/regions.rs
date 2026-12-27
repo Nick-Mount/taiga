@@ -562,8 +562,9 @@ impl Regions {
         for step in 0..STEPS {
             let time = (self.day as f64 + step as f64 / STEPS as f64) * DAY;
             self.live(&Weather::new(self.seed, time));
+            self.day += (step + 1) / STEPS;
+            self.move_herds(step + 1);
         }
-        self.end_day();
     }
 
     /// What it takes to work out what happens in one of the `STEPS` of a day, in this weather. That takes a while, so it's
@@ -593,20 +594,13 @@ impl Regions {
             here.grow(self.all[region].grows(self.grows[self.all[region].row()][day]));
         }
         self.steps += 1;
-        if self.steps.is_multiple_of(STEPS) {
-            self.day = (*time / DAY) as usize;
-        }
-        self.move_some_herds(self.steps);
+        self.day = herds::day_of(self.steps, *time);
+        self.move_herds(self.steps);
     }
 
     /// Which share of the honey on land around a chunk that isn't loaded was eaten in the last step.
     pub(crate) fn robbed(&self, pos: ChunkPos) -> f32 {
         self.region_of(Layer::Land, (index(pos.x, pos.z), 0)).map_or(0.0, |region| self.all[region].robbed)
-    }
-
-    fn end_day(&mut self) {
-        self.day += 1;
-        self.move_herds(|_| true);
     }
 
     /// It's this late now, so some may hibernate.
