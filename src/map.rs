@@ -1,5 +1,5 @@
-//! The map: the land, as far as the server told of it, with the season's snow and ice, the player's marks on it, and where
-//! everyone is. North is up.
+//! The map: all land that anyone ever explored, as the server told of it, with the season's snow and ice, the player's marks on
+//! it, and where everyone is. North is up.
 
 use crate::far;
 use crate::friends;
@@ -9,12 +9,13 @@ use glam::{IVec2, IVec3, Vec2, Vec3};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use taiga_sim::atlas::{CELL, Cell, LEVELS, MOST_SHEETS, SHEET, Sheet, SheetNews, SheetPlace};
 use taiga_sim::background;
 use taiga_sim::changes::LogReader;
 use taiga_sim::cover::Cover;
-use taiga_sim::generate::{self, Glimpse, TREE_CELL, WATER_LEVEL};
+use taiga_sim::generate::{self, Glimpse, Species, TREE_CELL, WATER_LEVEL};
 use taiga_sim::geothermal;
-use taiga_sim::land::Afar;
+use taiga_sim::news::Question;
 use taiga_sim::overview::Progress;
 use taiga_sim::torus::{AROUND, closest, wrap_cell};
 use taiga_sim::ways::{CHUNKS, Ways};
@@ -27,16 +28,21 @@ pub const WIDTH: usize = 1024;
 pub const HEIGHT: usize = 640;
 const SIZE: IVec2 = IVec2::new(WIDTH as i32, HEIGHT as i32);
 /// The most blocks to a pixel of it.
-const COARSEST: i32 = 8;
-/// Blocks to a unit of the screen.
-const ZOOMS: [f32; 4] = [0.5, 1.0, 2.0, 4.0];
+const COARSEST: i32 = CELL << (LEVELS - 1);
+/// Blocks to a unit of the screen. There's one more: as many as it takes to see the whole world.
+const ZOOMS: [f32; 6] = [1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
 /// How much more than what's seen is drawn, so that there's some left to move into.
 const SPARE: f32 = 1.15;
 /// After how many seconds it's drawn anew, for the snow.
 const INTERVAL: f64 = 20.0;
-/// How long to wait at least between drawing what changed, while it's open, and while it isn't.
+/// How long to wait at least between drawing the ice that changed, and between asking whether land has changed, while it's
+/// open, and while it isn't.
 const SOON: Duration = Duration::from_secs(1);
 const LATER: Duration = Duration::from_secs(10);
+/// How long land takes to appear once it's known, in seconds.
+const FADES: f32 = 0.4;
+/// How many sheets are kept, at least. Those that weren't seen for the longest go first.
+const KEPT: usize = 1024;
 const THREADS: usize = 4;
 
 /// What's there until the land is drawn.
@@ -61,8 +67,9 @@ pub type Seen = (Vec2, Vec2);
 
 impl Drawn {
     fn around((min, max): Seen) -> Self {
-        let wanted = (max - min) * SPARE / SIZE.as_vec2();
-        let mut texel = 1;
+        // There's no more than the whole world.
+        let wanted = ((max - min) * SPARE).min(Vec2::splat(AROUND as f32)) / SIZE.as_vec2();
+        let mut texel = CELL;
         while texel < COARSEST && (texel as f32) < wanted.max_element() {
             texel *= 2;
         }
@@ -75,28 +82,71 @@ impl Drawn {
         self.corner + SIZE * self.texel
     }
 
+    /// Nothing is shown that's farther from the middle than halfway around the world.
     fn shows(self, (min, max): Seen) -> bool {
+        let (middle, half) = ((min + max) / 2.0, ((max - min) / 2.0).min(Vec2::splat(AROUND as f32 / 2.0)));
+        let (min, max) = (middle - half, middle + half);
         min.cmpge(self.corner.as_vec2()).all() && max.cmple(self.end().as_vec2()).all()
     }
 
     /// Whether nothing else has to be drawn to see this.
     fn does_for(self, seen: Seen) -> bool {
-        let wanted = Self::around(seen);
-        // As much of it as there can be.
-        self == wanted || (self.texel == wanted.texel && self.shows(seen))
+        self.texel == Self::around(seen).texel && self.shows(seen)
     }
 
-    /// The pixels that a chunk can have something to do with, if there are any.
-    fn part(self, pos: ChunkPos) -> Option<Part> {
-        let middle = ((self.corner + self.end()) / 2).as_vec2();
-        let start = (IVec2::new(pos.x, pos.z) * chunk::SIZE).as_vec2();
-        let start = Vec2::new(closest(start.x, middle.x), closest(start.y, middle.y)).as_ivec2() - self.corner;
-        let pixel = |p: IVec2| p.div_euclid(IVec2::splat(self.texel));
-        // Trees reach out of it, and it shades what's south of it.
-        let from = pixel(start - 2).max(IVec2::ZERO);
-        let to = (pixel(start + chunk::SIZE + 1) + 2).min(SIZE);
-        from.cmplt(to).all().then_some(Part { from, to })
+    /// Which cells it shows: as in `SheetPlace`.
+    fn level(self) -> u8 {
+        (self.texel / CELL).ilog2() as u8
     }
+
+    /// The pixels that a square of land this wide can have something to do with, which starts here. It can be there more than
+    /// once, as the picture can be wider than the world.
+    fn parts(self, start: IVec2, width: i32) -> impl Iterator<Item = Part> {
+        let first = start - self.corner;
+        // By how far that is around the world from the first time it can be in it.
+        let first = first.map(|v| (v + width).rem_euclid(AROUND) - width);
+        let laps = move |first: i32, size: i32| (first..size * self.texel).step_by(AROUND as usize);
+        let starts = laps(first.y, SIZE.y).flat_map(move |z| laps(first.x, SIZE.x).map(move |x| IVec2::new(x, z)));
+        starts.filter_map(move |start| {
+            let pixel = |p: IVec2| p.div_euclid(IVec2::splat(self.texel));
+            let from = pixel(start).max(IVec2::ZERO);
+            // It shades what's south of it.
+            let to = (pixel(start + width - 1) + IVec2::new(1, 2)).min(SIZE);
+            from.cmplt(to).all().then_some(Part { from, to })
+        })
+    }
+
+    fn parts_of_chunk(self, pos: ChunkPos) -> impl Iterator<Item = Part> {
+        self.parts(IVec2::new(pos.x, pos.z) * chunk::SIZE, chunk::SIZE)
+    }
+
+    fn parts_of_sheet(self, place: SheetPlace) -> impl Iterator<Item = Part> {
+        let width = SHEET * (CELL << place.level);
+        self.parts(IVec2::new(place.x, place.z) * width, width)
+    }
+}
+
+/// The sheets that have what's seen, in cells of this level, the nearest to the middle first.
+fn sheets_of((min, max): Seen, level: u8) -> Vec<SheetPlace> {
+    let width = CELL << level;
+    let middle = (min + max) / 2.0;
+    let half = ((max - min) / 2.0 * SPARE).min(Vec2::splat(AROUND as f32 / 2.0));
+    let sheet = |v: f32| (v / (SHEET * width) as f32).floor() as i32;
+    let along = |axis: usize| sheet((middle - half)[axis])..=sheet((middle + half)[axis]);
+    let mut all: Vec<_> = along(1).flat_map(|z| along(0).map(move |x| IVec2::new(x, z))).collect();
+    let far = |p: &IVec2| ((p.as_vec2() + 0.5) * (SHEET * width) as f32).distance_squared(middle);
+    all.sort_by(|a, b| far(a).total_cmp(&far(b)));
+    // Those at the seam have cells from both sides of it, which are in two different ones.
+    let mut places = Vec::new();
+    for corner in all.iter().map(|p| *p * SHEET) {
+        for (x, z) in [(0, 0), (SHEET - 1, 0), (0, SHEET - 1), (SHEET - 1, SHEET - 1)] {
+            let place = SheetPlace::of(level, wrap_cell(corner.x + x, width), wrap_cell(corner.y + z, width));
+            if !places.contains(&place) {
+                places.push(place);
+            }
+        }
+    }
+    places
 }
 
 /// Whether the snow is still about as it was drawn.
@@ -105,7 +155,7 @@ fn is_recent(drawn: f64, now: f64) -> bool {
 }
 
 /// A part of the picture, in pixels.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct Part {
     from: IVec2,
     to: IVec2,
@@ -151,8 +201,10 @@ impl Map {
         }
     }
 
-    fn scale(&self) -> f32 {
-        ZOOMS[self.zoom]
+    /// Blocks to a unit of the screen.
+    fn scale(&self, layout: &Layout) -> f32 {
+        let whole = AROUND as f32 / layout.size.min_element();
+        ZOOMS.get(self.zoom).map_or(whole, |zoom| zoom.min(whole))
     }
 
     /// Where something is on the screen, in units, wherever around the world that's the closest to the middle.
@@ -162,12 +214,12 @@ impl Map {
 
     /// Where a block is on the screen, in units.
     fn on_screen(&self, layout: &Layout, p: Vec2) -> Vec2 {
-        (p - self.center) / self.scale() + layout.size / 2.0
+        (p - self.center) / self.scale(layout) + layout.size / 2.0
     }
 
     /// The block at a pixel.
     fn at(&self, layout: &Layout, pixel: Vec2) -> Vec2 {
-        (pixel / layout.scale - layout.size / 2.0) * self.scale() + self.center
+        (pixel / layout.scale - layout.size / 2.0) * self.scale(layout) + self.center
     }
 
     pub fn seen(&self, layout: &Layout) -> Seen {
@@ -177,15 +229,16 @@ impl Map {
     /// In or out, by what's under the cursor.
     pub fn zoom(&mut self, layout: &Layout, out: i32) {
         let before = self.at(layout, self.cursor);
-        self.zoom = self.zoom.saturating_add_signed(out as isize).min(ZOOMS.len() - 1);
+        self.zoom = self.zoom.saturating_add_signed(out as isize).min(ZOOMS.len());
         self.center += before - self.at(layout, self.cursor);
     }
 
     pub fn zoom_out(&mut self) {
-        self.zoom = (self.zoom + 1).min(ZOOMS.len() - 1);
+        self.zoom = (self.zoom + 1).min(ZOOMS.len());
     }
 
     pub fn move_cursor(&mut self, layout: &Layout, to: Vec2) {
+        let scale = self.scale(layout);
         if let Some((start, dragged)) = &mut self.pressed {
             if !*dragged && start.distance(to) > CLICK {
                 *dragged = true;
@@ -193,7 +246,7 @@ impl Map {
                 self.cursor = *start;
             }
             if *dragged {
-                self.center -= (to - self.cursor) / layout.scale * ZOOMS[self.zoom];
+                self.center -= (to - self.cursor) / layout.scale * scale;
             }
         }
         self.cursor = to;
@@ -585,6 +638,18 @@ pub fn paint(ui: &mut Painter, sim: &Sim, layout: &Layout, map: &Map) {
     if let Some(drawn) = map.drawn {
         let from = map.on_screen(layout, drawn.corner.as_vec2());
         ui.land(from, map.on_screen(layout, drawn.end().as_vec2()) - from);
+        // Nothing is there twice, though the world goes around.
+        let (middle, half) = (ui.size / 2.0, AROUND as f32 / 2.0 / map.scale(layout));
+        for (x, y, width, height) in [
+            (0.0, 0.0, middle.x - half, ui.size.y),
+            (middle.x + half, 0.0, middle.x - half, ui.size.y),
+            (0.0, 0.0, ui.size.x, middle.y - half),
+            (0.0, middle.y + half, ui.size.x, middle.y - half),
+        ] {
+            if width > 0.0 && height > 0.0 {
+                ui.rect(x, y, width, height, PAPER);
+            }
+        }
     }
     let on_screen = |p: IVec2| map.mark_on_screen(layout, p.as_vec2() + 0.5);
     if let Some(p) = map.bed {
@@ -683,6 +748,9 @@ impl Loaded {
         // Around a block, if that's in the surface. Without any other water, `y` is only where there was some.
         let is_top = |soaked: &(i32, Block)| soaked.0 >= y || !there.is_wet();
         let (y, top) = soaked.get(&(x, z)).copied().filter(is_top).unwrap_or((y, there));
+        if !top.is_wet() {
+            return None;
+        }
         let thickness = match top {
             Block::ThinIce => 0.1,
             Block::Ice => 0.5,
@@ -694,14 +762,110 @@ impl Loaded {
     }
 }
 
+/// A sheet of the map, as it was told of.
+#[derive(Clone)]
+struct Shown {
+    sheet: Arc<Sheet>,
+    /// What was there before, and when this came, unless it was there before anyone looked.
+    before: Option<Arc<Sheet>>,
+    came: Option<Instant>,
+}
+
+impl Shown {
+    /// How much of it is seen, 0 to 1.
+    fn part(&self, now: Instant) -> f32 {
+        self.came.map_or(1.0, |came| (now.saturating_duration_since(came).as_secs_f32() / FADES).min(1.0))
+    }
+}
+
+/// All that this knows of the map.
+#[derive(Default)]
+struct Sheets {
+    shown: HashMap<SheetPlace, Shown>,
+    /// When it was last asked for each, and the number to ask with. Some have nothing on them.
+    asked: HashMap<SheetPlace, (Instant, u64)>,
+}
+
+impl Sheets {
+    /// The next few of these to ask for: those that it never did, or not for this long.
+    fn ask(&mut self, wanted: &[SheetPlace], now: Instant, every: Duration) -> Vec<(SheetPlace, u64)> {
+        let is_due = |place: &&SheetPlace| {
+            let fades = self.shown.get(place).is_some_and(|shown| shown.part(now) < 1.0);
+            !fades && self.asked.get(place).is_none_or(|(at, _)| now.saturating_duration_since(*at) >= every)
+        };
+        // What isn't known at all comes first.
+        let is_new = |place: &&SheetPlace| !self.asked.contains_key(place);
+        let (new, old): (Vec<_>, Vec<_>) = wanted.iter().filter(is_due).partition(is_new);
+        let next: Vec<SheetPlace> = new.into_iter().chain(old).take(MOST_SHEETS).copied().collect();
+        let ask = |place: SheetPlace| {
+            let (at, number) = self.asked.entry(place).or_insert((now, 0));
+            *at = now;
+            (place, *number)
+        };
+        next.into_iter().map(ask).collect()
+    }
+
+    /// `fades` is whether anyone sees it come.
+    fn learn(&mut self, SheetNews { place, number, sheet }: SheetNews, now: Instant, fades: bool) {
+        self.asked.entry(place).or_insert((now, 0)).1 = number;
+        let before = self.shown.remove(&place).map(|shown| shown.sheet);
+        self.shown.insert(place, Shown { sheet, before, came: fades.then_some(now) });
+    }
+
+    /// Let go of those that weren't asked for in the longest time, if there are many.
+    fn tidy(&mut self, wanted: &[SheetPlace]) {
+        if self.asked.len() <= 2 * KEPT {
+            return;
+        }
+        let mut all: Vec<_> = self.asked.iter().map(|(place, (at, _))| (*at, *place)).collect();
+        all.sort_unstable_by_key(|(at, _)| std::cmp::Reverse(*at));
+        for (_, place) in all.into_iter().skip(KEPT).filter(|(_, place)| !wanted.contains(place)) {
+            self.asked.remove(&place);
+            self.shown.remove(&place);
+        }
+    }
+}
+
+/// Finds cells in sheets. Those next to each other are mostly in the same.
+struct Finder<'a> {
+    shown: &'a HashMap<SheetPlace, Shown>,
+    last: [Option<(SheetPlace, Option<&'a Shown>)>; LEVELS as usize],
+}
+
+impl<'a> Finder<'a> {
+    fn new(shown: &'a HashMap<SheetPlace, Shown>) -> Self {
+        Self { shown, last: [None; LEVELS as usize] }
+    }
+
+    /// The sheet with a cell, which is in the middle of the world.
+    fn sheet(&mut self, level: u8, x: i32, z: i32) -> Option<&'a Shown> {
+        let place = SheetPlace::of(level, x, z);
+        let last = &mut self.last[usize::from(level)];
+        match last {
+            Some((of, shown)) if *of == place => *shown,
+            _ => last.insert((place, self.shown.get(&place))).1,
+        }
+    }
+
+    /// About what a cell is like, by a sheet of another level, until its own is there. So zooming doesn't blank the map.
+    fn guess(&mut self, level: u8, x: i32, z: i32) -> Cell {
+        let coarser = (level + 1..LEVELS).map(|other| (other, x >> (other - level), z >> (other - level)));
+        let finer = (0..level).rev().map(|other| (other, x << (level - other), z << (level - other)));
+        let found = coarser.chain(finer).find_map(|(level, x, z)| Some(self.sheet(level, x, z)?.sheet.at(x, z)));
+        found.unwrap_or_default()
+    }
+}
+
 /// What to draw.
 struct Request {
     area: Drawn,
     time: f64,
+    now: Instant,
     snow: Cover,
     /// Only these, over what was drawn before, or else all of it.
     parts: Option<Vec<Part>>,
-    loaded: Loaded,
+    sheets: HashMap<SheetPlace, Shown>,
+    loaded: Arc<Loaded>,
 }
 
 /// Draws the land, in the background.
@@ -710,36 +874,57 @@ pub struct Cartographer {
     /// What's being drawn, and what was, and as of when.
     pending: Option<(Drawn, f64)>,
     newest: Option<(Drawn, f64)>,
-    land: Arc<Land>,
-    /// Which of the land's edits are known.
-    edits: u64,
+    sheets: Sheets,
+    /// Those that are needed for what's seen, and how often to ask whether they changed.
+    wanted: Vec<SheetPlace>,
+    every: Duration,
+    is_open: bool,
+    /// Those that are yet to be drawn as they'll stay.
+    fading: HashSet<SheetPlace>,
     log: LogReader,
-    /// The chunks that aren't drawn as they are now.
+    /// The chunks whose ice isn't drawn as it is now.
     changed: HashSet<ChunkPos>,
-    /// When something was last to be drawn.
-    asked: Instant,
+    /// The ice that's known, and when it was last looked at.
+    loaded: Option<(Instant, Arc<Loaded>)>,
     settled: bool,
 }
 
 impl Cartographer {
-    pub fn new(land: Arc<Land>) -> Self {
+    pub fn new() -> Self {
         let mut pixels = vec![[0; 4]; WIDTH * HEIGHT];
-        let drawn_land = land.clone();
         let pictures = Workers::leading("map", move |request: &Request| {
-            draw(&drawn_land, request, &mut pixels);
+            draw(request, &mut pixels);
             pixels.clone()
         });
         Self {
             pictures,
             pending: None,
             newest: None,
-            land,
-            edits: 0,
+            sheets: Sheets::default(),
+            wanted: Vec::new(),
+            every: LATER,
+            is_open: false,
+            fading: HashSet::new(),
             log: LogReader::default(),
             changed: HashSet::new(),
-            asked: Instant::now(),
+            loaded: None,
             settled: false,
         }
+    }
+
+    /// What to ask the server, once it has answered all that was asked before.
+    pub fn ask(&mut self) -> Option<Question> {
+        let ask = self.sheets.ask(&self.wanted, Instant::now(), self.every);
+        (!ask.is_empty()).then_some(Question::Map(ask))
+    }
+
+    pub fn learn(&mut self, news: &[SheetNews]) {
+        let now = Instant::now();
+        for news in news {
+            self.fading.insert(news.place);
+            self.sheets.learn(news.clone(), now, self.is_open);
+        }
+        self.sheets.tidy(&self.wanted);
     }
 
     /// Catch up with what's seen and what changed there, and if the map is open, with the time. Doesn't block. Returns the
@@ -749,37 +934,49 @@ impl Cartographer {
         if pixels.is_some() {
             self.newest = self.pending.take();
         }
+        let now = Instant::now();
+        let level = Drawn::around(seen).level();
+        (self.wanted, self.is_open) = (sheets_of(seen, level), is_open);
+        self.every = if is_open { SOON } else { LATER };
         self.notice_changes(sim);
         let still_right =
             self.newest.filter(|&(drawn, t)| drawn.does_for(seen) && (!is_open || is_recent(t, sim.time)));
         if let Some((drawn, _)) = still_right {
-            self.changed.retain(|&pos| drawn.part(pos).is_some());
+            self.changed.retain(|&pos| drawn.parts_of_chunk(pos).next().is_some());
+            self.fading.retain(|&place| place.level == level && drawn.parts_of_sheet(place).next().is_some());
         }
-        self.settled = still_right.is_some() && self.pending.is_none() && self.changed.is_empty();
+        let is_asked = self.wanted.iter().all(|place| self.sheets.asked.contains_key(place));
+        let is_drawn = self.changed.is_empty() && self.fading.is_empty();
+        self.settled = still_right.is_some() && self.pending.is_none() && is_drawn && is_asked;
         // At first, it isn't known yet where there's snow.
-        if self.settled || self.pending.is_some() || !sim.world.cover.is_known() {
+        if self.pending.is_some() || !sim.world.cover.is_known() {
+            return pixels;
+        }
+        let is_old = |at: Instant| now.saturating_duration_since(at) >= self.every;
+        let looks = self.loaded.as_ref().is_none_or(|(at, _)| is_old(*at));
+        if still_right.is_some() && self.fading.is_empty() && (self.changed.is_empty() || !looks) {
             return pixels;
         }
         let (area, time) = still_right.unwrap_or_else(|| (Drawn::around(seen), sim.time));
-        if still_right.is_some() && self.asked.elapsed() < if is_open { SOON } else { LATER } {
-            return pixels;
+        let changed = if looks { std::mem::take(&mut self.changed) } else { HashSet::new() };
+        if looks {
+            self.loaded = Some((now, Arc::new(Loaded::of(sim))));
         }
-        let changed = std::mem::take(&mut self.changed);
-        let parts = still_right.map(|_| changed.into_iter().filter_map(|pos| area.part(pos)).collect());
+        let parts = still_right.map(|_| {
+            let sheets = self.fading.iter().flat_map(|&place| area.parts_of_sheet(place));
+            sheets.chain(changed.into_iter().flat_map(|pos| area.parts_of_chunk(pos))).collect()
+        });
+        let shown = &self.sheets.shown;
+        self.fading.retain(|place| shown.get(place).is_some_and(|shown| shown.part(now) < 1.0));
         self.pending = Some((area, time));
-        self.asked = Instant::now();
-        let request = Request { area, time, snow: sim.world.cover.clone(), parts, loaded: Loaded::of(sim) };
-        self.pictures.ask(request);
+        let loaded = self.loaded.as_ref().map(|(_, loaded)| loaded.clone()).unwrap_or_default();
+        let snow = sim.world.cover.clone();
+        self.pictures.ask(Request { area, time, now, snow, parts, sheets: shown.clone(), loaded });
         pixels
     }
 
     fn notice_changes(&mut self, sim: &Sim) {
-        let edits = self.land.edits_unless_busy(&mut self.edits);
-        // How steep land is, and so how light, also goes by what's north of it.
-        let south = |pos: ChunkPos| ChunkPos::new(pos.x, pos.z + 1);
-        self.changed.extend(edits.into_iter().flat_map(|pos| [pos, south(pos)]));
-        // The land doesn't tell what's frozen. That's also news where a chunk has just been loaded, which is logged at its
-        // bottom.
+        // Sheets don't tell what's frozen. That's also news where a chunk has just been loaded, which is logged at its bottom.
         let is_wet = |p: IVec3| sim.world.at(p).is_some_and(Block::is_wet) || sim.world.is_soaked(p);
         let news = sim.world.changes_for(&mut self.log).iter().filter(|change| change.at.y == 0 || is_wet(change.at));
         self.changed.extend(news.map(|change| ChunkPos::of_block(change.at.x, change.at.z)));
@@ -789,6 +986,7 @@ impl Cartographer {
         self.newest.map(|(drawn, _)| drawn)
     }
 
+    /// Whether it's drawn as it is, as far as it was asked for, and all of that was answered.
     pub fn is_settled(&self) -> bool {
         self.settled
     }
@@ -804,7 +1002,7 @@ fn rgb([r, g, b, _]: [u8; 4]) -> Vec3 {
 }
 
 /// Draw the land into a picture, in rows from the north.
-fn draw(land: &Land, request: &Request, pixels: &mut [[u8; 4]]) {
+fn draw(request: &Request, pixels: &mut [[u8; 4]]) {
     let rows = SIZE.y / THREADS as i32;
     let all =
         || (0..THREADS as i32).map(|i| Part { from: IVec2::new(0, i * rows), to: IVec2::new(SIZE.x, (i + 1) * rows) });
@@ -812,7 +1010,7 @@ fn draw(land: &Land, request: &Request, pixels: &mut [[u8; 4]]) {
     std::thread::scope(|scope| {
         let draw_some = |i: usize| {
             let some = parts.iter().skip(i).step_by(THREADS);
-            some.map(|&part| (part, draw_part(land, request, part))).collect::<Vec<_>>()
+            some.map(|&part| (part, draw_part(request, part))).collect::<Vec<_>>()
         };
         let threads: Vec<_> =
             (0..THREADS.min(parts.len())).map(|i| background::spawn_in(scope, move || draw_some(i))).collect();
@@ -825,60 +1023,69 @@ fn draw(land: &Land, request: &Request, pixels: &mut [[u8; 4]]) {
     });
 }
 
-fn draw_part(land: &Land, request: &Request, part: Part) -> Vec<[u8; 4]> {
-    let Request { area, time, snow, loaded, .. } = request;
-    let texel = area.texel;
+fn draw_part(request: &Request, part: Part) -> Vec<[u8; 4]> {
+    let Request { area, time, now, snow, loaded, sheets, .. } = request;
+    let (texel, level) = (area.texel, area.level());
     let (width, height) = (part.width(), part.height());
     let mut pixels = vec![[0; 4]; width * height];
-    let start = area.corner + part.from * texel;
-    let block = |x: i32, z: i32| start + IVec2::new(x, z) * texel + texel / 2;
-    let seen = |p: IVec2| land.seen(p.x, p.y);
-    let mut heights: Vec<_> = (0..width as i32).map(|x| seen(block(x, -1)).map(|seen| seen.y)).collect();
+    let start = area.corner / texel + part.from;
+    let mut finder = Finder::new(sheets);
+    // What's there now, and what was, and how much of the former is seen.
+    let mut look = |x: i32, z: i32| {
+        let (x, z) = (wrap_cell(start.x + x, texel), wrap_cell(start.y + z, texel));
+        let Some(shown) = finder.sheet(level, x, z) else {
+            let guess = finder.guess(level, x, z);
+            return (guess, guess, 1.0);
+        };
+        let (cell, part) = (shown.sheet.at(x, z), shown.part(*now));
+        if part >= 1.0 {
+            return (cell, cell, 1.0);
+        }
+        let was = shown.before.as_ref().map(|before| before.at(x, z));
+        (cell, was.unwrap_or_else(|| finder.guess(level, x, z)), part)
+    };
+    let mut heights: Vec<_> = (0..width as i32).map(|x| look(x, -1).0).collect();
     for (z, row) in pixels.chunks_exact_mut(width).enumerate() {
         for (x, pixel) in row.iter_mut().enumerate() {
-            let p = block(x as i32, z as i32);
-            // Nothing, where that isn't known.
-            let Some(Afar { y, top, level }) = seen(p) else {
-                heights[x] = None;
-                continue;
-            };
-            // Salt and coal are for finding.
-            let top = match top {
-                Block::RockSalt => Block::Moss,
-                Block::CoalSeam => Block::BogMoss,
-                _ => top,
-            };
-            let north = heights[x].replace(y).unwrap_or(y);
-            let color = if y < level {
-                let water = far::water(level - y, top);
-                water_color(water, loaded.ice(p).unwrap_or_else(|| Ice::usual(water, p, snow)))
-            } else {
-                // Lit from the north.
-                let slope = (y - north.max(level.min(y) - 1)) as f32 / texel as f32;
-                let layers = snow.snow(Vec3::new(p.x as f32, y as f32, p.y as f32));
-                rgb(far::color(top)).lerp(SNOW, layers.min(1.0)) * (1.0 + slope * 0.12).clamp(0.75, 1.15)
-            };
-            *pixel = color.extend(255.0).to_array().map(|c| c as u8);
-        }
-    }
-    // Those in the next part may reach into this one.
-    let reach = TREE_CELL;
-    let end = area.corner + part.to * texel;
-    let cells = |from: i32, to: i32| (from - reach).div_euclid(TREE_CELL)..=(to + reach).div_euclid(TREE_CELL);
-    for cell_z in cells(start.y, end.y) {
-        for cell_x in cells(start.x, end.x) {
-            if let Some(tree) = land.tree(cell_x, cell_z)
-                && let Some(leaves) = far::leaves(tree.species)
-            {
-                let layers = snow.snow(Vec3::new(tree.x as f32, tree.y as f32, tree.z as f32));
-                let color = tree_color(&tree, leaves, layers, *time);
-                let radius = if tree.height < far::FULL_GROWN { 0.6 } else { 1.6 };
-                let middle = Vec2::new(tree.x as f32, tree.z as f32) + 0.5 - start.as_vec2();
-                stamp(&mut pixels, width, middle / texel as f32, radius / texel as f32, color);
+            let (cell, was, part) = look(x as i32, z as i32);
+            let north = std::mem::replace(&mut heights[x], cell);
+            let p = (start + IVec2::new(x as i32, z as i32)) * texel + texel / 2;
+            let color = |cell: &Cell| cell_color(cell, &north, p, texel, snow, loaded, *time);
+            *pixel = match (cell.is_known(), was.is_known()) {
+                (true, _) if part >= 1.0 || cell == was => color(&cell).extend(255.0),
+                (true, true) => color(&was).lerp(color(&cell), part).extend(255.0),
+                (true, false) => color(&cell).extend(255.0 * part),
+                (false, true) => color(&was).extend(255.0 * (1.0 - part)),
+                (false, false) => continue,
             }
+            .to_array()
+            .map(|c| c as u8);
         }
     }
     pixels
+}
+
+/// The color of land around a block, by what's there and north of that.
+fn cell_color(cell: &Cell, north: &Cell, p: IVec2, texel: i32, snow: &Cover, loaded: &Loaded, time: f64) -> Vec3 {
+    // Salt and coal are for finding.
+    let top = match cell.top {
+        Block::RockSalt => Block::Moss,
+        Block::CoalSeam => Block::BogMoss,
+        top => top,
+    };
+    let (y, level) = (i32::from(cell.y), i32::from(cell.level));
+    if cell.is_wet() {
+        let water = far::water(level - y, top);
+        return water_color(water, loaded.ice(p).unwrap_or_else(|| Ice::usual(water, p, snow)));
+    }
+    let layers = snow.snow(Vec3::new(p.x as f32, y as f32, p.y as f32));
+    // Lit from the north.
+    let north = if north.is_known() { i32::from(north.y.max(north.level)) } else { y };
+    let light = (1.0 + (y - north) as f32 / texel as f32 * 0.12).clamp(0.75, 1.15);
+    if let Some((species, leaves)) = cell.tree.and_then(|species| Some((species, far::leaves(species)?))) {
+        return tree_color(species, p.y as f32, leaves, layers, time) * light;
+    }
+    rgb(far::color(top)).lerp(SNOW, layers.min(1.0)) * light
 }
 
 /// The whole world, from the north, as a square this many pixels wide. Where the player starts is in the middle.
@@ -897,7 +1104,7 @@ pub fn draw_world(land: &Land, time: f64, width: usize) -> Vec<[u8; 4]> {
         if let Some(tree) = land.tree(p.x.div_euclid(TREE_CELL), p.y.div_euclid(TREE_CELL))
             && let Some(leaves) = far::leaves(tree.species)
         {
-            return tree_color(&tree, leaves, layers, time);
+            return tree_color(tree.species, tree.z as f32, leaves, layers, time);
         }
         let slope = (y - land.ground(p.x, p.y - 8)) as f32 / 8.0;
         rgb(far::color(top)).lerp(SNOW, layers.min(1.0)) * (1.0 + slope * 0.3).clamp(0.6, 1.15)
@@ -1047,36 +1254,11 @@ fn evergreen_color(leaves: [u8; 4], layers: f32) -> Vec3 {
     (rgb(leaves) * 0.9).lerp(SNOW, (layers * 0.35).min(1.0) * ON_TREES)
 }
 
-/// A tree, as seen from above.
-fn stamp(pixels: &mut [[u8; 4]], width: usize, middle: Vec2, radius: f32, color: Vec3) {
-    let rows = (pixels.len() / width) as i32;
-    let put = |pixels: &mut [[u8; 4]], p: IVec2, light: f32| {
-        if p.cmpge(IVec2::ZERO).all() && p.x < width as i32 && p.y < rows {
-            let i = p.y as usize * width + p.x as usize;
-            pixels[i] = (color * light).extend(255.0).to_array().map(|c| c as u8);
-        }
-    };
-    if radius < 1.0 {
-        return put(pixels, middle.floor().as_ivec2(), 1.0);
-    }
-    let reach = radius.ceil() as i32;
-    for y in -reach..=reach {
-        for x in -reach..=reach {
-            let away = Vec2::new(x as f32, y as f32);
-            if away.length() <= radius {
-                // Lit like the land.
-                let light = 1.0 - 0.1 * away.y / radius;
-                put(pixels, middle.floor().as_ivec2() + IVec2::new(x, y), light);
-            }
-        }
-    }
-}
-
-fn tree_color(tree: &generate::Tree, leaves: [u8; 4], layers: f32, time: f64) -> Vec3 {
+fn tree_color(species: Species, z: f32, leaves: [u8; 4], layers: f32, time: f64) -> Vec3 {
     let mut color = rgb(leaves) * 0.9;
     let mut snowy = (layers * 0.35).min(1.0) * ON_TREES;
-    if tree.species.loses_leaves() {
-        let (turn, bare) = (climate::leaf_turn(time, tree.z as f32), climate::bareness(time, tree.z as f32));
+    if species.loses_leaves() {
+        let (turn, bare) = (climate::leaf_turn(time, z), climate::bareness(time, z));
         let yellow = color.dot(Vec3::new(0.3, 0.6, 0.1)) * Vec3::new(1.5, 1.18, 0.53);
         color = color.lerp(yellow, turn).lerp(Vec3::new(90.0, 79.0, 68.0), bare);
         snowy *= 1.0 - 0.8 * bare;
@@ -1115,6 +1297,7 @@ fn water_color(water: [u8; 4], ice: Ice) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use taiga_sim::news::Answer;
 
     const WINDOW: (u32, u32) = (1600, 900);
 
@@ -1144,7 +1327,7 @@ mod tests {
         act(&mut sim, |sim| map.mark(&layout, sim));
         assert!(!map.is_editing() && sim.waypoints.len() == 1);
         act(&mut sim, |sim| map.mark(&layout, sim));
-        assert_eq!(sim.waypoints[1], Waypoint::new(IVec2::new(1050, -301)));
+        assert_eq!(sim.waypoints[1], Waypoint::new(IVec2::new(1100, -401)));
 
         // From one to the other.
         map.move_cursor(&layout, Vec2::new(800.0, 450.0));
@@ -1183,48 +1366,62 @@ mod tests {
         assert!(drawn.does_for(seen(0.0, 400.0)) && drawn.does_for(seen(50.0, 400.0)));
         assert!(!drawn.does_for(seen(5000.0, 400.0)), "that's elsewhere");
         assert!(!drawn.does_for(seen(0.0, 4000.0)), "that's farther out");
-        // There's never enough of this, but no more can be drawn.
+        // There's no more to see than the whole world.
         let all = seen(0.0, 1e6);
-        assert!(!Drawn::around(all).shows(all) && Drawn::around(all).does_for(all));
+        assert!(Drawn::around(all).does_for(all));
+        assert_eq!(Drawn::around(seen(0.0, 10.0)).texel, CELL, "it's never finer");
 
         assert!(is_recent(100.0, 100.0 + INTERVAL * 0.9) && !is_recent(100.0, 100.0 + INTERVAL * 1.1));
     }
 
     /// A bit of the map around the middle of the world, as it's drawn for a client.
-    struct Sheet {
+    struct Bit {
         cartographer: Cartographer,
         area: Drawn,
         snow: Cover,
         pixels: Vec<[u8; 4]>,
     }
 
-    impl Sheet {
-        fn new(sim: &Sim) -> Self {
+    impl Bit {
+        fn new(server: &Sim, client: &Sim) -> Self {
             let area = Drawn::around((Vec2::splat(-200.0), Vec2::splat(200.0)));
-            let mut sheet = Self {
-                cartographer: Cartographer::new(sim.world.land.clone()),
+            let mut bit = Self {
+                cartographer: Cartographer::new(),
                 area,
-                snow: Cover::all_like(1, sim.time, Vec2::ZERO),
+                snow: Cover::all_like(1, client.time, Vec2::ZERO),
                 pixels: vec![[0; 4]; WIDTH * HEIGHT],
             };
-            sheet.cartographer.notice_changes(sim);
-            sheet.draw(sim, ChunkPos::new(0, 0).within(2));
-            sheet
+            bit.catch_up(server, client);
+            bit
         }
 
-        fn draw(&mut self, sim: &Sim, chunks: impl IntoIterator<Item = ChunkPos>) {
-            let parts = chunks.into_iter().filter_map(|pos| self.area.part(pos)).collect();
-            let (area, time, snow) = (self.area, sim.time, self.snow.clone());
-            let request = Request { area, time, snow, parts: Some(parts), loaded: Loaded::of(sim) };
-            draw(&sim.world.land, &request, &mut self.pixels);
+        fn draw(&mut self, client: &Sim, parts: Vec<Part>) {
+            let request = Request {
+                area: self.area,
+                time: client.time,
+                now: Instant::now(),
+                snow: self.snow.clone(),
+                parts: Some(parts),
+                sheets: self.cartographer.sheets.shown.clone(),
+                loaded: Arc::new(Loaded::of(client)),
+            };
+            draw(&request, &mut self.pixels);
         }
 
-        /// Draw whatever changed.
-        fn catch_up(&mut self, sim: &Sim) {
-            self.cartographer.changed.clear();
-            self.cartographer.notice_changes(sim);
-            let changed = std::mem::take(&mut self.cartographer.changed);
-            self.draw(sim, changed);
+        /// Draw whatever changed. Returns whether any land did, rather than only ice.
+        fn catch_up(&mut self, server: &Sim, client: &Sim) -> bool {
+            let (Self { cartographer, area, .. }, seen) = (&mut *self, (Vec2::ZERO, Vec2::splat(64.0)));
+            cartographer.wanted = sheets_of(seen, 0);
+            cartographer.every = Duration::ZERO;
+            let Some(Answer::Map(news)) = cartographer.ask().map(|ask| server.answer(&ask)) else { panic!() };
+            cartographer.learn(&news);
+            cartographer.changed.clear();
+            cartographer.notice_changes(client);
+            let changed = std::mem::take(&mut cartographer.changed);
+            let mut parts: Vec<_> = changed.into_iter().flat_map(|pos| area.parts_of_chunk(pos)).collect();
+            parts.extend(news.iter().flat_map(|news| area.parts_of_sheet(news.place)));
+            self.draw(client, parts);
+            !news.is_empty()
         }
 
         fn at(&self, p: IVec3) -> Vec3 {
@@ -1234,6 +1431,95 @@ mod tests {
 
         fn is_wet(&self, p: IVec3) -> bool {
             self.at(p).distance(rgb(far::water(1, Block::Dirt))) < 3.0
+        }
+    }
+
+    #[test]
+    fn land_fades_in_over_what_was_known_of_it() {
+        let now = Instant::now();
+        let cell = |block: Block| {
+            let mut sim = taiga_sim::made::sim(1, 1);
+            let ground = sim.world.land.ground(0, 0);
+            (0..16).for_each(|i| sim.world.set(IVec3::new(i / 4, ground, i % 4), block));
+            sim.tick(&Default::default());
+            let Answer::Map(news) = sim.answer(&Question::Map(vec![(SheetPlace::of(0, 0, 0), 0)])) else { panic!() };
+            news[0].sheet.clone()
+        };
+        let (planks, stone) = (cell(Block::Planks), cell(Block::Stone));
+        let area = Drawn { corner: IVec2::ZERO, texel: CELL };
+        let snow = Cover::usual(1, 0.0);
+        let look = |before: Option<&Arc<Sheet>>, seconds: f32| {
+            let came = Some(now.checked_sub(Duration::from_secs_f32(seconds)).unwrap());
+            let shown = Shown { sheet: planks.clone(), before: before.cloned(), came };
+            let request = Request {
+                area,
+                time: 0.0,
+                now,
+                snow: snow.clone(),
+                parts: None,
+                sheets: HashMap::from([(SheetPlace::of(0, 0, 0), shown)]),
+                loaded: Arc::default(),
+            };
+            draw_part(&request, Part { from: IVec2::ZERO, to: IVec2::ONE })[0]
+        };
+        let whole = look(None, FADES);
+        assert_eq!(whole[3], 255);
+        let half = look(None, FADES / 2.0);
+        assert!(half[..3] == whole[..3] && (120..135).contains(&half[3]), "{half:?}");
+        assert_eq!(look(None, 0.0)[3], 0);
+        // What was there stays until then.
+        let was = look(Some(&stone), 0.0);
+        assert!(was[3] == 255 && was != whole);
+        let between = look(Some(&stone), FADES / 2.0);
+        assert!(between[3] == 255 && between != was && between != whole);
+    }
+
+    #[test]
+    fn until_a_sheet_is_there_the_map_goes_by_others() {
+        let mut sim = taiga_sim::made::sim(1, 1);
+        sim.tick(&Default::default());
+        for (known, looked_at) in [(3, 0), (0, 3)] {
+            let place = SheetPlace::of(known, 0, 0);
+            let Answer::Map(news) = sim.answer(&Question::Map(vec![(place, 0)])) else { panic!() };
+            let mut sheets = Sheets::default();
+            sheets.learn(news[0].clone(), Instant::now(), false);
+            let mut finder = Finder::new(&sheets.shown);
+            assert!(finder.sheet(looked_at, 0, 0).is_none() && finder.guess(looked_at, 0, 0).is_known());
+        }
+    }
+
+    #[test]
+    fn sheets_are_asked_for_once_and_later_whether_they_changed() {
+        let (mut sheets, now) = (Sheets::default(), Instant::now());
+        let wanted = sheets_of((Vec2::ZERO, Vec2::splat(1500.0)), 0);
+        assert!(wanted.len() > MOST_SHEETS && wanted.len() <= 4 * MOST_SHEETS);
+        let mut asked = HashSet::new();
+        loop {
+            let ask = sheets.ask(&wanted, now, SOON);
+            assert!(ask.len() <= MOST_SHEETS && ask.iter().all(|(place, _)| asked.insert(*place)));
+            if ask.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(asked.len(), wanted.len());
+        sheets.learn(SheetNews { place: wanted[0], number: 7, sheet: Arc::default() }, now, true);
+        assert_eq!(sheets.ask(&wanted, now + SOON, SOON)[0], (wanted[0], 7));
+    }
+
+    #[test]
+    fn there_are_sheets_for_all_that_is_seen_also_at_the_seam() {
+        for (middle, size) in [(Vec2::ZERO, 1600.0), (Vec2::new(15_990.0, -15_700.0), 1600.0), (Vec2::splat(9e3), 6e4)]
+        {
+            let seen = (middle - size / 2.0, middle + size / 2.0);
+            let area = Drawn::around(seen);
+            let sheets = sheets_of(seen, area.level());
+            let half = (size / 2.0).min(AROUND as f32 / 2.0 - 1.0);
+            for (x, z) in (0..=40).flat_map(|x| (0..=40).map(move |z| (x, z))) {
+                let p = middle + (Vec2::new(x as f32, z as f32) / 20.0 - 1.0) * half;
+                let cell = (p / area.texel as f32).floor().as_ivec2();
+                let cell = cell.map(|v| wrap_cell(v, area.texel));
+                assert!(sheets.contains(&SheetPlace::of(area.level(), cell.x, cell.y)), "{p}");
+            }
         }
     }
 
@@ -1266,18 +1552,19 @@ mod tests {
         run(&mut sim, 2);
         let (mut teller, mut client) = (Default::default(), taiga_sim::client::Seen::new(4));
         tell(&mut teller, &mut client, &sim);
-        let mut sheet = Sheet::new(&client);
+        let mut sheet = Bit::new(&sim, &client);
 
         // A basin, and a spot in it that water can only get to by flowing. It crosses chunks' edges.
         let ground = sim.world.land.ground(8, 8);
         let basin = |y: i32| (4..24).flat_map(move |x| (4..12).map(move |z| IVec3::new(x, y, z)));
-        let far = IVec3::new(21, ground, 8);
+        // In the middle of its cell of the map.
+        let far = IVec3::new(22, ground, 10);
         assert!(!sheet.is_wet(far));
         basin(ground).for_each(|p| sim.world.set(p, Block::Air));
         basin(ground - 1).for_each(|p| sim.world.set(p, Block::Planks));
         run(&mut sim, 1);
         tell(&mut teller, &mut client, &sim);
-        sheet.catch_up(&client);
+        sheet.catch_up(&sim, &client);
         let planks = rgb(far::color(Block::Planks));
         assert!(sheet.at(far).distance(planks) < 30.0, "{} isn't like {planks}", sheet.at(far));
 
@@ -1286,47 +1573,51 @@ mod tests {
         }
         run(&mut sim, 5);
         tell(&mut teller, &mut client, &sim);
-        sheet.catch_up(&client);
+        sheet.catch_up(&sim, &client);
         assert!(sheet.is_wet(far), "it's {}", sheet.at(far));
 
         // Ice comes and goes without any land changing.
-        let mut known = 0;
-        client.world.land.edits(&mut known);
         for (block, is_frozen) in [(Block::ThickIce, true), (Block::Water, false)] {
             sim.world.set(far, block);
             assert_eq!(sim.world.at(far), Some(block));
             tell(&mut teller, &mut client, &sim);
-            sheet.catch_up(&client);
+            assert!(!sheet.catch_up(&sim, &client));
             assert_eq!(sheet.is_wet(far), !is_frozen, "it's {}", sheet.at(far));
         }
-        assert!(client.world.land.edits(&mut known).is_empty());
 
         // Drained, its bottom is seen again.
         basin(ground).for_each(|p| sim.world.set(p, Block::Air));
         run(&mut sim, 5);
         tell(&mut teller, &mut client, &sim);
-        sheet.catch_up(&client);
+        sheet.catch_up(&sim, &client);
         assert!(sheet.at(far).distance(planks) < 30.0, "it's {}", sheet.at(far));
 
         // All of that was only drawn where it is, and it looks as if it was all drawn now.
         let pixels = sheet.pixels.clone();
-        sheet.draw(&client, ChunkPos::new(0, 0).within(2));
+        let all = sheets_of((Vec2::ZERO, Vec2::splat(64.0)), 0).into_iter();
+        let all = all.flat_map(|place| sheet.area.parts_of_sheet(place)).collect();
+        sheet.draw(&client, all);
         assert!(sheet.pixels == pixels);
     }
 
     #[test]
     fn chunks_are_found_on_the_map_wherever_around_the_world_they_are() {
-        for texel in [1, 2, 4, 8] {
+        for texel in [4, 8, 16, 32] {
             let area = Drawn { corner: IVec2::new(-512, 320) * texel, texel };
             let laps = AROUND / chunk::SIZE;
             for (x, z) in [(0, 25 * texel), (laps, 25 * texel - laps)] {
-                let part = area.part(ChunkPos::new(x, z)).unwrap();
+                let parts: Vec<_> = area.parts_of_chunk(ChunkPos::new(x, z)).collect();
                 let inside = (IVec2::new(0, 400 * texel) - area.corner) / texel;
-                assert!(part.from.cmple(inside).all() && part.to.cmpgt(inside).all());
-                assert!(part.width() <= 22 && part.height() <= 22);
+                let has = |part: &Part| part.from.cmple(inside).all() && part.to.cmpgt(inside).all();
+                assert!(parts.iter().filter(|part| has(part)).count() == 1, "{texel}");
+                assert!(parts.iter().all(|part| part.width() <= 4 && part.height() <= 5));
             }
-            assert_eq!(area.part(ChunkPos::new(0, 25 * texel + 600)), None);
         }
+        let small = Drawn { corner: IVec2::new(-512, 320) * CELL, texel: CELL };
+        assert_eq!(small.parts_of_chunk(ChunkPos::new(0, 700)).count(), 0);
+        // The widest shows some of the world twice.
+        let whole = Drawn { corner: IVec2::new(-512, -320) * COARSEST, texel: COARSEST };
+        assert_eq!(whole.parts_of_chunk(ChunkPos::new(990, 0)).count(), 2);
     }
 
     #[test]
@@ -1381,7 +1672,7 @@ mod tests {
         for window in [(1280, 720), (1600, 900), (560, 400), (1119, 799), (3840, 2160), (800, 1200)] {
             let layout = Layout::new(window);
             let mut map = Map::new(Vec3::new(-3000.3, 60.0, 77.7), Vec2::ZERO);
-            for zoom in 0..ZOOMS.len() {
+            for zoom in 0..=ZOOMS.len() {
                 map.zoom = zoom;
                 let seen = map.seen(&layout);
                 assert!(Drawn::around(seen).shows(seen), "{window:?} {zoom}");

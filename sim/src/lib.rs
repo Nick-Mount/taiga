@@ -6,6 +6,7 @@ mod air;
 pub mod alone;
 pub mod animals;
 pub mod areas;
+pub mod atlas;
 pub mod background;
 #[cfg(test)]
 mod bandwidth;
@@ -394,6 +395,13 @@ fn day(time: f64) -> u32 {
 }
 
 impl Sim {
+    /// Wait until all land that was ever explored is on the map: for tools.
+    pub fn finish_map(&mut self) {
+        while !self.world.chunks.atlas.go_on() {
+            std::thread::sleep(std::time::Duration::from_micros(100));
+        }
+    }
+
     /// Wait until there's land as far as the players see, without time passing: for tools.
     pub fn finish_far_view(&mut self) {
         while !self.world.chunks.has_far() {

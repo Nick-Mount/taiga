@@ -10,6 +10,7 @@ use roll::{RollNews, RollTold};
 pub(crate) use told::NewsKnown;
 
 use crate::air::Near;
+use crate::atlas::{SheetNews, SheetPlace};
 use crate::bees::Hive;
 use crate::changes::LogReader;
 use crate::chat::Said;
@@ -306,6 +307,9 @@ pub enum Question {
     RunningWater,
     /// Where the player's bed is.
     Bed,
+    /// What's on some sheets of the map, no more than `MOST_SHEETS`, if it's not as it was by these numbers: those that the
+    /// last `SheetNews` came with, or 0.
+    Map(Vec<(SheetPlace, u64)>),
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -318,6 +322,7 @@ pub enum Answer {
     Flowing(Option<Flowing>),
     RunningWater(Vec<(IVec3, f32)>),
     Bed(Option<IVec3>),
+    Map(Vec<SheetNews>),
 }
 
 impl Sim {
@@ -343,6 +348,7 @@ impl Sim {
             }
             Question::RunningWater => Answer::RunningWater(self.world.running_water(self.player.pos)),
             Question::Bed => Answer::Bed(self.bed()),
+            Question::Map(ref known) => Answer::Map(self.world.chunks.atlas.news(known)),
         }
     }
 }
