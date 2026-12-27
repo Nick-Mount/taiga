@@ -3,9 +3,10 @@
 
 use super::ABSOLUTE_ZERO;
 use super::blocks::{Blocks, MARGIN, SWEEP};
-use super::passing::{AIR_RESISTANCE, SIDES, lets_air_by, material, passes};
+use super::passing::{AIR_RESISTANCE, SIDES, lets_air_by, material, passes, stays_as_warm};
 use crate::hash::HashMap;
 use crate::places::{PlaceSet, Places};
+use crate::sun::feels_like;
 use crate::world::Lookup;
 use crate::{Block, ChunkPos, Weather, World};
 use glam::IVec3;
@@ -160,7 +161,8 @@ impl Room {
     }
 
     /// Heat the air, by what gives off heat in it and by what's around it. The blocks around get the opposite of that in their sweep.
-    pub(super) fn sweep(&mut self, world: &World, blocks: &Blocks, weather: &Weather) {
+    /// `sunlit` is the heat that blocks get from the sun.
+    pub(super) fn sweep(&mut self, world: &World, blocks: &Blocks, sunlit: &Places<IVec3, f32>, weather: &Weather) {
         let mass = AIR_MASS * self.cells.len() as f32;
         // Solved for the temperature afterwards, because air changes too fast to go by the one before.
         let (mut heat, mut loss) = (mass * self.temperature + self.heat * SWEEP, mass);
@@ -171,15 +173,19 @@ impl Room {
                 let next = p + side;
                 let Some(block) = world.at(next) else { continue };
                 let Some(material) = material(block) else { continue };
-                let temperature = blocks.at(next).unwrap_or_else(|| world.unheated(weather, next));
+                let simulated = blocks.at(next);
+                // A roof gets warm in the sun also if it isn't simulated. How warm the ground is has that in it already.
+                let sun = sunlit.get(&next).filter(|_| simulated.is_none() && world.ground_at(next).is_none());
+                let sun = sun.map_or(0.0, |&heat| feels_like(heat));
+                let temperature = simulated.unwrap_or_else(|| world.unheated(weather, next) + sun);
                 let temperature = if block.is_any_ice() { temperature.min(0.0) } else { temperature };
                 let passes = passes(material.resistance(), AIR_RESISTANCE);
                 heat += passes * SWEEP * temperature;
-                // Water, ice and hot springs stay as warm as they are, so they heat or cool what they're in.
-                let has_own = block.is_water() || block.is_any_ice() || block == Block::HotSpring;
-                let extra_there = match has_own || world.around(next, block).is_some() {
+                // Those heat or cool what they're in, and so does ice, which never gets warmer than 0 degrees.
+                let has_own = stays_as_warm(block, world.around(next, block).is_some()) || block.is_any_ice();
+                let extra_there = match has_own {
                     true => temperature - world.unheated(weather, p),
-                    false => blocks.extra_at(next),
+                    false => blocks.extra_at(next) + sun,
                 };
                 extra += passes * SWEEP * extra_there;
                 loss += passes * SWEEP;

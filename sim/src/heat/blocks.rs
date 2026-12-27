@@ -7,10 +7,12 @@
 //! in it, or in what touches it.
 
 use super::ABSOLUTE_ZERO;
-use super::passing::{AIR_RESISTANCE, SIDES, material, passes, under_snow};
+use super::passing::{AIR_RESISTANCE, SIDES, material, passes, stays_as_warm, under_snow};
 use super::rooms::Room;
 use crate::chunk::{HEIGHT, SIZE, all_columns};
 use crate::hash::{HashMap, HashSet};
+use crate::places::Places;
+use crate::sun::feels_like;
 use crate::torus::{off, settle_chunk};
 use crate::{Block, ChunkPos, Weather, World};
 use glam::IVec3;
@@ -22,6 +24,9 @@ pub(super) const MARGIN: i32 = 5;
 /// How many degrees something has to be warmer or colder than if there were no rooms and fires for anyone to notice: less than
 /// this is the same in whole degrees.
 pub(super) const NOTICEABLE: f32 = 0.5;
+/// The same for the air of a room whose walls may not be simulated yet. They're taken to never get warmer until they are, so it
+/// may be less than half as warm as it will be.
+const NOTICEABLE_AIR: f32 = 0.2;
 /// For how many sweeps land is kept with less than that in it and in what touches it, as starting again takes long, and for how
 /// many however much there is, if it isn't loaded: it has cooled down by then.
 const KEPT: u32 = 60;
@@ -206,21 +211,26 @@ impl Blocks {
         }
     }
 
-    /// Start simulating what noticeable extra heat gets to: what touches rooms or blocks with that, and what's around fires and
-    /// the like that aren't in a room. That's at once for those and the rooms with any of the cells `at_once` in them, and only
+    /// Start simulating what noticeable extra heat gets to: what touches rooms or blocks with that, what flames shine on that
+    /// much, as in `caught`, and what's around fires and the like that aren't in a room. That's at once for those and the rooms with any of the cells `at_once` in them, and only
     /// some at a time for the rest, like burrows.
     pub(super) fn cover(
         &mut self,
         world: &World,
         rooms: &[Room],
         open_fires: &[IVec3],
+        caught: &Places<IVec3, f32>,
         at_once: &[IVec3],
         weather: &Weather,
     ) {
-        let (first, rest): (Vec<_>, Vec<_>) =
-            rooms.iter().filter(|r| is_noticeable(r.extra)).partition(|r| at_once.iter().any(|p| r.cells.contains(p)));
+        let (first, rest): (Vec<_>, Vec<_>) = rooms
+            .iter()
+            .filter(|r| r.extra.abs() >= NOTICEABLE_AIR)
+            .partition(|r| at_once.iter().any(|p| r.cells.contains(p)));
         let mut first = sections_touching(first.iter().flat_map(|r| &r.cells));
         first.extend(sections_around(open_fires.iter()));
+        let shone_on = caught.iter().filter(|(_, heat)| is_noticeable(feels_like(**heat)));
+        first.extend(shone_on.map(|(&p, _)| section_of(p)));
         let mut rest = sections_touching(rest.iter().flat_map(|r| &r.cells));
         for (&s, section) in self.sections.iter().filter(|(s, _)| world.chunk(ChunkPos::new(s.x, s.z)).is_some()) {
             let reached =
@@ -241,16 +251,18 @@ impl Blocks {
     }
 
     /// Start to pass heat between rooms and the blocks around them, and from block to block. The last sweep has to be finished.
-    /// `caught` is what blocks get from flames and from the sun, per second, and how much of that is extra.
+    /// `caught` is what blocks get from flames and from the sun, per second, and how much of that is extra. `sunlit` is only the
+    /// sun's.
     pub(super) fn sweep(
         &mut self,
         world: &World,
         rooms: &mut [Room],
         caught: impl Iterator<Item = (IVec3, f32, f32)>,
+        sunlit: &Places<IVec3, f32>,
         weather: &Weather,
     ) {
         for room in rooms.iter_mut() {
-            room.sweep(world, self, weather);
+            room.sweep(world, self, sunlit, weather);
         }
         self.sections.retain(|&s, section| {
             section.unused += 1;
@@ -374,8 +386,7 @@ impl Blocks {
                     grid.set(IVec3::new(x, y, z), f32::INFINITY, resistance, air, 0.0);
                     continue;
                 };
-                if block.is_water() || around.is_some() {
-                    // That's up to `water.rs`.
+                if stays_as_warm(block, around.is_some()) {
                     let temperature = world.unheated(weather, p);
                     grid.set(IVec3::new(x, y, z), f32::INFINITY, m.resistance(), temperature, 0.0);
                     continue;
@@ -410,7 +421,7 @@ mod tests {
         let weather = Weather::new(1, 0.0);
         let begun = |at_once: &[IVec3], times: usize| {
             let mut blocks = Blocks::default();
-            (0..times).for_each(|_| blocks.cover(&world, &burrows, &[], at_once, &weather));
+            (0..times).for_each(|_| blocks.cover(&world, &burrows, &[], &Places::default(), at_once, &weather));
             blocks.sections.len()
         };
         let all = begun(&[], 100);
