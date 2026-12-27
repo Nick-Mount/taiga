@@ -87,7 +87,7 @@ impl World {
             self.catch_up_snow(pos, &past, from, anew);
             self.grow_wild(pos, bare.max(grew), self.time);
             self.eat_shares(pos);
-            self.log_changes_since(pos, &before.0, &before.1);
+            self.log_changes_since(pos, &before.0, &before.1, false);
             if self.is_built_on(pos) {
                 // What held something up may have melted, or been taken away right before everyone left.
                 self.disturbed.insert(pos);

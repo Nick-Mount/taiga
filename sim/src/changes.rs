@@ -66,7 +66,7 @@ mod tests {
     use glam::IVec3;
 
     fn change(x: i32) -> Change {
-        Change { at: IVec3::new(x, 0, 0), relit: false }
+        Change { at: IVec3::new(x, 0, 0), relit: false, gradual: false }
     }
 
     fn read(log: &Log, reader: &mut LogReader) -> Vec<i32> {

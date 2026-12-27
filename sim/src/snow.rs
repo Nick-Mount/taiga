@@ -12,6 +12,7 @@ use crate::places::{PlaceSet, Places};
 use crate::skies::Skies;
 use crate::slides::Slopes;
 use crate::turns::TURN;
+use crate::world::Change;
 use crate::{Block, DAY, Point, TICK, TICK_RATE, Weather, World, sun};
 use glam::{IVec3, Vec2, Vec3, Vec3Swizzles};
 use std::sync::LazyLock;
@@ -624,7 +625,7 @@ impl World {
     /// Snow that fell or melted in the last turns is known to have changed.
     pub(crate) fn log_snow(&mut self) {
         for (pos, (blocks, buried)) in std::mem::take(&mut self.before_snow) {
-            self.log_changes_since(pos, &blocks, &buried);
+            self.log_changes_since(pos, &blocks, &buried, true);
         }
     }
 
@@ -830,7 +831,7 @@ impl World {
             self.snow_on_chunk(pos, |_| layers.max(0.0), Some(&|_, _| (-layers).max(0.0)), 1.0, Vec2::X, i, true);
         }
         for (pos, (blocks, buried)) in chunks.into_iter().zip(before) {
-            self.log_changes_since(pos, &blocks, &buried);
+            self.log_changes_since(pos, &blocks, &buried, false);
         }
     }
 
@@ -958,7 +959,13 @@ impl World {
 
     /// Log what's different in a chunk: once, and once for each of its edges and corners where something is,
     /// which the chunks there show too.
-    pub(crate) fn log_changes_since(&mut self, pos: ChunkPos, blocks: &Chunk, buried: &Places<IVec3, u8>) {
+    pub(crate) fn log_changes_since(
+        &mut self,
+        pos: ChunkPos,
+        blocks: &Chunk,
+        buried: &Places<IVec3, u8>,
+        gradual: bool,
+    ) {
         let origin = IVec3::new(pos.x * SIZE, 0, pos.z * SIZE);
         let Some(chunk) = self.chunks.get(&pos) else { return };
         let columns = all_columns();
@@ -972,7 +979,7 @@ impl World {
         let part = |v: i32| if v == 0 || v == SIZE - 1 { v } else { SIZE / 2 };
         let parts: HashSet<_> = changed.into_iter().map(|(x, z)| (part(x), part(z))).collect();
         for (x, z) in parts {
-            self.log_change(origin + IVec3::new(x, 0, z), false);
+            self.relog(Change { at: origin + IVec3::new(x, 0, z), relit: false, gradual });
         }
     }
 
@@ -1441,6 +1448,7 @@ mod tests {
         world.note_before_snow(pos);
         world.log_snow();
         assert_eq!(world.log().len(), known + 1);
+        assert!(world.log()[known].gradual);
         // At the edge of a chunk, it changes how the next one looks too.
         let edge = p.with_x(pos.x * SIZE + SIZE - 1);
         world.note_before_snow(pos);

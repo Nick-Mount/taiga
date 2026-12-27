@@ -40,7 +40,7 @@ use glam::{DVec2, IVec3, Mat4, Vec2, Vec3, Vec3Swizzles, Vec4};
 use half::f16;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use taiga_sim::changes::LogReader;
 use taiga_sim::chunk::{HEIGHT, SIZE};
 use taiga_sim::generate::WATER_LEVEL;
@@ -95,6 +95,9 @@ const MAX_MESHING: usize = 3 * MESH_THREADS;
 const MAX_ANEW: usize = 2 * MESH_THREADS;
 /// How long changes in a chunk that isn't near add up before it's drawn anew once more, in seconds.
 const ADD_UP: f32 = 0.5;
+/// How long what's gradual adds up before a chunk that isn't near is drawn anew for it, in seconds. Snow falls and melts and
+/// water moves in most chunks all the time, by too little to be seen from afar.
+const GRADUAL: Duration = Duration::from_secs(8);
 /// How much farther chunks may be shown each second, in blocks, so that the change is gradual.
 const NEAR_GROWTH: f32 = 120.0;
 
@@ -518,8 +521,10 @@ pub struct Renderer {
     near_distance: f32,
     near_settled: bool,
     meshing: HashSet<ChunkPos>,
-    /// Chunks whose mesh is out of date.
-    stale: HashSet<ChunkPos>,
+    /// Chunks whose mesh is out of date, and from when on they may be drawn anew, unless they're near.
+    stale: HashMap<ChunkPos, Instant>,
+    /// Whether what's gradual adds up first. Not for a picture, where all is drawn as it is.
+    pub adds_up: bool,
     /// When chunks were last drawn anew, if that's not long ago.
     drawn_anew: HashMap<ChunkPos, Instant>,
     breaking: Option<Breaking>,
@@ -594,7 +599,8 @@ impl Renderer {
             near_distance: 0.0,
             near_settled: false,
             meshing: HashSet::new(),
-            stale: HashSet::new(),
+            stale: HashMap::new(),
+            adds_up: true,
             drawn_anew: HashMap::new(),
             breaking: None,
             log: LogReader::default(),
@@ -695,23 +701,26 @@ impl Renderer {
         self.near_distance = grown(self.near_distance, reach, passed);
         self.near_settled = self.near_distance == most;
 
+        let now = Instant::now();
         // Blocks also decide how those next to them look, which can be in the next chunk, and how far light gets.
         for change in world.changes_for(&mut self.log) {
+            let due = if change.gradual && self.adds_up { now + GRADUAL } else { now };
             let reach = if change.relit { light::REACH } else { 1 };
             for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx * reach, dz * reach))) {
-                self.stale.insert(ChunkPos::of_block(change.at.x + dx, change.at.z + dz));
+                outdate(&mut self.stale, ChunkPos::of_block(change.at.x + dx, change.at.z + dz), due);
             }
         }
-        self.stale.retain(|pos| self.chunks.contains_key(pos) || self.meshing.contains(pos));
+        self.stale.retain(|pos, _| self.chunks.contains_key(pos) || self.meshing.contains(pos));
         self.drawn_anew.retain(|_, at| at.elapsed().as_secs_f32() < ADD_UP);
         // Nearest first, so that what the player does shows right away.
-        let mut stale: Vec<_> = self.stale.iter().copied().collect();
+        let is_near = |pos: ChunkPos| pos.distance_squared(here) <= 2;
+        let mut stale: Vec<_> =
+            self.stale.iter().filter(|(pos, due)| is_near(**pos) || **due <= now).map(|(&pos, _)| pos).collect();
         stale.sort_by_key(|pos| pos.distance_squared(here));
         for pos in stale {
-            let is_near = pos.distance_squared(here) <= 2;
             // One at a time, or an older mesh might arrive last.
             if !self.meshing.contains(&pos)
-                && may_draw_anew(is_near, self.meshing.len(), self.drawn_anew.contains_key(&pos))
+                && may_draw_anew(is_near(pos), self.meshing.len(), self.drawn_anew.contains_key(&pos))
                 && let Some(neighborhood) = Neighborhood::of(world, pos)
             {
                 self.stale.remove(&pos);
@@ -787,7 +796,7 @@ impl Renderer {
         // What has just been broken is drawn until its chunk's new mesh is there. It shouldn't look whole again.
         let lingers = self.breaking.as_ref().is_some_and(|b| {
             let chunk = ChunkPos::of_block(b.pos.x, b.pos.z);
-            let outdated = self.meshing.contains(&chunk) || self.stale.contains(&chunk);
+            let outdated = self.meshing.contains(&chunk) || self.stale.contains_key(&chunk);
             outdated && sim.world.at(b.pos).is_some_and(|block| block != b.block)
         });
         if !lingers {
@@ -1248,6 +1257,11 @@ fn grown(shown: f32, reach: f32, passed: f32) -> f32 {
 /// Animals change more than there's time for, but where the player is never waits for that.
 fn may_draw_anew(is_near: bool, meshing: usize, just_was: bool) -> bool {
     is_near || (meshing < MAX_ANEW && !just_was)
+}
+
+/// Have a chunk drawn anew from some time on, or sooner if it was to be.
+fn outdate(stale: &mut HashMap<ChunkPos, Instant>, pos: ChunkPos, due: Instant) {
+    stale.entry(pos).and_modify(|other| *other = due.min(*other)).or_insert(due);
 }
 
 /// Start the threads that turn chunks into meshes.
@@ -1732,6 +1746,19 @@ mod tests {
         assert!(!may_draw_anew(false, 0, true), "changes add up first");
         assert!(!may_draw_anew(false, MAX_ANEW, false));
         const { assert!(MAX_ANEW < MAX_MESHING, "there's room for new land") };
+    }
+
+    #[test]
+    fn what_is_gradual_never_puts_off_what_is_not() {
+        let (now, pos) = (Instant::now(), ChunkPos::new(3, 4));
+        let mut stale = HashMap::new();
+        outdate(&mut stale, pos, now + GRADUAL);
+        // More of it doesn't start over, or it would never be drawn.
+        outdate(&mut stale, pos, now + 2 * GRADUAL);
+        assert_eq!(stale[&pos], now + GRADUAL);
+        outdate(&mut stale, pos, now);
+        outdate(&mut stale, pos, now + GRADUAL);
+        assert_eq!(stale[&pos], now);
     }
 
     #[test]

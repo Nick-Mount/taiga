@@ -892,6 +892,7 @@ pub fn take(options: &mut Options) {
     let (adapter, device, queue) = open_gpu(&wgpu::Instance::default(), None);
     let seen = Seen::new(LOAD_RADIUS);
     let mut renderer = Renderer::new(device.clone(), queue.clone(), &seen.world.land, FORMAT, width, height);
+    renderer.adds_up = false;
     renderer.settings = options.settings;
     // All that's in it has to be generated, unless it's in the save. With a shorter view distance, that's a lot quicker.
     sim.world.see_far(renderer.settings.view_distance() as i32 / taiga_sim::chunk::SIZE + 1);

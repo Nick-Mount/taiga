@@ -240,6 +240,16 @@ fn read_new<T: serde::de::DeserializeOwned>(from: &mut In, known: &mut Vec<u8>) 
     Some(if from.uint()? == 0 { None } else { Some((from.news(known)?,)) })
 }
 
+/// What changed as a row of numbers, and back.
+fn row_of(change: &Change) -> [i32; 4] {
+    let Change { at, relit, gradual } = *change;
+    [at.x, at.z, at.y, i32::from(relit) | i32::from(gradual) << 1]
+}
+
+fn change_of([x, z, y, how]: [i32; 4]) -> Change {
+    Change { at: IVec3::new(x, y, z), relit: how & 1 != 0, gradual: how & 2 != 0 }
+}
+
 /// Where blocks changed: each as how far it is from the one before.
 fn changes() -> Rows<4> {
     Rows::new(4, [Expect::Same; 4])
@@ -332,7 +342,7 @@ impl Message for News {
         out.uint(chunks.len() as u64);
         chunks.iter().for_each(|chunk| chunk.write(&mut out, known));
         parts.push(("chunks", out.0.len()));
-        let rows = changed.iter().map(|c| [c.at.x, c.at.z, c.at.y, c.relit.into()]);
+        let rows = changed.iter().map(row_of);
         changes().write(&mut out, rows.collect());
         parts.push(("changes", out.0.len()));
 
@@ -387,8 +397,7 @@ impl Message for News {
         let unloaded: Vec<ChunkPos> = from.get()?;
         unloaded.iter().for_each(|pos| drop(known.chunks.remove(pos)));
         let chunks = (0..from.count()?).map(|_| ChunkNews::read(from, known)).collect::<Option<_>>()?;
-        let change = |[x, z, y, relit]: [i32; 4]| Change { at: IVec3::new(x, y, z), relit: relit != 0 };
-        let changes = changes().read(from)?.into_iter().map(change).collect();
+        let changes = changes().read(from)?.into_iter().map(change_of).collect();
         let skies = from.get::<Vec<Near>>()?;
         if !skies.iter().all(Near::is_whole) {
             return None;
@@ -438,6 +447,14 @@ mod tests {
     use crate::client::Seen;
     use crate::news::{Question, Teller};
     use crate::{Input, made};
+
+    #[test]
+    fn changes_are_told_as_they_are() {
+        for (relit, gradual) in [(false, false), (true, false), (false, true)] {
+            let change = Change { at: IVec3::new(-5, 60, 7), relit, gradual };
+            assert!(change_of(row_of(&change)) == change);
+        }
+    }
 
     #[test]
     fn water_is_seen_to_flow_elsewhere_too() {

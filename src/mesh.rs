@@ -150,7 +150,7 @@ impl Neighborhood {
                 for y in 0..=(top + 3).max(self.chunks[4].water_top(x, z)).min(HEIGHT - 1) {
                     let p = IVec3::new(x, y, z);
                     let block = blocks.get(p);
-                    if block != Block::Air {
+                    if block != Block::Air && !blocks.is_walled_in(p, block) {
                         let at = IVec3::new(self.pos.x * SIZE, 0, self.pos.z * SIZE) + p;
                         match blocks.around(p) {
                             Some(ice) if ice.is_ice() => {
@@ -356,6 +356,13 @@ impl Padded {
             HEIGHT.. => Block::Air,
             y => self.blocks[(Self::column(p) * HEIGHT + y) as usize],
         }
+    }
+
+    /// Whether a block can't be seen from anywhere, like most that are underground.
+    fn is_walled_in(&self, p: IVec3, block: Block) -> bool {
+        // Those who are down in loose snow see what's in it.
+        let hides = |next: Block| next.is_opaque() && (next != Block::Snow || block == Block::Snow);
+        block.is_opaque() && FACES.iter().all(|face| hides(self.get(p + face.0)))
     }
 
     fn sees_sky(&self, p: IVec3) -> bool {

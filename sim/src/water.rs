@@ -1426,7 +1426,7 @@ impl World {
             pool.fill = (fill * 16.0).round().clamp(1.0, 16.0) as u8;
             self.set_fill(at(top), Some(pool.fill));
             if self.has_water(at(top)) {
-                self.log_change(at(top), false);
+                self.log_gradual(at(top));
             }
         }
     }

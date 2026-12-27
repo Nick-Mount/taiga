@@ -169,7 +169,7 @@ impl Seen {
         let ahead = self.sim.world.unlog(logged);
         let new = ahead.iter().filter(|change| !self.ahead.contains(change));
         for change in new.chain(self.ahead.iter().filter(|change| !ahead.contains(change))) {
-            self.sim.world.log_change(change.at, change.relit);
+            self.sim.world.relog(*change);
         }
         self.ahead = ahead;
         if stays {

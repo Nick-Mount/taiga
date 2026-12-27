@@ -625,7 +625,7 @@ impl News {
         }
         seen.world.tell_of_chunks();
         for change in self.changes {
-            seen.world.log_change(change.at, change.relit);
+            seen.world.relog(change);
         }
         seen.world.chunks.tell_centers(self.centers);
         seen.tell_of_chunks();

@@ -188,6 +188,9 @@ pub struct Change {
     pub at: IVec3,
     /// Whether that also changes the light around it.
     pub relit: bool,
+    /// Whether it's only a bit of what goes on all the time, like how much snow lies there, or how high water is. It
+    /// doesn't have to be seen right away.
+    pub gradual: bool,
 }
 
 /// Looks up blocks like `World::at`. It's quicker for many that are near each other, as it goes by the last one's chunk.
@@ -712,7 +715,17 @@ impl World {
     }
 
     pub(crate) fn log_change(&mut self, at: IVec3, relit: bool) {
-        self.log.push(Change { at, relit });
+        self.log.push(Change { at, relit, gradual: false });
+    }
+
+    /// The same for what's gradual, as in `Change`.
+    pub(crate) fn log_gradual(&mut self, at: IVec3) {
+        self.log.push(Change { at, relit: false, gradual: true });
+    }
+
+    /// Log what someone else did.
+    pub(crate) fn relog(&mut self, change: Change) {
+        self.log.push(change);
     }
 
     /// Whether there's nothing above a cell.
