@@ -6,15 +6,21 @@
 //! the game goes by the clock instead, and the screen shows the newest picture that's done.
 
 use std::time::{Duration, Instant};
+use winit::event::WindowEvent;
 use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::window::Window;
 
 /// How many pictures a screen shows in 1000 seconds, if it doesn't tell.
 const USUAL_RATE: u32 = 60_000;
 
+/// Once nobody has touched anything for this long, the screen may have turned itself off.
+const UNTOUCHED: Duration = Duration::from_secs(120);
+
 pub struct Pace {
     /// When the next frame begins.
     due: Instant,
+    /// When the player last did something here. `None` once they've gone to another window.
+    touched: Option<Instant>,
 }
 
 impl Pace {
@@ -22,7 +28,30 @@ impl Pace {
     pub fn of(window: &Window, modes: &[wgpu::PresentMode]) -> Option<Self> {
         let is_wayland = window.display_handle().is_ok_and(|on| matches!(on.as_raw(), RawDisplayHandle::Wayland(_)));
         let has_newest = modes.contains(&wgpu::PresentMode::Mailbox);
-        (is_wayland && has_newest).then(|| Self { due: Instant::now() })
+        (is_wayland && has_newest).then(|| Self { due: Instant::now(), touched: Some(Instant::now()) })
+    }
+
+    /// The player did something.
+    pub fn touch(&mut self) {
+        self.touched = Some(Instant::now());
+    }
+
+    pub fn hear(&mut self, event: &WindowEvent) {
+        match event {
+            WindowEvent::Focused(false) => self.touched = None,
+            WindowEvent::Focused(true)
+            | WindowEvent::KeyboardInput { .. }
+            | WindowEvent::MouseInput { .. }
+            | WindowEvent::MouseWheel { .. }
+            | WindowEvent::CursorMoved { .. } => self.touch(),
+            _ => {}
+        }
+    }
+
+    /// Whether there may be nothing to see of the window. Then frames wait for the screen after all, as there's no need for
+    /// any while it doesn't show them, and nothing else tells.
+    pub fn may_be_hidden(&self, now: Instant) -> bool {
+        self.touched.is_none_or(|touched| now.saturating_duration_since(touched) > UNTOUCHED)
     }
 
     /// Wait until it's time for the next frame, on the screen that the window is on.
@@ -58,6 +87,19 @@ mod tests {
         assert_eq!(next(due, due + ms(4), frame), due + ms(10));
         assert_eq!(next(due, due + ms(15), frame), due + ms(10));
         assert_eq!(next(due, due + ms(300), frame), due + ms(300));
+    }
+
+    #[test]
+    fn a_window_that_nobody_uses_may_be_hidden() {
+        let now = Instant::now();
+        let mut pace = Pace { due: now, touched: Some(now) };
+        // Someone may only watch for a while.
+        assert!(!pace.may_be_hidden(now + UNTOUCHED / 2));
+        assert!(pace.may_be_hidden(now + UNTOUCHED * 2));
+        pace.hear(&WindowEvent::Focused(false));
+        assert!(pace.may_be_hidden(now));
+        pace.hear(&WindowEvent::Focused(true));
+        assert!(!pace.may_be_hidden(now));
     }
 
     #[test]

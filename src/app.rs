@@ -125,8 +125,6 @@ struct Screen {
     renderer: Renderer,
     /// If it isn't the screen that says when a frame begins.
     pace: Option<Pace>,
-    /// Whether the player has gone to another window. It's not `Window::has_focus`: that's never so without a keyboard.
-    is_left: bool,
 }
 
 /// On the way to a world.
@@ -239,7 +237,7 @@ impl Screen {
         surface.configure(&device, &config);
         let mut renderer = Renderer::new(device, queue, land, config.format, config.width, config.height);
         renderer.graphics = Graphics::of(&instance, &adapter);
-        Self { window, surface, config, renderer, pace, is_left: false }
+        Self { window, surface, config, renderer, pace }
     }
 
     fn resize(&mut self, width: u32, height: u32) {
@@ -292,8 +290,7 @@ impl Screen {
 
     /// Before a picture goes to the screen. On Wayland, the next frame then only begins once that's shown.
     fn notify(&self) {
-        // While another window is used, this one may be hidden, and then there's no need for any.
-        if self.pace.is_none() || self.is_left {
+        if self.pace.as_ref().is_none_or(|pace| pace.may_be_hidden(Instant::now())) {
             self.window.pre_present_notify();
         }
     }
@@ -1538,8 +1535,8 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        if let (WindowEvent::Focused(is_here), Some(screen)) = (&event, &mut self.screen) {
-            screen.is_left = !is_here;
+        if let Some(pace) = self.screen.as_mut().and_then(|screen| screen.pace.as_mut()) {
+            pace.hear(&event);
         }
         match event {
             WindowEvent::CloseRequested => {
@@ -1598,6 +1595,9 @@ impl ApplicationHandler for App {
         {
             let turn = MOUSE_SENSITIVITY * self.settings.mouse();
             self.client.act(Action::Look { right: x as f32 * turn, up: -y as f32 * turn });
+            if let Some(pace) = self.screen.as_mut().and_then(|screen| screen.pace.as_mut()) {
+                pace.touch();
+            }
         }
     }
 }
