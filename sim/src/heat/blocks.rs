@@ -12,7 +12,6 @@ use super::rooms::Room;
 use crate::chunk::{HEIGHT, SIZE, all_columns};
 use crate::hash::{HashMap, HashSet};
 use crate::places::Places;
-use crate::sun::feels_like;
 use crate::torus::{off, settle_chunk};
 use crate::{Block, ChunkPos, Weather, World};
 use glam::IVec3;
@@ -24,9 +23,9 @@ pub(super) const MARGIN: i32 = 5;
 /// How many degrees something has to be warmer or colder than if there were no rooms and fires for anyone to notice: less than
 /// this is the same in whole degrees.
 pub(super) const NOTICEABLE: f32 = 0.5;
-/// The same for the air of a room whose walls may not be simulated yet. They're taken to never get warmer until they are, so it
-/// may be less than half as warm as it will be.
-const NOTICEABLE_AIR: f32 = 0.2;
+/// With how much of that in the air of a room, or at the side of what's simulated, what it touches begins to be. Until then,
+/// that's taken to never get any warmer, so there may be less than half as much as there will be.
+const SPREADS: f32 = 0.2;
 /// For how many sweeps land is kept with less than that in it and in what touches it, as starting again takes long, and for how
 /// many however much there is, if it isn't loaded: it has cooled down by then.
 const KEPT: u32 = 60;
@@ -49,13 +48,17 @@ pub(super) fn is_noticeable(extra: f32) -> bool {
     extra.abs() >= NOTICEABLE
 }
 
+fn spreads(extra: f32) -> bool {
+    extra.abs() >= SPREADS
+}
+
 /// How warm everything in a cube of `SIZE` is.
 pub(super) struct Warmth {
     /// Where there's air, what that was in the last sweep.
     pub(super) temperatures: Vec<u32>,
     /// How much warmer that is than if there were no rooms and fires, in degrees.
     pub(super) extra: Vec<f32>,
-    /// Whether any of that is noticeable, and whether any at each of `SIDES` is.
+    /// Whether any of that is noticeable, and whether it then spreads past each of `SIDES`.
     is_heated: bool,
     reaches: [bool; 6],
 }
@@ -65,7 +68,7 @@ impl Warmth {
         let is_heated = extra.iter().any(|&e| is_noticeable(e));
         let reaches = SIDES.map(|side| {
             let is_beside = |c: IVec3| section_of(c + side) != IVec3::ZERO;
-            is_heated && cells(0, SIZE).any(|c| is_beside(c) && is_noticeable(extra[index(c)]))
+            is_heated && cells(0, SIZE).any(|c| is_beside(c) && spreads(extra[index(c)]))
         });
         Self { temperatures, extra, is_heated, reaches }
     }
@@ -211,27 +214,24 @@ impl Blocks {
         }
     }
 
-    /// Start simulating what noticeable extra heat gets to: what touches rooms or blocks with that, what flames shine on that
-    /// much, as in `caught`, and what's around fires and the like that aren't in a room. That's at once for those and the rooms with any of the cells `at_once` in them, and only
+    /// Start simulating what noticeable extra heat gets to: what touches rooms or blocks with that, the roofs that the sun
+    /// warms those through, as in `sunny`, and what's around fires and the like that aren't in a room. That's at once for those and the rooms with any of the cells `at_once` in them, and only
     /// some at a time for the rest, like burrows.
     pub(super) fn cover(
         &mut self,
         world: &World,
         rooms: &[Room],
         open_fires: &[IVec3],
-        caught: &Places<IVec3, f32>,
+        sunny: &[IVec3],
         at_once: &[IVec3],
         weather: &Weather,
     ) {
-        let (first, rest): (Vec<_>, Vec<_>) = rooms
-            .iter()
-            .filter(|r| r.extra.abs() >= NOTICEABLE_AIR)
-            .partition(|r| at_once.iter().any(|p| r.cells.contains(p)));
+        let (first, rest): (Vec<_>, Vec<_>) =
+            rooms.iter().filter(|r| spreads(r.extra)).partition(|r| at_once.iter().any(|p| r.cells.contains(p)));
         let mut first = sections_touching(first.iter().flat_map(|r| &r.cells));
         first.extend(sections_around(open_fires.iter()));
-        let shone_on = caught.iter().filter(|(_, heat)| is_noticeable(feels_like(**heat)));
-        first.extend(shone_on.map(|(&p, _)| section_of(p)));
         let mut rest = sections_touching(rest.iter().flat_map(|r| &r.cells));
+        rest.extend(sunny.iter().map(|&p| section_of(p)));
         for (&s, section) in self.sections.iter().filter(|(s, _)| world.chunk(ChunkPos::new(s.x, s.z)).is_some()) {
             let reached =
                 SIDES.iter().zip(section.warmth.reaches).filter(|(_, reaches)| *reaches).map(|(side, _)| s + side);
@@ -421,7 +421,7 @@ mod tests {
         let weather = Weather::new(1, 0.0);
         let begun = |at_once: &[IVec3], times: usize| {
             let mut blocks = Blocks::default();
-            (0..times).for_each(|_| blocks.cover(&world, &burrows, &[], &Places::default(), at_once, &weather));
+            (0..times).for_each(|_| blocks.cover(&world, &burrows, &[], &[], at_once, &weather));
             blocks.sections.len()
         };
         let all = begun(&[], 100);

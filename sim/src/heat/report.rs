@@ -4,7 +4,6 @@ use super::passing::{AIR_RESISTANCE, material, passes};
 use super::{FIRE_HEAT, Heat, Warm};
 use crate::bellows::BLOWN;
 use crate::climate::YEAR;
-use crate::places::Places;
 use crate::{Block, DAY, Point, Weather, World};
 use glam::IVec3;
 use std::fmt::Write;
@@ -85,7 +84,7 @@ impl Site {
             .expect("a year has hours");
         let mut site = Self { world, weather, heat: Heat::default(), corner, size, fires: Vec::new(), burns: 1.0 };
         // What's around has to be simulated before it can be cooled.
-        site.heat.blocks.cover(&site.world, &[], &built, &Places::default(), &[], &site.weather);
+        site.heat.blocks.cover(&site.world, &[], &built, &[], &[], &site.weather);
         site.pass(1, 0.0);
         for p in built {
             site.heat.chill(p, site.weather.outdoors(p.as_vec3()));

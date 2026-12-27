@@ -3,7 +3,7 @@
 
 use super::ABSOLUTE_ZERO;
 use super::blocks::{Blocks, MARGIN, SWEEP};
-use super::passing::{AIR_RESISTANCE, SIDES, lets_air_by, material, passes, stays_as_warm};
+use super::passing::{AIR_RESISTANCE, SIDES, lets_air_by, material, passes};
 use crate::hash::HashMap;
 use crate::places::{PlaceSet, Places};
 use crate::sun::feels_like;
@@ -28,6 +28,8 @@ const KEPT: u32 = 20;
 /// How much smoke a campfire makes, and how much each hole that it gets to lets out, in blocks of air per second.
 const FIRE_SMOKE: f32 = 0.5;
 const HOLE_CLEARS: f32 = 1.0;
+/// Through how many blocks of a roof the sun warms a room.
+pub(super) const THICKEST_ROOF: i32 = 4;
 /// Heat it takes to warm a block of air by a degree.
 const AIR_MASS: f32 = 5.0;
 /// The heat that a hole lets through per degree of difference. Each lets through that again for every other, as
@@ -48,7 +50,8 @@ pub struct Room {
     /// What fires, torches, engines, players and animals in it give off to the air, per second.
     pub(super) heat: f32,
     pub temperature: f32,
-    /// How much warmer that is than if nothing here or behind its walls gave off heat, in degrees.
+    /// How much warmer that is than the air would be with nothing to heat it, in degrees. It doesn't matter why: ice in a cellar
+    /// and the sun on a roof count too.
     #[serde(skip)]
     pub(super) extra: f32,
     /// How much smoke is in it, in blocks of air, and the cells where that is, or will be.
@@ -166,28 +169,19 @@ impl Room {
         let mass = AIR_MASS * self.cells.len() as f32;
         // Solved for the temperature afterwards, because air changes too fast to go by the one before.
         let (mut heat, mut loss) = (mass * self.temperature + self.heat * SWEEP, mass);
-        // The same for what's extra. Outdoors, nothing is.
-        let mut extra = mass * self.extra + self.heat * SWEEP;
         for &p in &self.cells {
             for side in SIDES {
                 let next = p + side;
                 let Some(block) = world.at(next) else { continue };
                 let Some(material) = material(block) else { continue };
                 let simulated = blocks.at(next);
-                // A roof gets warm in the sun also if it isn't simulated. How warm the ground is has that in it already.
-                let sun = sunlit.get(&next).filter(|_| simulated.is_none() && world.ground_at(next).is_none());
-                let sun = sun.map_or(0.0, |&heat| feels_like(heat));
+                // A roof gets warm in the sun also if it isn't simulated.
+                let sun = if simulated.is_none() && side == IVec3::Y { sun_through(world, sunlit, next) } else { None };
+                let sun = sun.map_or(0.0, |(_, warmer)| warmer);
                 let temperature = simulated.unwrap_or_else(|| world.unheated(weather, next) + sun);
                 let temperature = if block.is_any_ice() { temperature.min(0.0) } else { temperature };
                 let passes = passes(material.resistance(), AIR_RESISTANCE);
                 heat += passes * SWEEP * temperature;
-                // Those heat or cool what they're in, and so does ice, which never gets warmer than 0 degrees.
-                let has_own = stays_as_warm(block, world.around(next, block).is_some()) || block.is_any_ice();
-                let extra_there = match has_own {
-                    true => temperature - world.unheated(weather, p),
-                    false => blocks.extra_at(next) + sun,
-                };
-                extra += passes * SWEEP * extra_there;
                 loss += passes * SWEEP;
             }
         }
@@ -199,8 +193,24 @@ impl Room {
             loss += draft * SWEEP;
         }
         self.temperature = (heat / loss).max(ABSOLUTE_ZERO);
-        self.extra = extra / loss;
+        let usual = self.cells.iter().map(|&p| world.unheated(weather, p)).sum::<f32>() / self.cells.len() as f32;
+        self.extra = self.temperature - usual;
     }
+}
+
+/// The block that the sun shines on over a roof, from the lowest block of that, and about how much warmer that makes the
+/// lowest. How warm the ground is has the sun in it already.
+pub(super) fn sun_through(world: &World, sunlit: &Places<IVec3, f32>, roof: IVec3) -> Option<(IVec3, f32)> {
+    for i in 0..THICKEST_ROOF {
+        let p = roof + IVec3::Y * i;
+        if world.at(p).is_none_or(lets_air_by) || world.ground_at(p).is_some() {
+            return None;
+        }
+        if let Some(&heat) = sunlit.get(&p) {
+            return Some((p, feels_like(heat) / (i + 1) as f32));
+        }
+    }
+    None
 }
 
 /// How much smoke there is after a while, if something makes so much, next to a campfire, and it gets to so many holes. They

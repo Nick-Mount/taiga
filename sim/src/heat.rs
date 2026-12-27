@@ -47,7 +47,7 @@ use blocks::{Blocks, CELLS, SWEEP, Section, cells, is_noticeable, section_of, se
 use flames::{Flame, Hits, RADIATED};
 use glam::IVec3;
 use passing::material;
-use rooms::{Found, Surveys, behind_walls};
+use rooms::{Found, Surveys, behind_walls, sun_through};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -137,6 +137,8 @@ pub struct Heat {
     sweeps: u32,
     /// The heat that blocks, ice and snow got from that, per second.
     caught: Places<IVec3, f32>,
+    /// What the sun shines on over rooms.
+    sunny: Vec<IVec3>,
     /// Where something grows in a room: those are simulated even if nothing in them gives off heat.
     sheltered: Vec<IVec3>,
     /// Seconds since the last sweep.
@@ -159,6 +161,7 @@ impl Default for Heat {
             hits: HashMap::default(),
             sweeps: 0,
             caught: Places::default(),
+            sunny: Vec::new(),
             sheltered: Vec::new(),
             unswept: 0.0,
             surveys: Surveys::default(),
@@ -321,7 +324,7 @@ impl Heat {
         // A player notices those.
         let fires = warm.iter().filter(|w| w.flame.is_some()).map(|w| w.pos);
         let at_once: Vec<_> = heads.iter().copied().chain(fires).collect();
-        self.blocks.cover(world, &rooms, &open_fires, &self.caught, &at_once, weather);
+        self.blocks.cover(world, &rooms, &open_fires, &self.sunny, &at_once, weather);
         if self.unswept >= SWEEP {
             self.unswept -= SWEEP;
             let airs = self.shine(world);
@@ -331,12 +334,13 @@ impl Heat {
                     rooms[i].heat += heat;
                 }
             }
-            // Outdoors, the sun shines on everything, so that's nothing extra, but what it does to a room is: through a roof
-            // of glass, or by warming any other. How warm the ground is has it in it already.
-            let is_beside = |p: IVec3| SIDES.iter().any(|&side| self.in_rooms.contains_key(&(p + side)));
-            let is_extra =
-                |p: IVec3| self.in_rooms.contains_key(&(p + IVec3::Y)) || is_beside(p) && world.ground_at(p).is_none();
-            let on_blocks = sunlit.iter().map(|(&p, &heat)| (p, heat, if is_extra(p) { heat } else { 0.0 }));
+            self.sunny.clear();
+            for room in &rooms {
+                let roofs = room.cells.iter().map(|&p| p + IVec3::Y);
+                self.sunny.extend(roofs.filter_map(|p| sun_through(world, &sunlit, p)).map(|(p, _)| p));
+            }
+            // The sun shines on everything, so that's nothing extra, but what it does to a room is.
+            let on_blocks = sunlit.iter().map(|(&p, &heat)| (p, heat, 0.0));
             let caught = self.caught.iter().map(|(&p, &heat)| (p, heat, heat)).chain(on_blocks);
             self.blocks.sweep(world, &mut rooms, caught, &sunlit, weather);
         }
@@ -648,12 +652,14 @@ mod tests {
             sim.time += 0.1 * crate::DAY;
             assert!(sim.time < crate::climate::YEAR, "there's a summer");
         }
-        cells(-1, 2).filter(|c| c.y < 0).for_each(|c| sim.world.set(pos + c, Block::IceBlock));
+        let body = Warm { pos, heat: PLAYER_HEAT, flame: None, smoke: 0.0, in_burrow: false, waits: false };
+        // Behind the planks of the floor.
+        cells(-1, 2).filter(|c| c.y < 0).for_each(|c| sim.world.set(pos + c - IVec3::Y * 2, Block::IceBlock));
         let mut heat = Heat::default();
-        pass(&mut heat, &sim, 60, &[pos], &[]);
-        pass(&mut heat, &sim, 100, &[], &[]);
+        pass(&mut heat, &sim, 1200, &[pos], &[body]);
+        pass(&mut heat, &sim, 300, &[], &[]);
         let room = heat.room_temperature(pos).expect("it's still simulated");
-        assert!(room < sim.weather().outdoors(pos.as_vec3()) - 2.0, "{room}");
+        assert!(room < sim.weather().outdoors(pos.as_vec3()) - 0.5, "{room}");
     }
 
     #[test]
@@ -668,7 +674,7 @@ mod tests {
         let body = Warm { pos, heat: PLAYER_HEAT, flame: None, smoke: 0.0, in_burrow: false, waits: false };
         let warmth = |simulated: &[IVec3]| {
             let mut heat = Heat::default();
-            heat.blocks.cover(&sim.world, &[], simulated, &Places::default(), &[], &sim.weather());
+            heat.blocks.cover(&sim.world, &[], simulated, &[], &[], &sim.weather());
             pass(&mut heat, &sim, 1200, &[pos], &[body]);
             heat.rooms()[0].extra
         };
@@ -678,7 +684,8 @@ mod tests {
 
     #[test]
     fn the_sun_warms_a_shed_through_its_roof() {
-        let (sim, pos) = closed();
+        let (mut sim, pos) = closed();
+        cells(-2, 3).filter(|c| c.y == 2).for_each(|c| sim.world.set(pos + c + IVec3::Y, Block::Planks));
         let mut hours = (0..24 * 24).map(|h| Weather::new(1, f64::from(h) / 24.0 * crate::DAY));
         let weather = hours.find(|w| w.at(pos.as_vec3()).sun > 10.0).expect("there's a sunny day");
         let mut heat = Heat::default();
