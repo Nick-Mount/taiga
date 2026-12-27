@@ -1469,7 +1469,7 @@ mod tests {
 
         let sim = Sim::new(1, 1);
         let hare = Animal::at(Kind::Hare, Vec3::Y * 100.0);
-        let [near, far] = [0.0, 0.1].map(|pixel| {
+        let [near, far] = [0.0, 0.3].map(|pixel| {
             let mut out = Vec::new();
             paint_one(&mut out, &sim, &Lights::default(), &hare, pixel, 1.0);
             out.len()
