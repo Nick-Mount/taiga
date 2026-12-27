@@ -466,6 +466,14 @@ impl Took {
     }
 }
 
+/// What the log says when someone came or left, with how many are there now.
+fn logged(what: &str, count: usize) -> String {
+    match count {
+        0 => format!("{what} The world waits until someone's there."),
+        _ => format!("{what} Playing now: {count}."),
+    }
+}
+
 /// What to call someone who's here.
 fn name_of(sim: &Sim, player: PlayerId) -> String {
     sim.someone(player).map_or_else(String::new, |someone| called(someone.character).into())
@@ -812,7 +820,6 @@ impl Server {
                 self.connections.push(Connection { has_come, death: death.flatten(), ..connection });
                 metrics::PLAYERS.set(self.connections.len() as u64);
                 self.tell_one(self.connections.len() - 1, &[]);
-                self.log("Someone joined");
             }
             Heard::Gone(client) => self.part(client),
             Heard::Listed => {
@@ -864,11 +871,12 @@ impl Server {
         if let Some((of, killer)) = died_of.flatten().filter(|_| death.is_none() && has_come) {
             self.say(Said::Event(died(&name_of(&self.sim, player), of, killer.as_deref())));
         }
-        if has_come {
-            self.say(Said::Event(format!("{} left.", name_of(&self.sim, player))));
-        }
+        let left = has_come.then(|| format!("{} left.", name_of(&self.sim, player)));
         self.sim.part(player);
-        self.log("Someone left");
+        if let Some(left) = left {
+            self.log(&left);
+            self.say(Said::Event(left));
+        }
         if self.connections.is_empty()
             && let Err(error) = self.finish_saving()
         {
@@ -884,10 +892,7 @@ impl Server {
     /// Say what happened, if it's a server without a game.
     fn log(&self, what: &str) {
         if self.here().is_none() {
-            match self.connections.len() {
-                0 => eprintln!("{what}. The world waits until someone's there."),
-                count => eprintln!("{what}. Playing now: {count}."),
-            }
+            eprintln!("{}", logged(what, self.connections.len()));
         }
     }
 
@@ -939,7 +944,7 @@ impl Server {
     pub fn tick(&mut self) {
         // Someone alone in a world of their own sees what became of them.
         let is_alone = self.connections.len() == 1 && self.here().is_some();
-        let (mut said, mut has_died) = (Vec::new(), false);
+        let (mut said, mut joined, mut has_died) = (Vec::new(), Vec::new(), false);
         for connection in &mut self.connections {
             let death = self.sim.as_player(connection.player, |sim| {
                 // Before they start again.
@@ -951,7 +956,9 @@ impl Server {
             // What they're called is the first that their client says.
             if !connection.has_come && connection.heard > 0 {
                 connection.has_come = true;
-                said.push(Said::Event(format!("{} joined.", name())));
+                let what = format!("{} joined.", name());
+                joined.push(what.clone());
+                said.push(Said::Event(what));
             }
             let death = death.flatten();
             if let Some((of, killer)) = death.as_ref().filter(|_| connection.death.is_none() && !is_alone) {
@@ -964,6 +971,7 @@ impl Server {
             // Those whose connection is stuck aren't sent away yet, but may already be coming back.
             self.tell_door();
         }
+        joined.iter().for_each(|what| self.log(what));
         said.into_iter().for_each(|said| self.say(said));
         let mut noises = Vec::new();
         if self.sim.is_alone() && self.here().is_some_and(|here| here.paused) && !self.sim.has_steps() {
@@ -1050,6 +1058,12 @@ mod tests {
         (0..1000).for_each(|i| hear(&mut untold, Said::Event(i.to_string())));
         assert_eq!(untold.len(), MOST_SAID);
         assert_eq!(untold.last(), Some(&Said::Event("999".into())));
+    }
+
+    #[test]
+    fn the_log_says_who_came_or_left_and_how_many_are_there() {
+        assert_eq!(logged("Zoë joined.", 2), "Zoë joined. Playing now: 2.");
+        assert_eq!(logged("Zoë left.", 0), "Zoë left. The world waits until someone's there.");
     }
 
     #[test]

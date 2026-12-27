@@ -613,6 +613,7 @@ impl Options {
                             });
                             Screen::Menu(menu)
                         }
+                        "called" => Screen::Menu(Menu::new(Page::Called { is_listed: true }, Settings::default())),
                         "crashed" => Screen::Menu(Menu::new(Page::Crashed, Settings::default())),
                         "character" => Screen::Menu(Menu::new(Page::Character { paused: false }, Settings::default())),
                         "controls" => Screen::Menu(Menu::new(Page::Controls { paused: false }, Settings::default())),
