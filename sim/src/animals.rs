@@ -1728,15 +1728,15 @@ pub(crate) fn share_catch(all: &mut [Animal], (hunter, life): (Kind, &Life), eat
 /// Whether nothing solid is between two points.
 pub(crate) fn is_clear(world: &World, from: Point, to: Point) -> bool {
     let (direction, distance) = ((to - from).normalize_or_zero(), from.distance(to));
-    let stops = |p: IVec3| world.at(p).is_none_or(Block::is_solid) || world.has_ice_between(p, from, to);
-    !march(from, direction, distance).any(|s| stops(s.pos))
+    let mut cells = march(from, direction, distance);
+    !cells.any(|s| world.at(s.pos).is_none_or(Block::is_solid)) && world.ice_between(from, to).is_none()
 }
 
 /// The same for whoever bites, as animals and whom they're after are in the loose snow that they float in.
 fn bites_through(world: &World, from: Point, to: Point) -> bool {
     let (direction, distance) = ((to - from).normalize_or_zero(), from.distance(to));
     let is_solid = |p: IVec3| world.at(p).is_none_or(Block::is_solid) && !world.is_loose_snow(p);
-    !march(from, direction, distance).any(|s| is_solid(s.pos) || world.has_ice_between(s.pos, from, to))
+    !march(from, direction, distance).any(|s| is_solid(s.pos)) && world.ice_between(from, to).is_none()
 }
 
 /// How much a hit hurts, and how far it reaches.

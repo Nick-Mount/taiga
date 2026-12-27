@@ -518,6 +518,10 @@ mod tests {
         assert_eq!(clear(&sim.world), [true, true]);
         becomes(&mut sim.world, 0.0, 1.5);
         assert_eq!(clear(&sim.world), [false, true]);
+        // From right over it, in the same cell, it's as far as to the ice itself.
+        let (far, cell) = sim.world.ice_between(at(0.5, 0.95), at(0.5, 0.5)).unwrap();
+        assert!(cell == p && (far - (0.95 - crate::water::FULL)).abs() < 1e-3, "{far}");
+        assert_eq!(sim.world.ice_between(at(0.2, 0.95), at(0.8, 0.9)), None);
     }
 
     #[test]

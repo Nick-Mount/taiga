@@ -181,7 +181,7 @@ impl Animal {
 
     fn is_in_the_open(&self, world: &World, pos: Point) -> bool {
         let (lo, hi) = crate::body::Body { pos, ..self.body() }.cells();
-        cells_between(lo, hi).all(|p| world.at(p).is_some_and(|b| !b.is_solid()))
+        cells_between(lo, hi).all(|p| world.at(p).is_some() && !world.is_firm(p))
     }
 
     /// Whether it can be partly or all out of the water there, as where that drops: it falls into deep enough water.
@@ -598,6 +598,23 @@ mod tests {
                 fish.pos.y - p.y as f32
             );
         }
+    }
+
+    #[test]
+    fn fish_with_their_back_in_the_ice_around_a_ladder_get_out_of_it() {
+        let mut world = made::world(1, 1);
+        world.prepare(0, 0);
+        let p = IVec3::Y * (made::GROUND + 20);
+        for (x, y, z) in (-3..=3).flat_map(|x| (-3..=0).flat_map(move |y| (-3..=3).map(move |z| (x, y, z)))) {
+            world.set(p + IVec3::new(x, y, z), Block::Water);
+        }
+        world.set(p, Block::Ladder);
+        let mut fish = Animal::at(Kind::Perch, p.as_vec3() + Vec3::new(0.5, 0.0, 0.5));
+        fish.pos.y -= fish.size().1 / 2.0 + 0.02;
+        world.freeze(p, Block::Ice);
+        let was = fish.pos.y;
+        (0..60).for_each(|_| drop(fish.swim(&world, Vec3::NEG_Y * 0.5)));
+        assert!(fish.pos.y < was - 0.2, "{} {was}", fish.pos.y);
     }
 
     #[test]
