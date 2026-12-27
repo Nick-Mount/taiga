@@ -1398,6 +1398,9 @@ impl App {
             screen.window.request_redraw();
             // Last, so that the next frame goes by what's pressed until then.
             if let Some(pace) = &mut screen.pace {
+                if !self.keys.is_empty() || !self.buttons.is_empty() {
+                    pace.hold();
+                }
                 pace.wait(&screen.window);
             }
         }
