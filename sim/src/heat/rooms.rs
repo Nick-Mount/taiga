@@ -211,7 +211,7 @@ impl Room {
     }
 
     /// How warm it is after a while with nothing to heat it, by the ground around it and the air that gets in. That may have
-    /// cooled the ground, which is nothing extra either.
+    /// cooled the ground, which is nothing extra either. Ground that's still warmer than it would be is.
     pub(super) fn usual(&self, world: &World, blocks: &Blocks, weather: &Weather) -> f32 {
         let (mut heat, mut loss) = (0.0, 0.0);
         for (p, next, wall, passes) in self.lets_heat_by(world, weather) {
@@ -219,7 +219,10 @@ impl Room {
                 // Ice, hot springs and the water from those are what makes it different from that.
                 Some(block) if block.is_any_ice() || block == Block::HotSpring => world.unheated(weather, p),
                 Some(_) if world.is_wet_at(next) => world.unheated(weather, next) - world.warm_at(next),
-                Some(_) => blocks.at(next).map_or_else(|| world.unheated(weather, next), |t| t - blocks.extra_at(next)),
+                Some(_) => {
+                    let unheated = world.unheated(weather, next);
+                    blocks.at(next).map_or(unheated, |t| unheated.min(t - blocks.extra_at(next)))
+                }
                 None => world.unheated(weather, next),
             };
             heat += passes * temperature;
