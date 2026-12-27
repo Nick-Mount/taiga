@@ -604,11 +604,11 @@ impl Sim {
         let (mut goes, mut mothers) = (is_second(), HashMap::default());
         for young in [false, true] {
             let mut stays = |a: &Animal| {
-                if a.life.tame || a.is_dead() || a.is_young() != young {
+                if a.is_dead() || a.is_young() != young {
                     return true;
                 }
                 let with_her = mothers.get(&a.life.mother).copied().filter(|_| young && a.life.mother > 0);
-                let gone = with_her.unwrap_or_else(|| goes(a.kind));
+                let gone = !a.life.tame && with_her.unwrap_or_else(|| goes(a.kind));
                 if a.life.id > 0 {
                     mothers.insert(a.life.id, gone);
                 }
@@ -1007,6 +1007,9 @@ mod tests {
             one(Kind::Goose, life(2, 0, grown)),
             one(Kind::Goose, life(3, 1, 0.0)),
             one(Kind::Goose, life(4, 2, 0.0)),
+            one(Kind::Goose, Life { tame: true, ..life(5, 0, grown) }),
+            one(Kind::Goose, life(6, 5, 0.0)),
+            one(Kind::Goose, life(7, 5, 0.0)),
         ];
         let place = |i: i32| IVec3::new(i, 70, 0);
         let nest = |mother: u32, tame: &[bool]| {
@@ -1014,11 +1017,17 @@ mod tests {
             nest.eggs = tame.iter().map(|tame| crate::nests::Egg::of(*tame)).collect();
             nest
         };
-        sim.animals.ecology.nests = vec![nest(1, &[false; 2]), nest(2, &[false; 2]), nest(2, &[false, true])];
+        sim.animals.ecology.nests = vec![
+            nest(1, &[false; 2]),
+            nest(2, &[false; 2]),
+            nest(2, &[false, true]),
+            nest(5, &[false]),
+            nest(5, &[false]),
+        ];
         sim.halve_animals();
-        assert_eq!(sim.animals.all.iter().map(|a| a.life.id).collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(sim.animals.all.iter().map(|a| a.life.id).collect::<Vec<_>>(), [1, 3, 5, 6, 7]);
         let left: Vec<_> = sim.animals.ecology.nests.iter().map(|n| (n.mother, n.eggs.len())).collect();
-        assert_eq!(left, [(1, 2), (2, 1)]);
+        assert_eq!(left, [(1, 2), (2, 1), (5, 1), (5, 1)]);
         assert_eq!(sim.animals.ecology.old_nests, [place(2)], "its block goes too");
     }
 
