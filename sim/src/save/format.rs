@@ -369,6 +369,8 @@ saved! {
         rules: u64,
         /// The chunks that were yet to be looked at for where animals can go, by `regions::index`.
         looks: Vec<u32>,
+        /// Whether the land only feeds half as many as it did in older versions of the game: see `Sim::halve_animals`.
+        halved: bool,
     }
     /// The regions in one of the squares that the world is split into, and where animals can go there. Chunks are by their
     /// place in it: in rows from the north.
