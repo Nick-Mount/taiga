@@ -23,8 +23,11 @@ const WATER: (f32, f32) = (0.25, WATER_REACH);
 pub const WATER_REACH: f32 = 24.0;
 /// And for wind in gaps in walls.
 pub const GAPS: usize = 4;
-const GAP: (f32, f32) = (0.24, GAP_REACH);
+const GAP: (f32, f32) = (0.12, GAP_REACH);
 pub const GAP_REACH: f32 = 14.0;
+/// How loud the wind is out in the open: about as loud as a fire nearby in the worst storms, so that other sounds are heard
+/// over it.
+const WIND: f32 = 0.12;
 /// How far from the open air a storm is still heard.
 pub const STORM_REACH: f32 = 48.0;
 /// Frames between changes to how things are heard.
@@ -265,11 +268,11 @@ impl Wind {
             // The strongest storms never let up.
             let howls = gust.max(0.6 * (strength - 1.0));
             let body = (0.22 + 1.0 * strength) * swell;
-            (body, 1.6 * storm * howls * howls, 0.14 * storm * swell)
+            [body, 1.6 * storm * howls * howls, 0.14 * storm * swell].map(|gain| gain * WIND)
         });
         for frame in out {
             for side in 0..2 {
-                let (body, whistle, hiss) = gains[side];
+                let [body, whistle, hiss] = gains[side];
                 let x = self.random.next();
                 let [low, band, _] = self.body[side].split(x);
                 let high = self.hiss[side].split(x)[2];
@@ -509,12 +512,22 @@ mod tests {
     }
 
     #[test]
-    fn storms_are_loud() {
+    fn storms_are_louder_than_calm() {
         let wind = |wind| loudness(Scene { wind, ..quiet() })[0];
         let (calm, storm, worst) = (wind(0.0), wind(1.0), wind(2.0));
-        assert!(calm > 0.001);
+        assert!(calm > 0.0003);
         assert!(storm > 5.0 * calm, "{storm} {calm}");
         assert!(worst > 1.3 * storm, "{worst} {storm}");
+    }
+
+    /// A fire two blocks away is still heard in the hardest gusts of the worst storm.
+    #[test]
+    fn the_wind_drowns_out_nothing() {
+        let [wind, _] = loudness(Scene { wind: 2.0, gust: [1.0; 2], ..quiet() });
+        let mut fires = [None; FIRES];
+        fires[0] = source(IVec3::new(0, 0, -2));
+        let [fire, _] = loudness(Scene { fires, ..quiet() });
+        assert!(wind < 2.5 * fire, "{wind} {fire}");
     }
 
     #[test]

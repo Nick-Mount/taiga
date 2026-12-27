@@ -841,7 +841,7 @@ pub fn loudness(sound: Sound) -> (f32, f32) {
         Sound::Creak(_) => (0.6, 32.0),
         Sound::Door => (0.4, 32.0),
         Sound::Knock => (0.75, 40.0),
-        Sound::Groan => (0.9, 48.0),
+        Sound::Groan => (0.4, 48.0),
         Sound::Pump => (0.35, 24.0),
         Sound::Chuff => (0.3, 40.0),
         Sound::Tear => (0.6, 16.0),
