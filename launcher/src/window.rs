@@ -1,6 +1,8 @@
 //! The launcher's window, or a picture of it.
 
 use crate::app::App;
+#[cfg(target_os = "linux")]
+use crate::applications;
 use egui::{Context, FullOutput, RawInput, ViewportId};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -70,6 +72,10 @@ impl Launcher {
             .with_window_icon(Icon::from_rgba(icon.into_raw(), width, height).ok())
             .with_inner_size(LogicalSize::new(SIZE[0], SIZE[1]))
             .with_min_inner_size(LogicalSize::new(LEAST_SIZE[0], LEAST_SIZE[1]));
+        // The desktop finds the application, and its icon, by this name. It counts on Wayland, too.
+        #[cfg(target_os = "linux")]
+        let look =
+            winit::platform::x11::WindowAttributesExtX11::with_name(look, applications::NAME, applications::NAME);
         let window = Arc::new(events.create_window(look).map_err(|error| error.to_string())?);
         let display = Box::new(events.owned_display_handle());
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(display));
