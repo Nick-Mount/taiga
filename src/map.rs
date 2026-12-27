@@ -140,7 +140,9 @@ fn sheets_of((min, max): Seen, level: u8) -> Vec<SheetPlace> {
     // Those at the seam have cells from both sides of it, which are in two different ones.
     let mut places = Vec::new();
     for corner in all.iter().map(|p| *p * SHEET) {
-        for (x, z) in [(0, 0), (SHEET - 1, 0), (0, SHEET - 1), (SHEET - 1, SHEET - 1)] {
+        // At the seam, one can be as narrow as 16 cells, and be between two others.
+        let along = [0, 16, 32, 48, SHEET - 1];
+        for (x, z) in along.into_iter().flat_map(|z| along.map(|x| (x, z))) {
             let place = SheetPlace::of(level, wrap_cell(corner.x + x, width), wrap_cell(corner.y + z, width));
             if !places.contains(&place) {
                 places.push(place);
@@ -1641,14 +1643,16 @@ mod tests {
 
     #[test]
     fn there_are_sheets_for_all_that_is_seen_also_at_the_seam() {
-        for (middle, size) in [(Vec2::ZERO, 1600.0), (Vec2::new(15_990.0, -15_700.0), 1600.0), (Vec2::splat(9e3), 6e4)]
-        {
+        let seam = Vec2::new(15_990.0, -15_990.0);
+        let sizes = [1600.0, 4000.0, 8000.0, 16_000.0, 6e4];
+        let at_seam = sizes.into_iter().flat_map(|size| [(seam, size), (-seam, size)]);
+        for (middle, size) in [(Vec2::ZERO, 1600.0), (Vec2::splat(9e3), 6e4)].into_iter().chain(at_seam) {
             let seen = (middle - size / 2.0, middle + size / 2.0);
             let area = Drawn::around(seen);
             let sheets = sheets_of(seen, area.level());
             let half = (size / 2.0).min(AROUND as f32 / 2.0 - 1.0);
-            for (x, z) in (0..=40).flat_map(|x| (0..=40).map(move |z| (x, z))) {
-                let p = middle + (Vec2::new(x as f32, z as f32) / 20.0 - 1.0) * half;
+            for (x, z) in (0..=200).flat_map(|x| (0..=200).map(move |z| (x, z))) {
+                let p = middle + (Vec2::new(x as f32, z as f32) / 100.0 - 1.0) * half;
                 let cell = (p / area.texel as f32).floor().as_ivec2();
                 let cell = cell.map(|v| wrap_cell(v, area.texel));
                 assert!(sheets.contains(&SheetPlace::of(area.level(), cell.x, cell.y)), "{p}");
