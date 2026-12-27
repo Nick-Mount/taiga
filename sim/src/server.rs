@@ -749,7 +749,7 @@ impl Server {
         let took = start.elapsed();
         metrics::TICK.add(took);
         metrics::LATE.add(u64::from(is_late(took)));
-        metrics::ANIMALS_NOW.set(self.sim.animals.all.len() as u64);
+        metrics::count_animals(&self.sim.animals.all);
         metrics::CHUNKS_LOADED.set(self.sim.world.chunks.count() as u64);
         if let Some(tell) = self.tells_ticks {
             self.took.add(took);
