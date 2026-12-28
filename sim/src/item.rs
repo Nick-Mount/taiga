@@ -362,6 +362,18 @@ impl Item {
         }
     }
 
+    /// How much it insulates when it's worn, compared to all of the best clothes together, 0 to 1.
+    pub fn insulation(self) -> f32 {
+        self.insulates() / FUR_CLOTHES.iter().map(|c| c.insulates()).sum::<f32>()
+    }
+
+    /// How much of what hits whoever wears it it keeps off, compared to the best armor, 0 to 1.
+    pub fn protection(self) -> f32 {
+        let keeps_off = |metal: Metal| 1.0 - Item::Armor(metal).lets_through();
+        let best = Metal::ALL.into_iter().map(keeps_off).fold(0.0, f32::max);
+        if let Item::Armor(metal) = self { keeps_off(metal) / best } else { 0.0 }
+    }
+
     /// How often it can be used before it's worn out, if it's a tool, a torch, a candle, armor or clothes.
     pub fn durability(self) -> Option<u32> {
         match self {
@@ -689,6 +701,11 @@ impl Inventory {
     pub fn condition_in(&self, slot: usize) -> Option<f32> {
         let durability = self.slots[slot]?.0.durability()?;
         Some(1.0 - self.worn[slot] as f32 / durability as f32)
+    }
+
+    /// How much more what's in a slot can be used, as in `Item::durability`.
+    pub fn uses_left_in(&self, slot: usize) -> Option<u32> {
+        Some(self.slots[slot]?.0.durability()?.saturating_sub(self.worn[slot]))
     }
 
     /// How often the tool that's being used has been.
@@ -1072,14 +1089,12 @@ impl Inventory {
 
     /// How much what's worn insulates, compared to the best clothes, 0 to 1.
     pub fn insulation(&self) -> f32 {
-        (1.0 - self.heat_lost()) / FUR_CLOTHES.iter().map(|c| c.insulates()).sum::<f32>()
+        self.slots[CLOTHES_FROM..ARMOR].iter().flatten().map(|s| s.0.insulation()).sum()
     }
 
     /// How much of what hits the player the armor that's worn keeps off, compared to the best armor, 0 to 1.
     pub fn protection(&self) -> f32 {
-        let keeps_off = |armor: Item| 1.0 - armor.lets_through();
-        let best = Metal::ALL.into_iter().map(|m| keeps_off(Item::Armor(m))).fold(0.0, f32::max);
-        self.slots[ARMOR].map_or(0.0, |(armor, _)| keeps_off(armor) / best)
+        self.slots[ARMOR].map_or(0.0, |(armor, _)| armor.protection())
     }
 
     /// Wear clothes for a second. Returns whether any wore out.
@@ -1701,6 +1716,16 @@ const SIMPLE: &[Recipe] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_best_of_what_is_worn_adds_up_to_all_there_is() {
+        let insulation = |set: [Item; 4]| set.into_iter().map(Item::insulation).sum::<f32>();
+        assert!((insulation(FUR_CLOTHES) - 1.0).abs() < 0.001);
+        assert!(insulation(LINEN_CLOTHES) < insulation(CLOTHES) && insulation(CLOTHES) < 1.0);
+        assert_eq!(Metal::ALL.map(|m| Item::Armor(m).protection()).into_iter().fold(0.0, f32::max), 1.0);
+        // Metal ones are sharp, which is no protection.
+        assert_eq!(Item::Tool(Tool::Sword, Metal::Steel).protection(), 0.0);
+    }
 
     #[test]
     fn only_the_stack_is_taken_from() {

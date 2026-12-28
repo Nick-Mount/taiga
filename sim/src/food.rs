@@ -234,6 +234,12 @@ impl Batch {
         self.count = count;
     }
 
+    /// How long until it has gone bad, in seconds, if it stays as warm as this. That's infinite if it's frozen, or no food.
+    pub fn lasts(self, item: Item, temperature: f32) -> f32 {
+        let speed = spoiling(temperature);
+        item.keeps().filter(|_| speed > 0.0).map_or(f32::INFINITY, |keeps| keeps * (1.0 - self.rot) / speed)
+    }
+
     /// Let it lie for a while.
     pub(crate) fn spoil(&mut self, item: Item, temperature: f32, dt: f32) {
         if let Some(keeps) = item.keeps() {
@@ -1019,6 +1025,19 @@ mod tests {
         let planks = Item::Block(Block::Planks);
         assert_eq!([Block::Crate, Block::StoneCrate].map(|b| stored(b, &[(planks, 100)]).1), [40, 48]);
         assert_eq!(stored(Block::Rack, &[(RAW, RACK_HOLDS + 3)]), (RAW, RACK_HOLDS));
+    }
+
+    #[test]
+    fn food_lasts_as_long_as_it_says() {
+        let half = Batch { rot: 0.5, count: 1 };
+        for temperature in [WARM, WARM / 3.0] {
+            let (mut early, mut late) = (half, half);
+            let lasts = half.lasts(RAW, temperature);
+            early.spoil(RAW, temperature, lasts * 0.99);
+            late.spoil(RAW, temperature, lasts * 1.01);
+            assert!(early.rot < 1.0 && late.rot >= 1.0, "at {temperature} degrees");
+        }
+        assert_eq!(half.lasts(RAW, 0.0), f32::INFINITY);
     }
 
     #[test]

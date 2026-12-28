@@ -201,6 +201,7 @@ pub use item::{
 };
 pub use key::{Key, Me, keep_secret};
 pub use land::Land;
+pub use load::HEAVIEST;
 pub use meat::{Cure, Meat, Piece};
 pub use metal::{Metal, Tool};
 pub use milk::Vessel;

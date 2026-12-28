@@ -966,6 +966,23 @@ mod tests {
     }
 
     #[test]
+    fn clients_know_how_warm_an_open_chest_is_underground() {
+        let mut sim = calm();
+        let feet = sim.player.pos.floor().as_ivec3() - IVec3::Y * 12;
+        fill(&mut sim, feet, (-1, 0, -2), (1, 2, 1), |_| Block::Air);
+        sim.player.pos = Point::from(feet.as_vec3() + Vec3::new(0.5, 0.0, 0.5));
+        sim.player.previous_pos = sim.player.pos;
+        let chest = feet - IVec3::Z * 2;
+        sim.world.set(chest, Block::Chest);
+        sim.player.look_at(chest.as_vec3() + 0.5);
+        let mut test = Test::new(sim);
+        test.tick(Input::default());
+        test.tick(Input { use_held: true, ..Input::default() });
+        let warm = [&test.server.sim, &test.seen.sim, &test.far.sim].map(Sim::chest_temperature);
+        assert!(warm[0].is_some() && warm == [warm[0]; 3], "{warm:?}");
+    }
+
+    #[test]
     fn sitting_down_in_a_boat_faces_its_front() {
         let mut sim = calm();
         let middle = sim.player.pos.floor().as_ivec3();

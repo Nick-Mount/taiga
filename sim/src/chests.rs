@@ -91,6 +91,18 @@ impl Sim {
         inventory
     }
 
+    /// How warm it is in the open chest.
+    pub fn chest_temperature(&self) -> Option<f32> {
+        let open = self.open_chest?;
+        let p = match open {
+            OpenChest::At(p) => p,
+            OpenChest::On(i, _) => self.sleds.get(i)?.cell(),
+        };
+        let mut room = self.look_in(open).and_then(|chest| chest.room);
+        let fires: Vec<_> = self.all_fires().filter(Fire::is_big).collect();
+        Some(temperature(&mut room, p, None, &self.world, &self.heat, &fires, &self.weather()))
+    }
+
     /// The weight of what fits in it.
     fn holds(&self, open: OpenChest) -> f32 {
         match open {
