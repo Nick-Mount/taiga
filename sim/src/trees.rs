@@ -4,6 +4,7 @@ use crate::chunk::{HEIGHT, SIZE};
 use crate::generate::Tree;
 use crate::noise::{hash, place_hash, place_hash01};
 use crate::players::chunks_from;
+use crate::saplings::blocks_of;
 use crate::torus::settle_chunk;
 use crate::{Block, ChunkPos, DAY, FLAT_SIDES, Flat, Sim, TICK, TICK_RATE, World};
 use glam::{IVec2, IVec3};
@@ -36,7 +37,7 @@ impl Block {
 
 impl World {
     /// Where a stick that comes off a tree in this column lands.
-    fn under_tree(&self, x: i32, z: i32) -> Option<IVec3> {
+    pub(crate) fn under_tree(&self, x: i32, z: i32) -> Option<IVec3> {
         let mut p = IVec3::new(x, HEIGHT - 1, z);
         let mut tree = false;
         loop {
@@ -45,7 +46,8 @@ impl World {
             tree |= leaves(p);
             let passes = block == Block::Air || leaves(p) || (block.is_snow() && leaves(p - IVec3::Y));
             if !passes || p.y == 0 {
-                let lands = tree && block.holds_sticks() && !block.is_log();
+                // Roots are too low for what lies in the cell over them.
+                let lands = tree && block.holds_sticks() && !block.is_log() && !block.is_roots();
                 let above = p + IVec3::Y;
                 return (lands && self.at(above) == Some(Block::Air)).then_some(above);
             }
@@ -95,10 +97,11 @@ impl World {
 
     /// Have a whole tree be gone.
     pub(crate) fn take_away(&mut self, tree: &Tree) {
-        let logs = tree.column();
+        let all = blocks_of(self.land.tree_seed(), tree);
+        let logs = all.into_iter().filter(|(_, block)| block.is_log() || block.is_roots()).map(|(p, _)| p);
         let cells: Vec<_> = logs.chain(self.leaves_of(tree)).collect();
         for p in cells {
-            if self.at(p).is_some_and(|b| b.is_log() || b.is_leaves()) {
+            if self.at(p).is_some_and(|b| b.is_log() || b.is_leaves() || b.is_roots()) {
                 self.set(p, self.left_without(p));
                 // The snow on its branches.
                 if self.at(p + IVec3::Y).is_some_and(Block::is_snow) {
