@@ -4,9 +4,10 @@
 use crate::hud::{
     self, CELL, GRAY, GREEN, LETTER, Layout, PANEL, POINTED_AT, Painter, RED, SLOT, WHITE, YELLOW, is_in,
 };
-use crate::scenes::{self, Scene};
+use crate::scenes::{self, SMALL, Scene};
 use glam::Vec2;
 use taiga_sim::methods::{METHODS, Method};
+use taiga_sim::sources;
 use taiga_sim::wood::Wood;
 use taiga_sim::{Block, Group, HOTBAR, Inventory, Item, Need, RECIPES, Sim};
 
@@ -26,18 +27,20 @@ pub struct Book {
     scrolled: usize,
 }
 
-/// Something that can be made.
+/// Something that can be made, or found.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Entry {
     /// One of `RECIPES`.
     Recipe(usize),
     /// One of `METHODS`.
     Method(usize),
+    /// Nobody can make it. It's only there if it's searched for.
+    Found(Item),
 }
 
 impl Entry {
-    /// Metal tools and armor come last, as there are many, and it takes long to get there.
-    fn all() -> impl Iterator<Item = Self> {
+    /// All that's made. Metal tools and armor come last, as there are many, and it takes long to get there.
+    pub fn all() -> impl Iterator<Item = Self> {
         let recipes = |metal: bool| {
             let is_listed = move |i: &usize| matches!(RECIPES[*i].makes.0, Item::Tool(..) | Item::Armor(_)) == metal;
             (0..RECIPES.len()).filter(is_listed).map(Entry::Recipe)
@@ -45,30 +48,33 @@ impl Entry {
         recipes(false).chain((0..METHODS.len()).map(Entry::Method)).chain(recipes(true))
     }
 
-    fn group(self) -> Group {
+    fn group(self) -> Option<Group> {
         match self {
-            Entry::Recipe(i) => RECIPES[i].group,
-            Entry::Method(i) => METHODS[i].group,
+            Entry::Recipe(i) => Some(RECIPES[i].group),
+            Entry::Method(i) => Some(METHODS[i].group),
+            Entry::Found(_) => None,
         }
     }
 
-    fn makes(self) -> (Item, u32) {
+    pub fn makes(self) -> (Item, u32) {
         match self {
             Entry::Recipe(i) => RECIPES[i].makes,
             Entry::Method(i) => METHODS[i].makes(),
+            Entry::Found(item) => (item, 1),
         }
     }
 
     /// Whether it's of other wood than spruce for the look of it.
-    fn is_of_other_wood(self) -> bool {
+    pub fn is_of_other_wood(self) -> bool {
         let Item::Block(block) = self.makes().0 else { return false };
         block.wood().is_some_and(|wood| wood != Wood::Spruce) && !block.is_planks()
     }
 
-    fn needs(self) -> &'static [(Need, u32)] {
+    pub fn needs(self) -> &'static [(Need, u32)] {
         match self {
             Entry::Recipe(i) => RECIPES[i].needs,
             Entry::Method(i) => &METHODS[i].needs,
+            Entry::Found(_) => &[],
         }
     }
 }
@@ -97,8 +103,10 @@ const ICON: f32 = 14.0;
 const MAX_SEARCH: usize = 20;
 const SEARCH_SHOWS: usize = 7;
 const SEARCH: Vec2 = Vec2::new((SEARCH_SHOWS + 1) as f32 * LETTER + 8.0, 18.0);
-/// How wide an arrow is, with the gaps beside it.
-const ARROW: f32 = 18.0;
+/// How big an arrow is, with the gaps beside it.
+pub const ARROW: Vec2 = Vec2::new(18.0, 7.0);
+/// The most letters in a line about where something is found.
+const FOUND_LETTERS: usize = 36;
 
 fn icon(group: Group) -> Item {
     match group {
@@ -163,12 +171,12 @@ impl Book {
         let is_listed = |entry: &Entry| {
             let has_wood = || !entry.is_of_other_wood() || self.of_wood.contains(entry);
             let found = match search.as_str() {
-                "" => entry.group() == self.group && has_wood(),
+                "" => entry.group() == Some(self.group) && has_wood(),
                 search => entry.makes().0.name().contains(search),
             };
             found && (!self.only_makeable || self.makeable.contains(entry))
         };
-        Entry::all().filter(is_listed).collect()
+        Entry::all().chain(sources::found_items().map(Entry::Found)).filter(is_listed).collect()
     }
 
     /// Notice what there's enough for now. Not while a recipe is pointed at, or making the last of it would put another
@@ -244,7 +252,7 @@ impl Book {
                 self.only_makeable = !self.only_makeable;
                 self.scrolled = 0;
             }
-            Spot::Search | Spot::Entry(Entry::Method(_)) => {}
+            Spot::Search | Spot::Entry(Entry::Method(_) | Entry::Found(_)) => {}
             Spot::Entry(Entry::Recipe(i)) => return Some(i),
         }
         None
@@ -361,16 +369,22 @@ impl Book {
         let icons = |need: &Need| need.items().len() as f32 * ICON + 6.0;
         let widths = needs.iter().map(|n| icons(&n.0) + text(n).len() as f32 * LETTER);
         let steps = if let Entry::Method(i) = entry { steps(&METHODS[i]) } else { Vec::new() };
+        let found = if let Entry::Found(item) = entry { sources::found(item) } else { None };
+        let found = hud::wrapped(found.unwrap_or_default(), FOUND_LETTERS);
         let steps_size = steps.iter().map(Step::size).fold(Vec2::ZERO, |a, b| Vec2::new(a.x + b.x, a.y.max(b.y)));
-        let letters = title.len().max(fills.as_ref().map_or(0, String::len));
+        let found_wide = found.iter().map(String::len).max().unwrap_or(0);
+        let letters = title.len().max(fills.as_ref().map_or(0, String::len)).max(found_wide);
         let width = widths.fold(steps_size.x.max(letters as f32 * LETTER), f32::max);
         let top = if fills.is_some() { 32.0 } else { 19.0 };
         let below = if steps.is_empty() { top } else { top + steps_size.y + 5.0 };
-        let size = Vec2::new(width + 12.0, below + 3.0 + needs.len() as f32 * 17.0);
+        let size = Vec2::new(width + 12.0, below + 3.0 + needs.len() as f32 * 17.0 + found.len() as f32 * 12.0);
         let at = hud::tip(ui, layout, cursor, size);
         ui.text(at.x + 6.0, at.y + 6.0, &title, WHITE);
         if let Some(fills) = fills {
             ui.text(at.x + 6.0, at.y + 19.0, &fills, GREEN);
+        }
+        for (row, line) in found.iter().enumerate() {
+            ui.text(at.x + 6.0, at.y + top + 1.0 + row as f32 * 12.0, line, GRAY);
         }
         let mut left = at.x + 6.0;
         for step in &steps {
@@ -408,8 +422,8 @@ impl Step {
     fn size(&self) -> Vec2 {
         match self {
             Step::Item(..) => Vec2::splat(SLOT),
-            Step::Arrow => Vec2::new(ARROW, 7.0),
-            Step::Scene(scene) => scene.size(),
+            Step::Arrow => ARROW,
+            Step::Scene(scene) => scene.size(SMALL),
         }
     }
 
@@ -421,15 +435,18 @@ impl Step {
                     hud::amount(ui, at + Vec2::new(0.0, 16.0), count, WHITE);
                 }
             }
-            Step::Arrow => {
-                ui.rect(at.x + 4.0, at.y + 3.0, 10.0, 1.0, WHITE);
-                for i in 1..4 {
-                    let i = i as f32;
-                    ui.rect(at.x + 13.0 - i, at.y + 3.0 - i, 1.0, 2.0 * i + 1.0, WHITE);
-                }
-            }
-            Step::Scene(scene) => scene.paint(ui, at),
+            Step::Arrow => arrow(ui, at),
+            Step::Scene(scene) => scene.paint(ui, at, SMALL, None),
         }
+    }
+}
+
+/// To the right.
+pub fn arrow(ui: &mut Painter, at: Vec2) {
+    ui.rect(at.x + 4.0, at.y + 3.0, 10.0, 1.0, WHITE);
+    for i in 1..4 {
+        let i = i as f32;
+        ui.rect(at.x + 13.0 - i, at.y + 3.0 - i, 1.0, 2.0 * i + 1.0, WHITE);
     }
 }
 
@@ -488,7 +505,7 @@ mod tests {
         let names = |book: &Book| book.listed().iter().map(|e| e.makes().0.name()).collect::<Vec<_>>();
         for group in Group::ALL {
             book.group = group;
-            assert!(!names(&book).is_empty() && book.listed().iter().all(|e| e.group() == group));
+            assert!(!names(&book).is_empty() && book.listed().iter().all(|e| e.group() == Some(group)));
             book.search.clear();
             assert!(book.type_in("BE") && book.type_in("d"));
             assert_eq!(names(&book), ["bed", "small animal bed", "large animal bed"]);
@@ -497,6 +514,17 @@ mod tests {
             book.erase();
         }
         assert!(!book.type_in("\u{1b}"));
+    }
+
+    #[test]
+    fn what_nobody_makes_is_there_only_if_it_is_searched_for() {
+        let mut book = Book::default();
+        let salt = Entry::Found(Item::Salt);
+        assert!(Group::ALL.into_iter().all(|group| !Book { group, ..Book::default() }.listed().contains(&salt)));
+        assert!(book.type_in("salt") && book.listed().contains(&salt));
+        book.update(&Inventory::default(), &Layout::new((1280, 720)), Vec2::ZERO);
+        book.only_makeable = true;
+        assert!(!book.listed().contains(&salt));
     }
 
     #[test]

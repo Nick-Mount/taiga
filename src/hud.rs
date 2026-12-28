@@ -1,6 +1,6 @@
 //! What's drawn over the world: how the player is doing, what they carry, and the inventory.
 
-use crate::book::Book;
+use crate::book::{self, Book};
 use crate::chat::Chat;
 use crate::clicks::Clicks;
 use crate::command::Command;
@@ -12,6 +12,7 @@ use crate::models::Model;
 use crate::perspective::Viewpoint;
 use crate::signs::Writing;
 use crate::textures;
+use crate::viewer::{Side, Viewer};
 use glam::{IVec2, IVec3, Mat3, Mat4, Vec2, Vec3, Vec4};
 use taiga_sim::character::LONGEST_NAME;
 use taiga_sim::climate::year_and_day;
@@ -106,6 +107,31 @@ pub struct Open {
     pub clicks: Clicks,
     /// Whether it's open because of a chest, as in `Sim::open_chest`, which is there instead of the recipe book.
     pub chest: bool,
+    /// Over all of it, if it's open.
+    pub viewer: Viewer,
+}
+
+impl Open {
+    /// Look up what's pointed at: in the viewer, a slot, or the recipe book. In the viewer, if that's nothing, it's what's
+    /// shown already.
+    pub fn look_up(&mut self, inventory: &Inventory, layout: &Layout, side: Side) {
+        if self.viewer.is_open() {
+            return match self.viewer.item_at(layout, self.cursor) {
+                Some(item) => self.viewer.open(item, side),
+                None => self.viewer.turn(side),
+            };
+        }
+        let in_slot = || layout.slot_at(self.cursor).and_then(|i| inventory.at(i)).map(|slot| slot.0);
+        let in_book = || match self.book.at(layout, self.cursor).filter(|_| !layout.chest)? {
+            book::Spot::Entry(entry) => Some(entry.makes().0),
+            _ => None,
+        };
+        // Something is being moved.
+        let is_free = inventory.on_cursor().is_none();
+        if let Some(item) = in_slot().or_else(in_book).filter(|_| is_free) {
+            self.viewer.open(item, side);
+        }
+    }
 }
 
 pub type Color = [u8; 4];
@@ -247,6 +273,21 @@ impl Painter {
         self.rect(x - 4.0, y - 3.0, width + 8.0, LETTER + 6.0, SHADE);
         self.text(x, y, text, color);
     }
+}
+
+/// Text in lines of up to so many letters.
+pub fn wrapped(text: &str, letters: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut().filter(|line| line.chars().count() + 1 + word.chars().count() <= letters) {
+            Some(line) => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            None => lines.push(word.into()),
+        }
+    }
+    lines
 }
 
 /// The pixels of a letter, of which those in a row are one: how far right and down that begins, and how long it is.
@@ -932,7 +973,7 @@ fn slot(ui: &mut Painter, seen: &Inventory, layout: &Layout, i: usize, open: Opt
     if selected {
         ui.rect(at.x - 1.0, at.y - 1.0, SLOT, SLOT, YELLOW);
     }
-    let pointed_at = open.is_some_and(|o| layout.slot_at(o.cursor) == Some(i));
+    let pointed_at = open.is_some_and(|o| !o.viewer.is_open() && layout.slot_at(o.cursor) == Some(i));
     let color = match () {
         _ if pointed_at => POINTED_AT,
         _ if selected => [40, 44, 48, 255],
@@ -982,7 +1023,7 @@ fn chest(ui: &mut Painter, seen: &Inventory, layout: &Layout, open: &Open) {
 /// The recipe book or the open chest, the slots above the hotbar, what the player wears, and what's being moved.
 fn inventory(ui: &mut Painter, sim: &Sim, seen: &Inventory, layout: &Layout, open: &Open) {
     let is_free = sim.inventory.on_cursor().is_none();
-    let pointed_at = open.book.at(layout, open.cursor).filter(|_| is_free && !layout.chest);
+    let pointed_at = open.book.at(layout, open.cursor).filter(|_| is_free && !layout.chest && !open.viewer.is_open());
     if layout.chest {
         chest(ui, seen, layout, open);
     } else {
@@ -996,6 +1037,9 @@ fn inventory(ui: &mut Painter, sim: &Sim, seen: &Inventory, layout: &Layout, ope
         slot(ui, seen, layout, i, Some(open));
     }
     clothes(ui, &sim.character, seen, layout, open);
+    if open.viewer.is_open() {
+        return open.viewer.paint(ui, layout, open.cursor);
+    }
     if sim.inventory.on_cursor().is_some() {
         // The cursor is on the middle of its picture.
         let at = (open.cursor / layout.scale).round() - Vec2::new(12.0, 10.0);
@@ -1047,6 +1091,26 @@ mod tests {
     #[test]
     fn time_is_counted_down_in_minutes_and_seconds() {
         assert_eq!([600, 599, 65, 9].map(countdown), ["10:00", "9:59", "1:05", "0:09"]);
+    }
+
+    #[test]
+    fn text_is_wrapped_between_words() {
+        assert_eq!(wrapped("a bb ccc dddddd", 4), ["a bb", "ccc", "dddddd"]);
+        assert!(wrapped("", 4).is_empty());
+    }
+
+    #[test]
+    fn what_is_in_a_slot_is_looked_up_unless_something_is_being_moved() {
+        let layout = Layout::new((1280, 800));
+        let mut inventory = Inventory::default();
+        inventory.add(Item::Salt, 2);
+        let mut open = Open { cursor: (layout.slot(0) + 5.0) * layout.scale, ..Open::default() };
+        inventory.lift(0, true);
+        open.look_up(&inventory, &layout, Side::Ways);
+        assert!(!open.viewer.is_open());
+        inventory.put_down(0, false);
+        open.look_up(&inventory, &layout, Side::Ways);
+        assert!(open.viewer.is_open());
     }
 
     #[test]

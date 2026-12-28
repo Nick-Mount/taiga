@@ -21,6 +21,7 @@ use crate::settings::{self, Identity, Settings};
 use crate::sight::Sight;
 use crate::signs::Writing;
 use crate::trial::{self, Trial};
+use crate::viewer::Side;
 use glam::{IVec3, Vec2};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1086,7 +1087,9 @@ impl App {
         let layout = self.layout();
         match &mut self.mode {
             hud::Screen::Inventory(open) => {
-                if let Some(layout) = layout.filter(|l| !l.chest) {
+                if let Some(layout) = layout.as_ref().filter(|_| open.viewer.is_open()) {
+                    open.viewer.scroll(layout, by);
+                } else if let Some(layout) = layout.filter(|l| !l.chest) {
                     open.book.scroll(&layout, by);
                 }
             }
@@ -1216,6 +1219,12 @@ impl App {
     fn click_inventory(&mut self, button: Button, pressed: bool) {
         let layout = self.layout();
         let (hud::Screen::Inventory(open), Some(layout)) = (&mut self.mode, layout) else { return };
+        if open.viewer.is_open() {
+            if pressed {
+                open.viewer.click(&layout, open.cursor, button == Button::Right);
+            }
+            return;
+        }
         let slot = layout.slot_at(open.cursor);
         if !pressed {
             // Clicking outside throws what the cursor holds: all of it, or with the right button, one.
@@ -1236,6 +1245,26 @@ impl App {
             && let Some(recipe) = open.book.click(&layout, open.cursor)
         {
             self.client.act(Action::Move(Move::Craft { recipe, all: shift }));
+        }
+    }
+
+    /// Look up what's pointed at in the open inventory.
+    fn look_up(&mut self, side: Side) {
+        let layout = self.layout();
+        if let (hud::Screen::Inventory(open), Some(layout)) = (&mut self.mode, layout) {
+            open.look_up(&self.client.inventory_and_chest(), &layout, side);
+        }
+    }
+
+    /// A key while the recipe viewer is open, which covers all else.
+    fn key_in_viewer(&mut self, key: KeyCode) {
+        let hud::Screen::Inventory(open) = &mut self.mode else { return };
+        match key {
+            KeyCode::Escape | KeyCode::KeyE => open.viewer.close(),
+            KeyCode::Backspace => open.viewer.back(),
+            KeyCode::KeyR => self.look_up(Side::Ways),
+            KeyCode::KeyU => self.look_up(Side::Uses),
+            _ => {}
         }
     }
 
@@ -1570,6 +1599,9 @@ impl App {
             KeyCode::Digit9,
             KeyCode::Digit0,
         ];
+        if matches!(&self.mode, hud::Screen::Inventory(open) if open.viewer.is_open()) {
+            return self.key_in_viewer(key);
+        }
         let open = matches!(self.mode, hud::Screen::Inventory(_));
         let on_map = matches!(self.mode, hud::Screen::Map(_));
         let spectates = self.client.player.is_spectating();
@@ -1591,6 +1623,8 @@ impl App {
             KeyCode::Enter | KeyCode::NumpadEnter if !open => self.open_chat(),
             KeyCode::KeyT => self.toggle_sight(Sight::Thermal),
             KeyCode::KeyG => self.toggle_sight(Sight::Stress),
+            KeyCode::KeyR if open => self.look_up(Side::Ways),
+            KeyCode::KeyU if open => self.look_up(Side::Uses),
             KeyCode::KeyR => self.toggle_sight(Sight::Flow),
             KeyCode::F5 => {
                 if let Some(Screen { renderer, .. }) = &mut self.screen {

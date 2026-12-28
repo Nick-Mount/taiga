@@ -341,7 +341,7 @@ pub(crate) struct Button {
 }
 
 /// Seconds to dig a block, by hand, which may be forever, and the tool that helps and how long it takes with one of stone.
-fn dig_time(block: Block) -> (f32, Option<(Tool, f32)>) {
+pub(crate) fn dig_time(block: Block) -> (f32, Option<(Tool, f32)>) {
     let block = block.in_spruce();
     let wooden = (1.0, Some((Tool::Axe, 0.35)));
     match block {
@@ -405,7 +405,7 @@ fn wears_tools(block: Block) -> bool {
 }
 
 /// What a block gives. `now` is the tick it breaks in: with leaves it's by chance each time, not by where they are.
-fn drops(block: Block, p: IVec3, now: u32) -> Vec<(Item, u32)> {
+pub(crate) fn drops(block: Block, p: IVec3, now: u32) -> Vec<(Item, u32)> {
     let half = |salt| u32::from(place_hash(salt, p.x, p.z).is_multiple_of(2));
     let third = || u32::from(place_hash(p.y as u32, p.x, p.z).is_multiple_of(3));
     let twig = || u32::from(place_hash(now ^ (p.y as u32) << 20, p.x, p.z).is_multiple_of(3));

@@ -75,6 +75,7 @@ mod textures;
 mod thermal;
 mod trial;
 mod turning;
+mod viewer;
 mod walker;
 mod workers;
 
