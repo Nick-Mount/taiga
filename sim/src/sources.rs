@@ -148,7 +148,7 @@ pub fn found(item: Item) -> Option<&'static str> {
         Item::Rock => "Pebbles lie on open ground, most of them on gravel.",
         Item::Fiber => "Cut from grass, flowers and shrubs, and from the webs of cave spiders.",
         Item::Reeds => "They stand in patches on soft ground at the water's edge.",
-        Item::BirchBark => "Use the foot of a birch to peel it off. It grows back.",
+        Item::BirchBark => "Peel it off the foot of a birch with the right button. It grows back.",
         Item::Mushroom => "They grow on the forest floor, and on the ground of dark caves.",
         Item::Berries(Berry::Blueberry) => "They ripen on bushes that grow in moss.",
         Item::Berries(Berry::Lingonberry) => "They ripen on bushes that grow in lichen, on dry ground.",

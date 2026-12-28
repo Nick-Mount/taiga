@@ -166,6 +166,7 @@ mod trees;
 pub mod turning;
 mod turns;
 mod twigs;
+pub mod uses;
 mod veins;
 pub mod vitals;
 pub mod walker;

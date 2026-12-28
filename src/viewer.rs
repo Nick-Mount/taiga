@@ -7,7 +7,7 @@ use crate::scenes::{self, Frame, LARGE, SOURCE, Scene};
 use glam::Vec2;
 use taiga_sim::methods::{METHODS, Way};
 use taiga_sim::sources::{self, Source};
-use taiga_sim::{Block, Item, Need};
+use taiga_sim::{Block, Item, Need, uses};
 
 /// What's shown of an item.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -38,6 +38,8 @@ pub struct Viewer {
 /// One way to get something, or one use of it.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Row {
+    /// What it does by itself.
+    Does,
     Found,
     Made(Entry),
     Sown,
@@ -171,13 +173,15 @@ fn rows(item: Item, side: Side) -> Vec<Row> {
             let sown = sources::harvest(item).map(|_| Row::Sown);
             let fuel = [item.fuel().map(|_| Row::Fuel), item.engine_fuel().map(|_| Row::EngineFuel)];
             let made = made.filter(|entry| takes(entry) && !is_repeated(entry)).map(Row::Made);
-            made.chain(sown).chain(fuel.into_iter().flatten()).collect()
+            let does = uses::does(item).map(|_| Row::Does);
+            does.into_iter().chain(made).chain(sown).chain(fuel.into_iter().flatten()).collect()
         }
     }
 }
 
 fn heading(row: Row) -> &'static str {
     match row {
+        Row::Does => "What it does",
         Row::Found => "In the world",
         Row::Sown => "Sown on tilled soil",
         Row::Fuel => "In a campfire",
@@ -222,6 +226,7 @@ fn lay_out(row: Row, item: Item, wide: f32) -> (Vec<(Vec2, Part)>, f32) {
         }
     };
     match row {
+        Row::Does => add_text(&mut out, &mut top, uses::does(item).unwrap_or_default()),
         Row::Found => {
             let across = ((wide - 2.0 * INSET) / CELL_OF) as usize;
             let all = sources::sources(item);
