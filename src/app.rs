@@ -1494,7 +1494,7 @@ impl App {
         let layout = self.layout();
         if let (hud::Screen::Inventory(open), Some(layout)) = (&mut self.mode, layout) {
             open.book.update(&self.client.inventory, &layout, open.cursor);
-            open.numbers = self.modifiers.shift_key();
+            open.numbers = self.presses.with_shift();
         }
         let lists_players = self.lists_players();
         self.lap(Some(Part::Rest));

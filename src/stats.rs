@@ -5,7 +5,7 @@ use crate::hud::{self, AGE_BAR, LETTER, PIP, PIPS, Painter, WHITE};
 use crate::textures::{self, Symbol, symbol};
 use glam::Vec2;
 use taiga_sim::food::Batch;
-use taiga_sim::{DAY, HEAVIEST, Item, Metal, heat};
+use taiga_sim::{DAY, HEAVIEST, Item, Metal, heat, worn_in};
 
 /// How high a row is.
 const ROW: f32 = 14.0;
@@ -124,7 +124,7 @@ fn uses(item: Item, left: u32) -> String {
         Item::FishingRod => format!("{left} fish"),
         // It's in tenths.
         Item::Armor(_) => format!("{} damage", left.div_ceil(10)),
-        _ if item.worn_in().is_some() || item.torch().is_some() => time(left as f32),
+        _ if worn_in(item).is_some() || item.torch().is_some() => time(left as f32),
         _ => format!("{left} uses"),
     }
 }

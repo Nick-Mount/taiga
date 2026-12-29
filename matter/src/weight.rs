@@ -88,6 +88,10 @@ impl Block {
 }
 
 const INGOT: f32 = 0.2;
+/// The weights from which things are a step heavier: about those of a rock, planks, and stone, and then what's more.
+const HEAVIER: [f32; 4] = [0.1, 0.5, 1.5, 3.0];
+/// How many steps of that there are.
+pub const HEAVIEST: u8 = HEAVIER.len() as u8 + 1;
 
 /// What wood, stone and reeds are cut up into, rather than put together from. They have weights of their own, which
 /// everything that's made of them adds up from.
@@ -96,6 +100,11 @@ fn is_material(item: Item) -> bool {
 }
 
 impl Item {
+    /// How heavy one is, from 1, like a stick, to `HEAVIEST`, like a log.
+    pub fn heaviness(self) -> u8 {
+        1 + HEAVIER.iter().filter(|&&from| self.weight() >= from).count() as u8
+    }
+
     /// The weight of one: that of its parts, if it has any.
     pub fn weight(self) -> f32 {
         if let Some(weight) = self.parts_weigh() {
@@ -171,6 +180,13 @@ mod tests {
                 assert_eq!(log.weight(), planks.weight() * recipe.makes.1 as f32, "{log:?}");
             }
         }
+    }
+
+    #[test]
+    fn heaviness_goes_from_sticks_to_logs() {
+        let blocks = [Block::Planks, Block::Stone, Block::SpruceLog].map(Item::Block);
+        let steps = [Item::Stick, Item::Rock].into_iter().chain(blocks).map(Item::heaviness);
+        assert_eq!(steps.collect::<Vec<_>>(), [1, 2, 3, 4, HEAVIEST]);
     }
 
     #[test]
