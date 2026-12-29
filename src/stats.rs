@@ -5,12 +5,12 @@ use crate::hud::{self, AGE_BAR, LETTER, PIP, PIPS, Painter, WHITE};
 use crate::textures::{self, Symbol, symbol};
 use glam::Vec2;
 use taiga_sim::food::Batch;
-use taiga_sim::{DAY, HEAVIEST, Item, Metal, heat, worn_in};
+use taiga_sim::{DAY, HEAVIEST, Item, Metal, heat};
 
 /// How high a row is.
 const ROW: f32 = 14.0;
-/// How long what fills the row burns, in seconds: a night, like four logs.
-const NIGHT: f32 = 640.0;
+/// How many flames there are in a row of them.
+const FLAMES: u8 = 6;
 
 #[derive(PartialEq, Debug)]
 enum Picture {
@@ -45,7 +45,8 @@ impl Stats {
         rows.extend(some(item.protection()).map(|share| pips(textures::icon(Item::Armor(Metal::Iron)), share)));
         let heavy = f32::from(item.heaviness()) / f32::from(HEAVIEST);
         rows.push((Picture::Pips(symbol(Symbol::Weight), HEAVIEST, heavy), number(weighs(item.weight(), count))));
-        rows.extend(item.fuel().map(|burns| (pips(symbol(Symbol::Fire), burns / NIGHT).0, number(time(burns)))));
+        let fire = |burns| Picture::Pips(symbol(Symbol::Fire), FLAMES, (flames(burns) / f32::from(FLAMES)).min(1.0));
+        rows.extend(item.fuel().map(|burns| (fire(burns), number(time(burns)))));
         // Walls are compared to other walls, not to clothes.
         rows.extend(block.map(|share| pips(symbol(Symbol::Insulation), share)));
         Self(rows)
@@ -89,6 +90,13 @@ impl Stats {
     }
 }
 
+/// How many flames stand for how long something burns, in seconds: one for a stick, and one more each time that it's twice as
+/// long. What burns shorter than a stick has a part of one.
+fn flames(burns: f32) -> f32 {
+    let sticks = burns / Item::Stick.fuel().expect("sticks burn");
+    if sticks < 1.0 { sticks } else { 1.0 + sticks.log2() }
+}
+
 /// A number with up to two decimals.
 fn short(number: f32) -> String {
     format!("{number:.2}").trim_end_matches('0').trim_end_matches('.').into()
@@ -122,9 +130,13 @@ fn uses(item: Item, left: u32) -> String {
     match item {
         Item::Bow => format!("{left} arrows"),
         Item::FishingRod => format!("{left} fish"),
+        Item::Shears => format!("{left} fleeces"),
+        // They only wear while they're of use.
+        Item::Skis => format!("{} on snow", time(left as f32)),
+        _ if item.clothes().is_some() => format!("{} in the cold", time(left as f32)),
         // It's in tenths.
         Item::Armor(_) => format!("{} damage", left.div_ceil(10)),
-        _ if worn_in(item).is_some() || item.torch().is_some() => time(left as f32),
+        _ if item.torch().is_some() => time(left as f32),
         _ => format!("{left} uses"),
     }
 }
@@ -133,7 +145,7 @@ fn uses(item: Item, left: u32) -> String {
 mod tests {
     use super::*;
     use taiga_sim::methods::METHODS;
-    use taiga_sim::{Block, RECIPES, Recipe};
+    use taiga_sim::{Block, RECIPES, Recipe, TORCH};
 
     #[test]
     fn times_are_by_the_clock_of_the_game() {
@@ -153,9 +165,20 @@ mod tests {
 
     #[test]
     fn wear_is_in_what_wears_it() {
-        let items = [Item::Bow, Item::FishingRod, Item::Armor(Metal::Copper), Item::FurCoat, Item::Hatchet];
-        let said = items.map(|item| uses(item, 960));
-        assert_eq!(said, ["960 arrows", "960 fish", "96 damage", "1 day", "960 uses"]);
+        let counted = [Item::Bow, Item::FishingRod, Item::Shears, Item::Armor(Metal::Copper), Item::Hatchet];
+        let said = counted.map(|item| uses(item, 960));
+        assert_eq!(said, ["960 arrows", "960 fish", "960 fleeces", "96 damage", "960 uses"]);
+        let timed = [Item::FurCoat, Item::Skis, TORCH].map(|item| uses(item, 960));
+        assert_eq!(timed, ["1 day in the cold", "1 day on snow", "1 day"]);
+    }
+
+    #[test]
+    fn a_flame_more_burns_twice_as_long() {
+        let stick = Item::Stick.fuel().unwrap();
+        assert_eq!([0.5, 1.0, 2.0, 4.0, 8.0].map(|sticks| flames(sticks * stick)), [0.5, 1.0, 2.0, 3.0, 4.0]);
+        // Coal is the best of what's burned on purpose, and nearly fills the row.
+        let coal = flames(Item::Coal.fuel().unwrap());
+        assert!((f32::from(FLAMES) - 1.0..=f32::from(FLAMES)).contains(&coal), "{coal}");
     }
 
     #[test]
