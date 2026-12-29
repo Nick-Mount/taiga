@@ -106,6 +106,8 @@ pub struct Open {
     pub book: Book,
     /// In pixels.
     pub cursor: Vec2,
+    /// Whether it was moved since something was typed into the search.
+    pub has_pointed: bool,
     pub clicks: Clicks,
     /// Whether it's open because of a chest, as in `Sim::open_chest`, which is there instead of the recipe book.
     pub chest: bool,
@@ -114,6 +116,33 @@ pub struct Open {
 }
 
 impl Open {
+    pub fn move_cursor(&mut self, to: Vec2) {
+        self.cursor = to;
+        self.has_pointed = !self.book.search.is_empty();
+    }
+
+    /// Returns whether it's something that can be typed into the search.
+    pub fn type_in(&mut self, text: &str) -> bool {
+        self.has_pointed = false;
+        self.book.type_in(text)
+    }
+
+    /// Whether a key that looks things up does so while the search is typed into: only for who has pointed at something since
+    /// the last letter. Otherwise it's a letter like any other, wherever the cursor was left.
+    pub fn looks_up_from_search(&self, inventory: &Inventory, layout: &Layout) -> bool {
+        self.has_pointed && self.pointed_at(inventory, layout).is_some()
+    }
+
+    /// The item in a slot or in the recipe book that's pointed at, unless something is being moved.
+    fn pointed_at(&self, inventory: &Inventory, layout: &Layout) -> Option<Item> {
+        let in_slot = || layout.slot_at(self.cursor).and_then(|i| inventory.at(i)).map(|slot| slot.0);
+        let in_book = || match self.book.at(layout, self.cursor).filter(|_| !layout.chest)? {
+            book::Spot::Entry(entry) => Some(entry.makes().0),
+            _ => None,
+        };
+        in_slot().or_else(in_book).filter(|_| inventory.on_cursor().is_none())
+    }
+
     /// Look up what's pointed at: in the viewer, a slot, or the recipe book. In the viewer, if that's nothing, it's what's
     /// shown already.
     pub fn look_up(&mut self, inventory: &Inventory, layout: &Layout, side: Side) {
@@ -123,14 +152,7 @@ impl Open {
                 None => self.viewer.turn(side),
             };
         }
-        let in_slot = || layout.slot_at(self.cursor).and_then(|i| inventory.at(i)).map(|slot| slot.0);
-        let in_book = || match self.book.at(layout, self.cursor).filter(|_| !layout.chest)? {
-            book::Spot::Entry(entry) => Some(entry.makes().0),
-            _ => None,
-        };
-        // Something is being moved.
-        let is_free = inventory.on_cursor().is_none();
-        if let Some(item) = in_slot().or_else(in_book).filter(|_| is_free) {
+        if let Some(item) = self.pointed_at(inventory, layout) {
             self.viewer.open(item, side);
         }
     }
@@ -1119,6 +1141,26 @@ mod tests {
         inventory.put_down(0, false);
         open.look_up(&inventory, &layout, Side::Ways);
         assert!(open.viewer.is_open());
+    }
+
+    #[test]
+    fn a_result_of_the_search_is_looked_up_only_once_it_is_pointed_at() {
+        let layout = Layout::new((1280, 800));
+        let inventory = Inventory::default();
+        let mut open = Open::default();
+        assert!(open.type_in("salt"));
+        let is_result =
+            |p: &Vec2| matches!(open.book.at(&layout, *p), Some(book::Spot::Entry(e)) if e.makes().0 == Item::Salt);
+        let mut pixels = (0..80).flat_map(|y| (0..128).map(move |x| Vec2::new(x as f32, y as f32) * 10.0));
+        let result = pixels.find(is_result).expect("it's found");
+        open.cursor = result;
+        assert!(!open.looks_up_from_search(&inventory, &layout), "they're still typing");
+        open.move_cursor(result);
+        assert!(open.looks_up_from_search(&inventory, &layout));
+        open.look_up(&inventory, &layout, Side::Ways);
+        assert!(open.viewer.is_open());
+        open.move_cursor(Vec2::ZERO);
+        assert!(!open.looks_up_from_search(&inventory, &layout), "nothing is there");
     }
 
     #[test]

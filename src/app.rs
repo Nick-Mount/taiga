@@ -1186,14 +1186,23 @@ impl App {
             };
             return action.map(|action| self.client.act(action)).is_some();
         }
+        let layout = self.layout();
         let hud::Screen::Inventory(open) = &mut self.mode else { return false };
         if !open.book.is_typing() || !event.state.is_pressed() {
+            return false;
+        }
+        let key = keys::meaning(&event.key_without_modifiers(), event.location, event.physical_key);
+        let does = key.filter(|_| !event.repeat).and_then(|key| Once::of(On::Inventory, key));
+        if matches!(does, Some(Once::LookUp(_)))
+            && layout.is_some_and(|layout| open.looks_up_from_search(&self.client.inventory_and_chest(), &layout))
+        {
+            open.book.stop_typing();
             return false;
         }
         match &event.logical_key {
             Key::Named(NamedKey::Backspace) => open.book.erase(),
             Key::Named(NamedKey::Enter) => open.book.stop_typing(),
-            _ => return event.text.as_ref().is_some_and(|text| open.book.type_in(text)),
+            _ => return event.text.as_ref().is_some_and(|text| open.type_in(text)),
         }
         true
     }
@@ -1211,7 +1220,7 @@ impl App {
         let layout = self.layout();
         match &mut self.mode {
             hud::Screen::Inventory(open) => {
-                open.cursor = to;
+                open.move_cursor(to);
                 if let Some(layout) = layout {
                     open.clicks.drag_to(&self.client.inventory_and_chest(), layout.slot_at(to));
                 }
