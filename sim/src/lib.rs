@@ -210,7 +210,6 @@ pub(crate) use taiga_chunks::{by_chunk, terrain, wire};
 // What things are, with no world around them.
 pub(crate) use taiga_matter::by_seed;
 pub use taiga_matter::food::CHEST_HOLDS;
-pub use taiga_matter::weight::HEAVIEST;
 pub use taiga_matter::{
     Berry, Block, Bush, CANDLE, CLOTHES, COALS, Chunk, ChunkPos, Cure, DAY, FADES, FLAT_SIDES, FUR_CLOTHES, Flat,
     Group, Item, LINEN_CLOTHES, LIT_CANDLE, LIT_TALLOW_CANDLE, LIT_TORCH, Meat, Metal, Need, Piece, Point, RECIPES,

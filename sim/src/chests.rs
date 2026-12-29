@@ -101,9 +101,8 @@ impl Sim {
             OpenChest::At(p) => p,
             OpenChest::On(i, _) => self.sleds.get(i)?.cell(),
         };
-        let mut room = self.look_in(open).and_then(|chest| chest.room);
-        // Fires only matter where nothing is loaded, and it's within reach.
-        Some(temperature(&mut room, p, None, &self.world, &self.heat, &[], &self.weather()))
+        // What was last seen of its room, and fires, only matter where nothing is loaded, and it's within reach.
+        Some(temperature(&mut None, p, None, &self.world, &self.heat, &[], &self.weather()))
     }
 
     /// The weight of what fits in it.

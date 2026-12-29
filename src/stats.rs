@@ -5,12 +5,16 @@ use crate::hud::{self, AGE_BAR, LETTER, PIP, PIPS, Painter, WHITE};
 use crate::textures::{self, Symbol, symbol};
 use glam::Vec2;
 use taiga_sim::food::Batch;
-use taiga_sim::{DAY, HEAVIEST, Item, Metal, heat};
+use taiga_sim::{DAY, Item, Metal, heat};
 
 /// How high a row is.
 const ROW: f32 = 14.0;
-/// How many flames there are in a row of them.
+/// How many flames there are in a row of them, and weights: one for a stick, and one more each time that it's so many times as
+/// much. Coal and logs about fill them.
 const FLAMES: u8 = 6;
+const LONGER: f32 = 2.0;
+const WEIGHTS: u8 = 5;
+const HEAVIER: f32 = 3.0;
 
 #[derive(PartialEq, Debug)]
 enum Picture {
@@ -46,7 +50,9 @@ enum Stat {
 impl Stat {
     /// What matters most about an item, if anything does.
     fn main_of(item: Item) -> Option<Self> {
-        let burns = matches!(item, Item::Stick | Item::Coal) || matches!(item, Item::Block(block) if block.is_log());
+        // Planks are rather built with, and charcoal doesn't burn in a campfire.
+        let is_planks = matches!(item, Item::Block(block) if block.is_planks());
+        let burns = item.is_fuel() && item.fuel().is_some() && !is_planks;
         match item {
             _ if item.insulation() > 0.0 => Some(Stat::Warmth),
             _ if item.protection() > 0.0 => Some(Stat::Protection),
@@ -90,12 +96,14 @@ impl Stats {
                 stats.add(stat, pips(picture, share), percent(share));
             }
         }
-        let heavy = f32::from(item.heaviness()) / f32::from(HEAVIEST);
-        let weight = Picture::Pips(symbol(Symbol::Weight), HEAVIEST, heavy);
-        stats.add(Stat::Weight, weight, weighs(item.weight(), count));
-        if let Some(burns) = item.fuel() {
-            let filled = (flames(burns) / f32::from(FLAMES)).min(1.0);
-            stats.add(Stat::Fuel, Picture::Pips(symbol(Symbol::Fire), FLAMES, filled), time(burns));
+        let of_sticks = |picture, count: u8, sticks: f32, times: f32| {
+            Picture::Pips(symbol(picture), count, (steps(sticks, times) / f32::from(count)).min(1.0))
+        };
+        let weight = item.weight();
+        let weights = of_sticks(Symbol::Weight, WEIGHTS, weight / Item::Stick.weight(), HEAVIER);
+        stats.add(Stat::Weight, weights, weighs(weight, count));
+        if let (Some(burns), Some(stick)) = (item.fuel(), Item::Stick.fuel()) {
+            stats.add(Stat::Fuel, of_sticks(Symbol::Fire, FLAMES, burns / stick, LONGER), time(burns));
         }
         // Walls are compared to other walls, not to clothes.
         if let Item::Block(block) = item
@@ -149,11 +157,10 @@ impl Stats {
     }
 }
 
-/// How many flames stand for how long something burns, in seconds: one for a stick, and one more each time that it's twice as
-/// long. What burns shorter than a stick has a part of one.
-fn flames(burns: f32) -> f32 {
-    let sticks = burns / Item::Stick.fuel().expect("sticks burn");
-    if sticks < 1.0 { sticks } else { 1.0 + sticks.log2() }
+/// How many pictures stand for as much as so many sticks: one for a stick, and one more each time that it's so many times as
+/// much. Less than a stick is a part of one.
+fn steps(sticks: f32, times: f32) -> f32 {
+    if sticks < 1.0 { sticks } else { 1.0 + sticks.log(times) }
 }
 
 /// Of the best there is.
@@ -179,7 +186,8 @@ fn time(seconds: f32) -> String {
     match hours {
         _ if days == 1.0 => "1 day".into(),
         h if h >= 24.0 => format!("{days} days"),
-        h if h >= 1.0 => format!("{h:.0} h"),
+        // Not 60 minutes.
+        h if h * 60.0 >= 59.5 => format!("{h:.0} h"),
         h => format!("{:.0} min", h * 60.0),
     }
 }
@@ -216,8 +224,8 @@ mod tests {
     #[test]
     fn times_are_by_the_clock_of_the_game() {
         let day = DAY as f32;
-        let times = [day / 48.0, day / 6.0, day, day * 1.1, day * 2.5, day * 30.0].map(time);
-        assert_eq!(times, ["30 min", "4 h", "1 day", "1.1 days", "2.5 days", "30 days"]);
+        let times = [day / 48.0, day / 24.1, day / 6.0, day, day * 1.1, day * 2.5, day * 30.0].map(time);
+        assert_eq!(times, ["30 min", "1 h", "4 h", "1 day", "1.1 days", "2.5 days", "30 days"]);
         assert_eq!(keeps(f32::INFINITY), "frozen");
     }
 
@@ -239,12 +247,14 @@ mod tests {
     }
 
     #[test]
-    fn a_flame_more_burns_twice_as_long() {
-        let stick = Item::Stick.fuel().unwrap();
-        assert_eq!([0.5, 1.0, 2.0, 4.0, 8.0].map(|sticks| flames(sticks * stick)), [0.5, 1.0, 2.0, 3.0, 4.0]);
-        // Coal is the best of what's burned on purpose, and nearly fills the row.
-        let coal = flames(Item::Coal.fuel().unwrap());
-        assert!((f32::from(FLAMES) - 1.0..=f32::from(FLAMES)).contains(&coal), "{coal}");
+    fn each_step_is_so_many_times_as_much_and_the_most_fills_the_row() {
+        assert_eq!([0.5, 1.0, 2.0, 4.0, 8.0].map(|sticks| steps(sticks, 2.0)), [0.5, 1.0, 2.0, 3.0, 4.0]);
+        let log = Item::Block(Block::SpruceLog);
+        let coal = steps(Item::Coal.fuel().unwrap() / Item::Stick.fuel().unwrap(), LONGER);
+        let log = steps(log.weight() / Item::Stick.weight(), HEAVIER);
+        for (most, count) in [(coal, FLAMES), (log, WEIGHTS)] {
+            assert!((f32::from(count) - 0.5..=f32::from(count)).contains(&most), "{most} of {count}");
+        }
     }
 
     #[test]
@@ -284,6 +294,6 @@ mod tests {
         assert_eq!([Item::Hatchet, Item::Skis, TORCH].map(main), [Some(Stat::Wear); 3]);
         assert_eq!([Item::Block(Block::SpruceLog), Item::Stick, Item::Coal].map(main), [Some(Stat::Fuel); 3]);
         assert_eq!([Block::Planks, Block::Stone].map(Item::Block).map(main), [Some(Stat::Insulation); 2]);
-        assert_eq!([Item::Egg, Item::Rock].map(main), [Some(Stat::Freshness), None]);
+        assert_eq!([Item::Egg, Item::Rock, Item::Charcoal].map(main), [Some(Stat::Freshness), None, None]);
     }
 }
