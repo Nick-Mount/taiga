@@ -1886,6 +1886,8 @@ mod tests {
             stored.temperature = temperature;
             sim.crates.insert(p, stored);
             for _ in 0..120 {
+                // Nothing here keeps it hot.
+                sim.crates.values_mut().for_each(|stored| stored.temperature = temperature);
                 sim.tick(&Input { dig: true, ..Default::default() });
             }
             assert_eq!(sim.world.at(p) == Some(Block::Cast), stays, "{temperature}");
