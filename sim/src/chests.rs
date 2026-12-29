@@ -89,16 +89,21 @@ impl Sim {
         inventory
     }
 
-    /// How warm it is in the open chest.
+    /// How warm it is in the open chest, for someone who was told. It may be up to the ground, which only the server knows.
     pub fn chest_temperature(&self) -> Option<f32> {
+        self.open_chest.and(self.world.told_chest)
+    }
+
+    /// The same, as the server works it out.
+    pub(crate) fn warmth_in_chest(&self) -> Option<f32> {
         let open = self.open_chest?;
         let p = match open {
             OpenChest::At(p) => p,
             OpenChest::On(i, _) => self.sleds.get(i)?.cell(),
         };
         let mut room = self.look_in(open).and_then(|chest| chest.room);
-        let fires: Vec<_> = self.all_fires().filter(Fire::is_big).collect();
-        Some(temperature(&mut room, p, None, &self.world, &self.heat, &fires, &self.weather()))
+        // Fires only matter where nothing is loaded, and it's within reach.
+        Some(temperature(&mut room, p, None, &self.world, &self.heat, &[], &self.weather()))
     }
 
     /// The weight of what fits in it.
