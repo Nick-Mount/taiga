@@ -43,12 +43,14 @@ mod squares;
 pub use kinds::{FOODS, KINDS, Kind, Layer};
 pub use shared::Shared;
 
-use crate::animals::Random;
 use crate::background::spawn_in;
 use crate::chunk::{ChunkPos, SIZE};
-use crate::climate::{Season, Weather, YEAR, day_of_year, latitude_warmth, season};
+use crate::climate::{Season, Weather, YEAR, day_of_year, season};
 use crate::generate::WATER_LEVEL;
 use crate::hash::{HashMap, HashSet};
+use crate::latitude::latitude_warmth;
+use crate::metrics::count_far_animals;
+use crate::noise::Random;
 use crate::overview::Progress;
 use crate::plants::TREE;
 use crate::save::Squares;
@@ -362,7 +364,7 @@ impl Regions {
         let big = lie::joined_to(&ways, |i| wet.get(i));
         let mut regions = Self::with_caves(ways, fits, holes);
         regions.set_seed(seed);
-        let grows: Vec<f32> = regions.grows.iter().map(|g| g.iter().sum::<f32>() / YEAR_DAYS as f32).collect();
+        let grows = regions.average_growth();
         for region in &mut regions.all {
             region.settle(region.grows(grows[region.row()]));
             region.has[..FOOD].iter_mut().for_each(|food| *food *= LEFT_OVER);
@@ -374,6 +376,11 @@ impl Regions {
         regions.keep_salmon_in(&big);
         regions.add_herds();
         regions
+    }
+
+    /// How well things grow in each row of squares on average over a year, 0 to 1.
+    fn average_growth(&self) -> Vec<f32> {
+        self.grows.iter().map(|g| g.iter().sum::<f32>() / YEAR_DAYS as f32).collect()
     }
 
     /// What only goes by the seed.
@@ -557,6 +564,13 @@ impl Regions {
         self.all.iter().filter(|r| r.suits(kind)).map(|r| f64::from(r.count(kind))).sum()
     }
 
+    /// How many of each kind there are, in the order of `KINDS`.
+    pub(crate) fn counts(&self) -> [f64; KINDS.len()] {
+        let mut counts = [0.0; KINDS.len()];
+        self.all.iter().for_each(|region| region.add_to(&mut counts));
+        counts
+    }
+
     /// Let a day pass.
     pub fn pass(&mut self) {
         for step in 0..STEPS {
@@ -568,24 +582,38 @@ impl Regions {
     }
 
     /// What it takes to work out what happens in one of the `STEPS` of a day, in this weather. That takes a while, so it's
-    /// done elsewhere, and what becomes of it is for `pass_step`.
+    /// done elsewhere, and what becomes of it is for `pass_numbers`.
     pub(crate) fn next_step(&mut self, weather: Weather) -> Step {
         // It knows of what changed until now.
         self.remade.clear();
         Step { weather, all: self.all_out(), grows: self.grows.clone(), frost: self.frost.clone() }
     }
 
-    /// Let that step pass. What real animals did since it was begun counts too.
-    pub(crate) fn pass_step(&mut self, Passed { time, more, burns, robbed, moves }: &Passed) {
+    /// Let that step pass.
+    #[cfg(test)]
+    pub(crate) fn pass_step(&mut self, passed: &Passed) {
+        self.pass_numbers(passed);
+        self.pass_herds();
+    }
+
+    /// Let that step pass, but for what herds do then: that's for `pass_herds`. What real animals did since it was begun
+    /// counts too.
+    pub(crate) fn pass_numbers(&mut self, Passed { time, more, burns, robbed, moves }: &Passed) {
         let remade = std::mem::take(&mut self.remade);
         let all = self.all.iter_mut().zip(more).zip(burns).zip(robbed).enumerate();
-        for (_, (((region, more), burns), robbed)) in all.filter(|(i, _)| !remade.contains(i)) {
-            (region.burns, region.robbed) = (*burns, *robbed);
-            // Some that were eaten or left in it may have become real meanwhile.
-            region.has.iter_mut().zip(more).for_each(|(has, more)| *has = (*has + more).max(0.0));
-            // Or it loaded.
-            region.has.iter_mut().zip(region.full).for_each(|(has, full)| *has = has.min(full));
+        // Here, as going over all regions takes a while. Where they go from here on, there are as many.
+        let mut counts = [0.0; KINDS.len()];
+        for (i, (((region, more), burns), robbed)) in all {
+            if !remade.contains(&i) {
+                (region.burns, region.robbed) = (*burns, *robbed);
+                // Some that were eaten or left in it may have become real meanwhile.
+                region.has.iter_mut().zip(more).for_each(|(has, more)| *has = (*has + more).max(0.0));
+                // Or it loaded.
+                region.has.iter_mut().zip(region.full).for_each(|(has, full)| *has = has.min(full));
+            }
+            region.add_to(&mut counts);
         }
+        count_far_animals(&counts);
         // Not from or to one that isn't what it was, or nobody is left in, as they became real.
         let is_same = |m: &&caves::Move| !remade.contains(&m.from) && !remade.contains(&m.to);
         moves.iter().filter(is_same).for_each(|one| one.go(&mut self.all));
@@ -595,6 +623,10 @@ impl Regions {
         }
         self.steps += 1;
         self.day = herds::day_of(self.steps, *time);
+    }
+
+    /// What herds do once a step has passed. How many of each are real has to be counted just before: see `count_here`.
+    pub(crate) fn pass_herds(&mut self) {
         self.move_herds(self.steps);
     }
 
@@ -826,6 +858,13 @@ impl Region {
         self.has[FOOD + kind]
     }
 
+    /// Add how many of each kind there are.
+    fn add_to(&self, counts: &mut [f64; KINDS.len()]) {
+        for (kind, count) in counts.iter_mut().enumerate().filter(|(kind, _)| self.suits(*kind)) {
+            *count += f64::from(self.count(kind));
+        }
+    }
+
     pub fn set_count(&mut self, kind: usize, count: f32) {
         self.has[FOOD + kind] = count;
     }
@@ -833,19 +872,24 @@ impl Region {
     /// Give it the animals of a new world, where things grow this well on average: about as many as live there after some
     /// years.
     fn settle(&mut self, grows: f32) {
-        for (k, kind) in KINDS.iter().enumerate().filter(|(k, _)| !herds::is_in_herds(*k)) {
+        for k in (0..KINDS.len()).filter(|k| !herds::is_in_herds(*k)) {
             if self.suits(k) {
-                self.has[FOOD + k] = kind.starts * self.wide() * self.thrives(k, grows);
+                self.has[FOOD + k] = self.count_in_new(k, grows);
             }
         }
+    }
+
+    /// How many of a kind that can live here there are in a new world, where things grow this well on average.
+    fn count_in_new(&self, k: usize, grows: f32) -> f32 {
+        KINDS[k].starts * self.wide() * self.thrives(k, grows)
     }
 
     /// How well a kind can live here, where things grow this well on average: 0 to about 1, or more where more plants grow than
     /// `most`.
     fn thrives(&self, k: usize, grows: f32) -> f32 {
         let kind = &KINDS[k];
-        // Hunters live where their prey does.
-        let prey = kind.hunts.iter().map(|h| self.thrives(h.0, grows)).fold(0.0, f32::max);
+        // Hunters live where their prey does, if there's enough of it for them.
+        let prey = kind.hunts.iter().map(|h| kind.lives_on(h) * self.thrives(h.0, grows)).fold(0.0, f32::max);
         let there = |food: Food| self.full[food as usize] / self.wide();
         let finds: f32 = kind.eats.iter().map(|(food, well)| well * there(*food) * GETS).sum();
         // How many times what it needs it finds when nothing is eaten.
@@ -1063,6 +1107,17 @@ mod tests {
         let before = land.thrives(RAT, 1.0);
         land.full[Food::Berries as usize] *= 8.0;
         assert!((land.thrives(RAT, 1.0) / before - 1.0).abs() < 0.15);
+    }
+
+    #[test]
+    fn animals_are_counted_over_all_regions_that_suit_them() {
+        let (mut land, mut water) = (region(Layer::Land), region(Layer::Water));
+        land.set_count(HARE, 2.0);
+        land.set_count(PERCH, 7.0);
+        water.set_count(PERCH, 3.0);
+        let mut counts = [0.0; KINDS.len()];
+        [&land, &land, &water].into_iter().for_each(|region| region.add_to(&mut counts));
+        assert_eq!([HARE, PERCH, WOLF].map(|kind| counts[kind]), [4.0, 3.0, 0.0]);
     }
 
     #[test]

@@ -16,7 +16,7 @@ use crate::overview::Progress;
 use crate::rate::Rate;
 use crate::regions::Regions;
 use crate::worlds::{self, Saver};
-use crate::{Action, FAR_VIEW, LOAD_RADIUS, Noise, PlayerId, Rules, Sim, TICK, made};
+use crate::{Action, Advancements, FAR_VIEW, LOAD_RADIUS, Noise, PlayerId, Rules, Sim, TICK, made};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -377,6 +377,7 @@ impl Host {
         port: u16,
         guard: Guard,
         most_public: u32,
+        advancements: Advancements,
         ticks: Option<fn(&Took)>,
     ) -> Result<Self, String> {
         let (to, heard) = channel();
@@ -390,8 +391,12 @@ impl Host {
             let begin = || -> Result<Server, String> {
                 let (mut sim, mut saver) = open(start, load_radius, &seen)?;
                 sim.most_public = most_public;
+                sim.advancements = advancements;
                 // Better to know now if it can't be.
                 saver.as_mut().map_or(Ok(()), |saver| saver.finish(&mut sim))?;
+                // There are no ticks until someone comes.
+                metrics::count_animals(&sim.animals.all);
+                metrics::FAR_DRAGONS.set(sim.animals.ecology.dragons.len() as u64);
                 let mut server = Server::apart(sim, saver);
                 server.heard = Some(heard_by);
                 server.tells_ticks = ticks;
@@ -616,7 +621,8 @@ impl Connection {
             _ if self.told > 1 && self.unseen() > BUSY => usize::from(self.told.is_multiple_of(TRICKLE)),
             _ => CHUNKS,
         };
-        let mut news = self.teller.tell_with(sim, noises.to_vec(), most, (self.client != HERE).then_some(roll));
+        let noises = noises.iter().filter(|noise| noise.foretold != Some(self.player)).copied().collect();
+        let mut news = self.teller.tell_with(sim, noises, most, (self.client != HERE).then_some(roll));
         (news.heard, news.loading) = (self.heard, loading);
         news.answers = self.questions.drain(..).map(|question| sim.answer(&question)).collect();
         (news.not_saved, news.finished) = (self.not_saved.take(), self.finished.take());
@@ -765,6 +771,20 @@ impl Server {
         }
         let tick = Duration::from_secs_f32(TICK);
         self.rate.count(now);
+        self.next += tick;
+        if now > self.next + tick * MAX_BEHIND as u32 {
+            // Only as far as the client here has already gone, after the step that this tick takes.
+            let next = now.saturating_sub(tick * self.steps_left().saturating_sub(1) as u32);
+            let late = std::mem::replace(&mut self.next, next);
+            let lost = self.next.saturating_sub(late).as_secs_f32();
+            // Before the tick, which takes the steps that came meanwhile.
+            for connection in &mut self.connections {
+                self.sim.as_player(connection.player, |sim| sim.hands.limits.wait(lost));
+                if connection.client != HERE {
+                    connection.lose(lost);
+                }
+            }
+        }
         let start = Instant::now();
         self.tick();
         let took = start.elapsed();
@@ -776,19 +796,6 @@ impl Server {
             self.took.add(took);
             if self.took.ticks == TOLD_TICKS {
                 tell(&std::mem::take(&mut self.took));
-            }
-        }
-        self.next += tick;
-        if now > self.next + tick * MAX_BEHIND as u32 {
-            // Only as far as the client here has already gone.
-            let next = now.saturating_sub(tick * self.steps_left() as u32);
-            let late = std::mem::replace(&mut self.next, next);
-            let lost = self.next.saturating_sub(late).as_secs_f32();
-            for connection in &mut self.connections {
-                self.sim.as_player(connection.player, |sim| sim.hands.owes.wait(lost));
-                if connection.client != HERE {
-                    connection.lose(lost);
-                }
             }
         }
         true
@@ -939,7 +946,12 @@ impl Server {
             Request::Finish { leave } => {
                 // Whatever they did before that is to be saved too.
                 for connection in &mut self.connections {
-                    self.sim.as_player(connection.player, |sim| connection.act(sim, usize::MAX));
+                    self.sim.as_player(connection.player, |sim| {
+                        connection.act(sim, usize::MAX);
+                        if sim.has_steps() {
+                            sim.catch_up();
+                        }
+                    });
                 }
                 let finished = self.finish_saving();
                 if leave && finished.is_ok() {
@@ -1015,8 +1027,8 @@ impl Server {
                     noises.extend_from_slice(&self.sim.noises);
                 }
             }
-            for death in std::mem::take(&mut self.sim.deaths_of_tame) {
-                self.say(Said::Event(death));
+            for what in std::mem::take(&mut self.sim.to_say) {
+                self.say(Said::Event(what));
             }
             if self.last_save.elapsed() > SAVE_INTERVAL {
                 self.save();

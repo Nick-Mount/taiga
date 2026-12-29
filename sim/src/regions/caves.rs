@@ -629,6 +629,7 @@ mod tests {
     use super::super::kinds::{BAT, BEETLE, CAVE_SPIDER, SALAMANDER};
     use super::super::{CAVES, Fits, GOOD_LAND, STEPS};
     use super::*;
+    use crate::ranks::Sorts;
     use crate::ways::CHUNKS;
     use crate::ways::Ways;
 
@@ -754,7 +755,7 @@ mod tests {
         let caves = |world: &Regions| {
             let caves = world.all.iter().filter(|r| r.layer == Layer::Caves && r.size > 0);
             let mut all: Vec<_> = caves.map(|r| (r.spots.clone(), r.doors.clone(), r.full, r.has, r.room)).collect();
-            all.sort_by_key(|cave| cave.0[0]);
+            all.sort_by_rank(|cave| cave.0[0]);
             all
         };
         let (before, after) = (caves(&world), caves(&again));

@@ -22,7 +22,7 @@ use crate::shape::Part;
 use crate::stress::Load;
 use crate::trains::{Link, Motor};
 use crate::wood::Wood;
-use crate::{Block, Player, Point, Sim, Sound, TICK, Target, World, eases};
+use crate::{Block, Player, Point, Sim, Sound, Stat, TICK, Target, World, eases};
 use glam::{IVec3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
@@ -86,6 +86,8 @@ const PUSHED: f32 = 0.8;
 const CAR_PUSHED: f32 = 1.25;
 /// The most it moves in a tick, in blocks.
 const FASTEST: f32 = 0.25;
+/// The same behind someone who pulls it, who may be on skis.
+const FASTEST_PULLED: f32 = 0.6;
 /// What it's pulled up: what the player can jump onto.
 const CLIMBS: f32 = 1.3;
 /// How much of its weight is felt when it's moved: on packed snow or ice, on loose snow, and on anything else.
@@ -683,7 +685,7 @@ impl Sled {
         let (far, way) = (across.length(), across.normalize_or_zero());
         let rope = ROPE + self.longer();
         if far > rope {
-            let by = way * (far - rope).min(FASTEST);
+            let by = way * (far - rope).min(FASTEST_PULLED);
             if !self.be_rolled(world, by, moved / TICK) {
                 self.go(world, by, moved != Vec3::ZERO);
                 let turn = angle(heading::yaw(way) - self.yaw);
@@ -947,6 +949,7 @@ impl Sim {
         };
         if is_free && self.inventory.take(sled.item(), 1) {
             self.block_noise(Sound::Place, Block::Planks, sled.cell());
+            self.stats.add_of(Stat::Placed, sled.item().name(), 1.0);
             self.sleds.push(sled);
         }
     }
@@ -991,8 +994,8 @@ impl Sim {
                 if sled.kind.has_wheels() && has_seat && !drops && !self.doing.crouch {
                     return self.get_in_cart(i);
                 }
-                // Not from where they sit in one.
-                if self.cart_seat().is_some() {
+                // Not from where they sit in one, or from up on an animal.
+                if self.cart_seat().is_some() || self.player.rides.is_some() {
                     return;
                 }
                 self.let_go();
@@ -1142,7 +1145,10 @@ mod tests {
         let weight = full().0.weight();
         for (friction, times) in [(ON_PACKED, 1.1), (ON_LOOSE, 1.1), (ON_GROUND, 2.5)] {
             let felt = weight * friction;
-            assert!(PULLS * load::deer_speed(felt) > times * WALK_SPEED * load::speed(felt), "{friction}");
+            assert!(
+                PULLS * load::hauling_speed(crate::animals::Kind::Deer, felt) > times * WALK_SPEED * load::speed(felt),
+                "{friction}"
+            );
         }
     }
 
