@@ -368,7 +368,7 @@ impl Book {
         let steps = if let Entry::Method(i) = entry { steps(&METHODS[i]) } else { Vec::new() };
         let steps_size = steps.iter().map(Step::size).fold(Vec2::ZERO, |a, b| Vec2::new(a.x + b.x, a.y.max(b.y)));
         let letters = title.len().max(fills.as_ref().map_or(0, String::len));
-        let stats = Stats::of_new(makes, sim.heat.air(), open.numbers);
+        let stats = Stats::of_new(makes, sim.heat.air(), open.detail);
         let shown = stats.size();
         let width = widths.fold(steps_size.x.max(letters as f32 * LETTER).max(shown.x), f32::max);
         let stats_from = if fills.is_some() { 32.0 } else { 19.0 };

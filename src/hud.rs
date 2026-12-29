@@ -12,7 +12,7 @@ use crate::mesh::{self, FACES};
 use crate::models::Model;
 use crate::perspective::Viewpoint;
 use crate::signs::Writing;
-use crate::stats::{self, Stats};
+use crate::stats::{self, Detail, Stats};
 use crate::textures;
 use glam::{IVec2, IVec3, Mat3, Mat4, Vec2, Vec3, Vec4};
 use taiga_sim::character::LONGEST_NAME;
@@ -107,8 +107,8 @@ pub struct Open {
     /// In pixels.
     pub cursor: Vec2,
     pub clicks: Clicks,
-    /// Whether numbers are shown of what's pointed at: while shift is held.
-    pub numbers: bool,
+    /// How much is said of what's pointed at.
+    pub detail: Detail,
     /// Whether it's open because of a chest, as in `Sim::open_chest`, which is there instead of the recipe book.
     pub chest: bool,
 }
@@ -1037,12 +1037,12 @@ fn inventory(ui: &mut Painter, sim: &Sim, seen: &Inventory, layout: &Layout, ope
         let on_it = bait.map(|b| b.0.name()).or((item == Item::FishingRod).then_some("click it with bait"));
         let fills = fills(item);
         let second = on_it.map(|on_it| (on_it, GRAY)).or(fills.as_deref().map(|fills| (fills, GREEN)));
-        let lies = open.numbers.then_some((bait.map_or(item, |b| b.0), temperature));
+        let lies = open.detail.numbers.then_some((bait.map_or(item, |b| b.0), temperature));
         let bait = bait.map(|b| b.1);
         let ages = if bait.is_some() { bait.as_slice() } else { holder.ages(item) };
         let letters = item.name().len().max(second.map_or(0, |s| s.0.len()));
-        let mut stats = Stats::of(item, count, open.numbers);
-        if let Some(left) = holder.uses_left_in(own).filter(|_| open.numbers) {
+        let mut stats = Stats::of(item, count, open.detail);
+        if let Some(left) = holder.uses_left_in(own) {
             stats.add_wear(item, left);
         }
         let shown = stats.size();

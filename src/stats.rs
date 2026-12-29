@@ -1,5 +1,5 @@
-//! What's said of an item that's pointed at, in the inventory and the recipe book: pictures of how much it insulates,
-//! protects, weighs and burns, and numbers while shift is held.
+//! What's said of an item that's pointed at, in the inventory and the recipe book: a picture of what matters most about it,
+//! like how much a coat insulates. Holding Shift shows the rest, and Ctrl shows numbers.
 
 use crate::hud::{self, AGE_BAR, LETTER, PIP, PIPS, Painter, WHITE};
 use crate::textures::{self, Symbol, symbol};
@@ -29,40 +29,92 @@ impl Picture {
     }
 }
 
-/// Rows of pictures, with a number next to some.
-pub struct Stats(Vec<(Picture, String)>);
+/// What's said of items.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Stat {
+    /// Of what's worn.
+    Warmth,
+    Protection,
+    Weight,
+    Fuel,
+    /// Of blocks.
+    Insulation,
+    Wear,
+    Freshness,
+}
+
+impl Stat {
+    /// What matters most about an item, if anything does.
+    fn main_of(item: Item) -> Option<Self> {
+        let burns = matches!(item, Item::Stick | Item::Coal) || matches!(item, Item::Block(block) if block.is_log());
+        match item {
+            _ if item.insulation() > 0.0 => Some(Stat::Warmth),
+            _ if item.protection() > 0.0 => Some(Stat::Protection),
+            _ if item.durability().is_some() => Some(Stat::Wear),
+            _ if item.keeps().is_some() => Some(Stat::Freshness),
+            _ if burns => Some(Stat::Fuel),
+            Item::Block(block) if heat::insulation(block).is_some() => Some(Stat::Insulation),
+            _ => None,
+        }
+    }
+}
+
+/// How much is said.
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub struct Detail {
+    /// Everything, and not only what matters most: while Shift is held.
+    pub all: bool,
+    /// With numbers: while Ctrl is.
+    pub numbers: bool,
+}
+
+/// Rows of pictures, with a number next to each if they're asked for.
+pub struct Stats {
+    rows: Vec<(Picture, String)>,
+    main: Option<Stat>,
+    detail: Detail,
+}
 
 impl Stats {
     /// Of so many of an item.
-    pub fn of(item: Item, count: u32, numbers: bool) -> Self {
-        let block = if let Item::Block(block) = item { heat::insulation(block) } else { None };
-        let number = |text: String| if numbers { text } else { String::new() };
-        let some = |share: f32| Some(share).filter(|&share| share > 0.0);
-        let pips = |picture: u16, share: f32| (Picture::Pips(picture, PIPS, share.min(1.0)), String::new());
-        let mut rows = Vec::new();
+    pub fn of(item: Item, count: u32, detail: Detail) -> Self {
+        let mut stats = Self { rows: Vec::new(), main: Stat::main_of(item), detail };
+        let pips = |picture: u16, share: f32| Picture::Pips(picture, PIPS, share.min(1.0));
         // The same pictures as above the vitals, which these add up to.
-        rows.extend(some(item.insulation()).map(|share| pips(textures::icon(Item::Leather), share)));
-        rows.extend(some(item.protection()).map(|share| pips(textures::icon(Item::Armor(Metal::Iron)), share)));
+        let leather = textures::icon(Item::Leather);
+        let armor = textures::icon(Item::Armor(Metal::Iron));
+        for (stat, picture, share) in
+            [(Stat::Warmth, leather, item.insulation()), (Stat::Protection, armor, item.protection())]
+        {
+            if share > 0.0 {
+                stats.add(stat, pips(picture, share), percent(share));
+            }
+        }
         let heavy = f32::from(item.heaviness()) / f32::from(HEAVIEST);
-        rows.push((Picture::Pips(symbol(Symbol::Weight), HEAVIEST, heavy), number(weighs(item.weight(), count))));
-        let fire = |burns| Picture::Pips(symbol(Symbol::Fire), FLAMES, (flames(burns) / f32::from(FLAMES)).min(1.0));
-        rows.extend(item.fuel().map(|burns| (fire(burns), number(time(burns)))));
+        let weight = Picture::Pips(symbol(Symbol::Weight), HEAVIEST, heavy);
+        stats.add(Stat::Weight, weight, weighs(item.weight(), count));
+        if let Some(burns) = item.fuel() {
+            let filled = (flames(burns) / f32::from(FLAMES)).min(1.0);
+            stats.add(Stat::Fuel, Picture::Pips(symbol(Symbol::Fire), FLAMES, filled), time(burns));
+        }
         // Walls are compared to other walls, not to clothes.
-        rows.extend(block.map(|share| pips(symbol(Symbol::Insulation), share)));
-        Self(rows)
+        if let Item::Block(block) = item
+            && let Some(share) = heat::insulation(block)
+        {
+            stats.add(Stat::Insulation, pips(symbol(Symbol::Insulation), share), percent(share));
+        }
+        stats
     }
 
     /// The same of what's just been made, where it's this warm.
-    pub fn of_new((item, count): (Item, u32), temperature: f32, numbers: bool) -> Self {
-        let mut stats = Self::of(item, count, numbers);
-        if numbers {
-            if let Some(uses) = item.durability() {
-                stats.add_wear(item, uses);
-            }
-            if item.keeps().is_some() {
-                let lasts = Batch { rot: 0.0, count }.lasts(item, temperature);
-                stats.0.push((Picture::Bar(1.0), keeps(lasts)));
-            }
+    pub fn of_new((item, count): (Item, u32), temperature: f32, detail: Detail) -> Self {
+        let mut stats = Self::of(item, count, detail);
+        if let Some(uses) = item.durability() {
+            stats.add_wear(item, uses);
+        }
+        if item.keeps().is_some() {
+            let lasts = Batch { rot: 0.0, count }.lasts(item, temperature);
+            stats.add(Stat::Freshness, Picture::Bar(1.0), keeps(lasts));
         }
         stats
     }
@@ -70,16 +122,23 @@ impl Stats {
     /// How much more it can be used, as in `Item::durability`.
     pub fn add_wear(&mut self, item: Item, left: u32) {
         let share = item.durability().map_or(1.0, |all| left as f32 / all as f32);
-        self.0.push((Picture::Bar(share), uses(item, left)));
+        self.add(Stat::Wear, Picture::Bar(share), uses(item, left));
+    }
+
+    /// Say something, if it's asked for.
+    fn add(&mut self, stat: Stat, picture: Picture, number: String) {
+        if self.detail.all || self.main == Some(stat) {
+            self.rows.push((picture, if self.detail.numbers { number } else { String::new() }));
+        }
     }
 
     pub fn size(&self) -> Vec2 {
         let width = |(picture, number): &(Picture, String)| picture.width() + number.len() as f32 * LETTER;
-        Vec2::new(self.0.iter().map(width).fold(0.0, f32::max), self.0.len() as f32 * ROW)
+        Vec2::new(self.rows.iter().map(width).fold(0.0, f32::max), self.rows.len() as f32 * ROW)
     }
 
     pub fn paint(&self, ui: &mut Painter, at: Vec2) {
-        for (row, (picture, number)) in self.0.iter().enumerate() {
+        for (row, (picture, number)) in self.rows.iter().enumerate() {
             let at = at + Vec2::Y * ROW * row as f32;
             match *picture {
                 Picture::Pips(layer, count, filled) => hud::pip_row(ui, at, layer, count, filled),
@@ -95,6 +154,11 @@ impl Stats {
 fn flames(burns: f32) -> f32 {
     let sticks = burns / Item::Stick.fuel().expect("sticks burn");
     if sticks < 1.0 { sticks } else { 1.0 + sticks.log2() }
+}
+
+/// Of the best there is.
+fn percent(share: f32) -> String {
+    format!("{:.0}%", share * 100.0)
 }
 
 /// A number with up to two decimals.
@@ -147,6 +211,8 @@ mod tests {
     use taiga_sim::methods::METHODS;
     use taiga_sim::{Block, RECIPES, Recipe, TORCH};
 
+    const ALL: Detail = Detail { all: true, numbers: true };
+
     #[test]
     fn times_are_by_the_clock_of_the_game() {
         let day = DAY as f32;
@@ -186,22 +252,38 @@ mod tests {
         let made = RECIPES.iter().flat_map(Recipe::items).chain(METHODS.iter().map(|m| m.makes().0));
         let blocks = Block::ALL.iter().filter(|&&b| b != Block::Air).map(|&b| Item::Block(b));
         for item in made.chain(Item::metals()).chain(blocks) {
-            let rows = Stats::of_new((item, 1), 15.0, true).0;
+            let rows = Stats::of_new((item, 1), 15.0, ALL).rows;
             let is_right = |(picture, _): &(Picture, String)| match *picture {
                 Picture::Pips(_, _, filled) => filled > 0.0 && filled <= 1.0,
                 Picture::Bar(left) => left == 1.0,
             };
             assert!(!rows.is_empty() && rows.iter().all(is_right), "{item:?}: {rows:?}");
+            // What matters most is one of them.
+            let main = Stats::of_new((item, 1), 15.0, Detail { all: false, ..ALL }).rows;
+            assert_eq!(main.len(), usize::from(Stat::main_of(item).is_some()), "{item:?}");
+            assert!(main.iter().all(|row| rows.contains(row)), "{item:?}: {main:?}");
         }
     }
 
     #[test]
-    fn numbers_are_only_there_when_asked_for() {
-        let numbers = |shown| {
-            let rows = Stats::of_new((Item::Block(Block::Planks), 4), 15.0, shown).0;
-            rows.into_iter().map(|row| row.1).filter(|n| !n.is_empty()).collect::<Vec<_>>()
+    fn shift_shows_the_rest_and_ctrl_shows_numbers() {
+        let numbers = |all, numbers| {
+            let rows = Stats::of_new((Item::Block(Block::Planks), 4), 15.0, Detail { all, numbers }).rows;
+            rows.into_iter().map(|row| row.1).collect::<Vec<_>>()
         };
-        assert!(numbers(false).is_empty());
-        assert_eq!(numbers(true), ["4 (1 each)", "1 h"]);
+        assert_eq!(numbers(false, false), [""]);
+        assert_eq!(numbers(true, false), ["", "", ""]);
+        assert_eq!(numbers(false, true), ["68%"]);
+        assert_eq!(numbers(true, true), ["4 (1 each)", "1 h", "68%"]);
+    }
+
+    #[test]
+    fn what_matters_most_is_what_it_is_for() {
+        let main = |item| Stat::main_of(item);
+        assert_eq!([Item::FurCoat, Item::Armor(Metal::Iron)].map(main), [Some(Stat::Warmth), Some(Stat::Protection)]);
+        assert_eq!([Item::Hatchet, Item::Skis, TORCH].map(main), [Some(Stat::Wear); 3]);
+        assert_eq!([Item::Block(Block::SpruceLog), Item::Stick, Item::Coal].map(main), [Some(Stat::Fuel); 3]);
+        assert_eq!([Block::Planks, Block::Stone].map(Item::Block).map(main), [Some(Stat::Insulation); 2]);
+        assert_eq!([Item::Egg, Item::Rock].map(main), [Some(Stat::Freshness), None]);
     }
 }
