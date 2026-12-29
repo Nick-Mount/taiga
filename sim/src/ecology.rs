@@ -2,15 +2,17 @@
 //! All others are only numbers: see `populations`. What's told about land that isn't loaded is only where beavers' lodges
 //! are, and ice dragons.
 
-use crate::animals::{Animal, Kind, Random};
+use crate::animals::{Animal, Kind};
 use crate::climate::{Season, WINTER, YEAR, day_of_year, season};
 use crate::dragons::is_lair;
 use crate::eating::{Mouthful, eat_branches};
 use crate::hash::HashSet;
 use crate::lodges::{Lodge, Lodges};
 use crate::nests::{Egg, Nest};
+use crate::noise::Random;
 use crate::places::same;
 use crate::players::Crowd;
+use crate::ranks::Sorts;
 use crate::species::{Food, Site};
 use crate::tally::{Tally, Why};
 use crate::young::Life;
@@ -159,7 +161,7 @@ impl Newborn {
     pub const FOOD: f32 = BORN_WITH;
 
     fn new(kind: Kind, pos: Flat, mother: u32, tame: bool) -> Self {
-        Self { kind, pos, life: Life { age: 0.0, id: 0, mother, tame, milk: 0.0 }, bed: None }
+        Self { kind, pos, life: Life { age: 0.0, mother, tame, ..Life::default() }, bed: None }
     }
 }
 
@@ -187,8 +189,6 @@ pub(crate) struct Around<'a> {
     pub nest_place: &'a NestPlace<'a>,
     /// How many blocks of branches are stored in a lodge, if its land is loaded.
     pub stored: &'a dyn Fn(&Lodge) -> Option<f32>,
-    /// Whether they get all that they eat here, as nothing walks to it: see `alone`.
-    pub alone: bool,
 }
 
 pub struct Ecology {
@@ -298,6 +298,7 @@ impl Ecology {
         }
         come_for(&mut living, around.hunted, time);
         crate::milk::make(&mut living, DAYS);
+        crate::wool::grow(&mut living, DAYS);
         let mut born = self.breed(&mut living, around);
         born.extend(self.hatch(&mut living, around, time));
         away.retain(|a| !a.is_dead());
@@ -316,7 +317,6 @@ impl Ecology {
             grows: &|_, _| None,
             nest_place: &|_, _, _, _| None,
             stored: &|_| None,
-            alone: false,
         };
         let born = self.step(&mut [], &around, time);
         born.iter().filter(|new| self.bear_away(new)).count()
@@ -336,13 +336,13 @@ impl Ecology {
     /// Let one use up food, and eat what isn't really there. It goes and eats the rest by itself.
     fn feed(&mut self, animal: &mut Animal, around: &Around, time: f64) {
         let (autumn, winter) = (season(time) == Season::Autumn, season(time) == Season::Winter);
-        if !around.alone && animal.misses_meals(climate::hour(time)) {
+        if animal.misses_meals(climate::hour(time)) {
             return heal(animal);
         }
         let (kind, at) = (animal.kind, animal.pos.xz());
         let species = kind.species();
         // It uses up more the colder it is where it is.
-        let burns = kind.burns(animal.feels);
+        let burns = animal.burns();
         let uses = match &species.hibernates {
             Some(hibernation) if animal.hibernating => hibernation.uses,
             Some(_) if autumn => HOARD,
@@ -363,7 +363,7 @@ impl Ecology {
             // Up to what it uses up meanwhile, and what it lacks.
             let room = (appetite(kind, time) - animal.food) / DAYS * species.endures;
             let wanted = (room + uses).clamp(0.0, FEAST);
-            if around.alone || species.eats.iter().any(|f| f.is_fake()) {
+            if species.eats.iter().any(|f| f.is_fake()) {
                 eaten = (around.eat)(at, kind, wanted * needs);
             }
         }
@@ -577,10 +577,10 @@ fn heal(animal: &mut Animal) {
     }
 }
 
-/// Whether one roams to players from afar: hungry wolves, and bears that weren't fat enough to hibernate.
+/// Whether one roams to players from afar: hungry wolves that aren't tame, and bears that weren't fat enough to hibernate.
 pub(crate) fn wants_player(animal: &Animal, time: f64) -> bool {
     let hungry = match animal.kind {
-        Kind::Wolf => animal.food < HUNGRY,
+        Kind::Wolf => animal.food < HUNGRY && !animal.life.tame,
         Kind::Bear => bear_is_desperate(animal.food, animal.hibernating, time),
         _ => false,
     };
@@ -594,7 +594,7 @@ fn come_for(all: &mut [&mut Animal], hunted: &Crowd, time: f64) {
         for (kind, most) in [(Kind::Wolf, PACK), (Kind::Bear, 1)] {
             let come = all.iter_mut().filter(|a| a.kind == kind && far(a) < ROAMS_TO_PLAYER && wants_player(a, time));
             let mut come: Vec<_> = come.collect();
-            come.sort_by(|a, b| far(a).total_cmp(&far(b)));
+            come.sort_by_rank(|a| far(a));
             for animal in come.into_iter().take(most) {
                 animal.heading = heading::yaw((*player - animal.pos.xz()).extend(0.0).xzy());
             }
@@ -627,7 +627,6 @@ mod tests {
             eat: &|_, _, wanted| Mouthful::of(wanted * finds(1.0)),
             grows: &|_, _| None,
             nest_place: &has_place,
-            alone: false,
         }
     }
 

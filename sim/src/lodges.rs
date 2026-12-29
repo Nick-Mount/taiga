@@ -13,6 +13,7 @@
 //! what became of them since is worked out once it is again.
 
 use crate::animals::{Animal, Doing, Kind, TURNS_UP};
+use crate::block::is_work;
 use crate::body::GAP;
 use crate::burrows::toward;
 use crate::chunk::{SIZE, in_chunk};
@@ -26,8 +27,8 @@ use crate::hash::{HashMap, HashSet};
 use crate::noise::{hash01, place_hash, place_hash01};
 use crate::paths::{self, Aim, Through};
 use crate::players::Crowd;
+use crate::ranks::Sorts;
 use crate::senses::Creature;
-use crate::snow::is_work;
 use crate::torus::settle_chunk;
 use crate::{Block, ChunkPos, DAY, FLAT_SIDES, Flat, Item, Land, Point, Sim, Sound, TICK, World, fish, heading};
 use glam::{IVec2, IVec3, Vec3, Vec3Swizzles};
@@ -127,7 +128,8 @@ fn dislikes(species: Species) -> f32 {
         Species::Larch | Species::YoungLarch => 8.0,
         Species::YoungSpruce | Species::BogSpruce => 18.0,
         Species::Spruce | Species::Pine | Species::YoungPine => 30.0,
-        Species::Dead => f32::INFINITY,
+        // Giants are too thick for them.
+        Species::Dead | Species::GiantPine | Species::GiantLarch => f32::INFINITY,
     }
 }
 
@@ -179,7 +181,7 @@ fn trees_around_by(land: &Land, middle: IVec3, only_liked: bool, known: &mut Kno
             trees.push((far + dislikes, p));
         }
     }
-    trees.sort_by(|a, b| a.0.total_cmp(&b.0));
+    trees.sort_by_rank(|a| a.0);
     trees.into_iter().map(|t| t.1).collect()
 }
 
@@ -314,9 +316,12 @@ impl Lodge {
         self.xz().distance(pos) < HOME
     }
 
-    /// The trees around it that still stand, those they'd fell first in front.
+    /// The trees around it that still stand, those they'd fell first in front. Not those that became giants since.
     fn standing(&self, world: &World) -> impl Iterator<Item = Tree> {
-        self.trees.iter().filter_map(|p| world.tree_in(p.x, p.z)).filter(|tree| world.stands(tree))
+        self.trees
+            .iter()
+            .filter_map(|p| world.tree_in(p.x, p.z))
+            .filter(|tree| !tree.species.is_giant() && world.stands(tree))
     }
 
     /// Whether its land is loaded.
@@ -453,7 +458,7 @@ fn place_in(land: &Land, square: Square) -> Option<Lodge> {
     let far = SQUARE * SIZE / 4;
     let range = || (-far..far).map(|i| i * 2);
     let mut spots: Vec<_> = range().flat_map(|x| range().map(move |z| middle_of(square) + IVec2::new(x, z))).collect();
-    spots.sort_by_cached_key(|p| place_hash(land.seed() ^ 0x10D6, p.x, p.y));
+    spots.sort_by_rank(|p| place_hash(land.seed() ^ 0x10D6, p.x, p.y));
     let mut known = Known::default();
     let good = |p: IVec2| Lodge::at(land, Lodge::fits(land, p.x, p.y)?, &mut known);
     spots.into_iter().find_map(good)
@@ -596,7 +601,7 @@ impl World {
             return false;
         }
         // From the sides, as it's hollow.
-        blocks.sort_by_key(|(p, _)| (p.y, -(*p - lodge.middle).with_y(0).length_squared()));
+        blocks.sort_by_rank(|(p, _)| (p.y, -(*p - lodge.middle).with_y(0).length_squared()));
         lodge.unfinished = false;
         for (p, block) in blocks {
             if self.at(p).is_some_and(|here| here == block || is_work(here) || !gives_way(here, block)) {
@@ -702,6 +707,7 @@ impl World {
                 if cost <= BOTHERS
                     && stands
                     && !taken.contains(&p)
+                    && !self.tree_at(p).is_some_and(|t| t.species.is_giant())
                     && FLAT_SIDES.iter().any(reached)
                     && is_by_water(&self.land, p)
                 {
@@ -759,17 +765,13 @@ impl Sim {
             .count()
     }
 
-    /// See whether there's a lodge in the next square whose land was loaded, or in all of them where only animals live on:
-    /// see `alone`.
+    /// See whether there's a lodge in the next square whose land was loaded.
     pub(crate) fn look_at_squares(&mut self) {
         // It's to be known how many live there.
-        while !self.animals.are_aside()
+        if !self.animals.are_aside()
             && let Some(square) = self.animals.ecology.lodges.unseen.pop_front()
         {
             self.look_at_square(square);
-            if !self.animals.alone {
-                return;
-            }
         }
     }
 
@@ -852,9 +854,7 @@ impl Sim {
         here.retain(|square| self.world.has_land_around(middle_of(*square), SQUARE_REACHES));
         let lodges = &mut self.animals.ecology.lodges;
         lodges.unseen.retain(|square| here.contains(square));
-        let mut new: Vec<_> = here.difference(&lodges.squares).copied().collect();
-        // Always in the same order.
-        new.sort_unstable();
+        let new: Vec<_> = here.difference(&lodges.squares).copied().collect();
         lodges.unseen.extend(new);
         let in_square = |l: &Lodge| square_of(ChunkPos::of_block(l.middle.x, l.middle.z));
         lodges.places.retain(|l| here.contains(&in_square(l)));
@@ -1816,5 +1816,28 @@ mod tests {
         sim.world.set(first, Block::Water);
         sim.tick_lodges();
         assert_eq!((stored(&sim), sim.world.at(first)), (0.5, Some(Block::Branches)), "the rest sinks");
+    }
+
+    #[test]
+    fn a_tree_that_became_a_giant_is_not_felled() {
+        for (stage, falls) in [(crate::saplings::Stage::Full, 1), (crate::saplings::Stage::Giant, 0)] {
+            let mut sim = made::sim(1, 2);
+            let p = sim.player.pos.floor().as_ivec3();
+            let ground = p.with_y(sim.world.ground(p.x, p.z).unwrap());
+            sim.clear_trees(p.x, p.z, 20);
+            assert!(sim.grow_at(ground, Block::LarchSapling, stage));
+            let lodge = Lodge {
+                middle: ground,
+                out: IVec3::X,
+                eaten: 0.0,
+                unfinished: false,
+                dry: false,
+                residents: 1,
+                trees: vec![ground + IVec3::Y],
+                stack: Vec::new(),
+                left: None,
+            };
+            assert_eq!(lodge.standing(&sim.world).count(), falls);
+        }
     }
 }

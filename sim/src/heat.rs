@@ -3,7 +3,7 @@
 //!
 //! - Where rooms and fires make it noticeably warmer, every block has its own temperature (`blocks.rs`), and the air in a room
 //!   has one (`rooms.rs`).
-//!   Outdoors, that's up to the weather (`climate.rs`), however much heat goes into it.
+//!   Outdoors, that's up to the weather (`weather.rs` in `taiga-climate`), however much heat goes into it.
 //! - Elsewhere, the ground (`ground.rs`) and water (`water.rs`) are simulated in columns, which also pass heat to those
 //!   beside them (`sideways.rs`). That's what heat from rooms goes to.
 //! - Flames radiate heat to whatever they can see (`flames.rs`), and the sun straight down (`sun.rs`): that doesn't warm the
@@ -22,7 +22,6 @@ mod blocks;
 mod flames;
 mod full;
 mod ground;
-mod passing;
 pub mod report;
 mod rooms;
 mod sideways;
@@ -32,10 +31,11 @@ mod water;
 pub(crate) use flames::{FIRE_HEAT, PLAYER_HEAT, TORCH_HEAT};
 pub use full::Off;
 pub(crate) use ground::{Far, Ground};
-pub use passing::lets_air_by;
-pub(crate) use passing::{AIR_RESISTANCE, SIDES, WATER_MASS};
 pub use rooms::{Room, Spread, spread};
-pub(crate) use rooms::{Rooms, is_indoors, is_same_wall};
+pub(crate) use rooms::{Rooms, is_indoors};
+pub(crate) use taiga_matter::SIDES;
+pub use taiga_matter::passing::lets_air_by;
+pub(crate) use taiga_matter::passing::{AIR_RESISTANCE, WATER_MASS};
 pub(crate) use water::snow_on_ice;
 pub use water::{DEEPEST, PastAir, Water};
 pub(crate) use water::{MELTING, UNFROZEN, loses};
@@ -47,12 +47,12 @@ use crate::places::{PlaceSet, Places};
 use crate::snow::Past;
 use crate::{BODY, Block, ChunkPos, Point, Sim, Weather, World};
 use blocks::{Blocks, CELLS, SWEEP, Section, cells, is_noticeable, section_of, settled};
-use flames::{Flame, Hits, RADIATED};
+use flames::{Flame, Hits, radiates};
 use glam::IVec3;
-use passing::material;
 use rooms::{Found, Surveys, all_joined, behind_walls, sun_through};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use taiga_matter::passing::material;
 
 /// Nothing gets colder than this.
 const ABSOLUTE_ZERO: f32 = -273.15;
@@ -267,7 +267,7 @@ impl Heat {
             found.add(surveys, world, head);
         }
         self.flames.clear();
-        let flames = warm.iter().filter_map(|w| Some(Flame { at: w.flame?, radiates: RADIATED * w.heat }));
+        let flames = warm.iter().filter_map(|w| Some(Flame { at: w.flame?, radiates: radiates(w.heat) }));
         self.flames.extend(flames.filter(|f| world.at(f.at.floor().as_ivec3()).is_some()));
         for start in left {
             found.add(surveys, world, start);
@@ -283,7 +283,7 @@ impl Heat {
                 continue;
             }
             if let Some(room) = found.add(surveys, world, w.pos) {
-                room.heat += w.heat * if w.flame.is_some() { 1.0 - RADIATED } else { 1.0 };
+                room.heat += w.heat - w.flame.map_or(0.0, |_| radiates(w.heat));
                 if w.smoke > 0.0 {
                     room.add_smoke(w.pos, w.smoke);
                 }
@@ -513,6 +513,7 @@ impl World {
 impl Sim {
     /// Let heat pass for a while in and around rooms and fires, and tell how warm it is around the players.
     pub(crate) fn pass_heat(&mut self, dt: f32) {
+        self.heat_fires(dt);
         let heads: Vec<_> = self.everyone().map(|p| p.player.head()).collect();
         let weather = self.weather();
         let warm: Vec<_> = self.warm().collect();
@@ -560,6 +561,7 @@ impl Sim {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jobs::Job;
     use crate::made;
 
     /// A closed room high up in the air, 3 blocks in each direction, and its middle. It's midnight, so no sun warms it.
@@ -644,13 +646,13 @@ mod tests {
             deer.tag = 7;
             sim.animals.all = vec![deer];
             for i in 0..1200 {
-                sim.ticks += crate::HEAT_TICKS;
+                sim.ticks += Job::Heat.ticks();
                 let deer = &mut sim.animals.all[0];
                 deer.previous_pos = deer.pos;
                 if walks {
                     deer.pos = at(i % 2);
                 }
-                sim.pass_heat(crate::HEAT_TICKS as f32 * crate::TICK);
+                sim.pass_heat(Job::Heat.seconds());
             }
             let outdoors = sim.weather().outdoors(middle.as_vec3());
             sim.heat.room_temperature(middle).expect("it's a room") - outdoors

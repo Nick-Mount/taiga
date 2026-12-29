@@ -109,8 +109,11 @@ impl Scene {
                 let blocks = [(IVec3::ZERO, Block::LitCampfire), (IVec3::Y, Block::Rack)];
                 Self { sprites, ..Self::of_blocks(&blocks) }
             }
-            Way::Pot => return Self::forge(Block::Pot),
+            Way::Retort => return Self::forge(Block::Retort),
             Way::Cast => return Self::forge(Block::Cast),
+            Way::Sheep => {
+                Self { faces: animals::standing(Kind::Sheep, None), animal: Some(Kind::Sheep), ..Self::default() }
+            }
             Way::Deer => {
                 let mut faces = animals::standing(Kind::Deer, None);
                 let beside = Vec3::new(1.1, 0.0, 0.3);
@@ -275,10 +278,10 @@ pub fn sign(way: Way) -> Option<Item> {
         Way::Fire => Block::LitCampfire,
         Way::Salt => return Some(Item::Salt),
         Way::Drying | Way::Smoke => Block::Rack,
-        Way::Pot => Block::Pot,
+        Way::Retort => Block::Retort,
         Way::Cast => Block::Cast,
         // What it's in says enough.
-        Way::Deer => return None,
+        Way::Deer | Way::Sheep => return None,
     };
     Some(Item::Block(block))
 }
@@ -304,11 +307,11 @@ mod tests {
 
     #[test]
     fn a_forge_tells_what_is_in_it_and_what_is_around_it() {
-        let forge = Scene::of(Way::Pot).expect("there's one");
+        let forge = Scene::of(Way::Retort).expect("there's one");
         let at = |x, y, z| forge.at(middle(forge, Vec3::new(x, y, z)), LARGE);
         // The clay in front is seen through.
         let inside = [at(-1.0, 0.0, 0.0), at(0.0, 0.0, 0.0), at(1.0, -0.2, 0.0)];
-        assert_eq!(inside, [Block::Bellows, Block::LitCampfire, Block::Pot].map(|b| Some(Source::Block(b))));
+        assert_eq!(inside, [Block::Bellows, Block::LitCampfire, Block::Retort].map(|b| Some(Source::Block(b))));
         assert_eq!(at(1.0, 1.0, 0.0), Some(Source::Block(Block::Clay)));
         assert_eq!(forge.at(Vec2::splat(-5.0), LARGE), None);
     }

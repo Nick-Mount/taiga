@@ -6,6 +6,7 @@ use crate::chat::Chat;
 use crate::cold::{Cold, Glow};
 use crate::command::Command;
 use crate::debug::Debug;
+use crate::globe::Orbit;
 use crate::graphics::{Graphics, Missed};
 use crate::hud::{self, Naming, Open, Screen};
 use crate::map::Map;
@@ -52,6 +53,8 @@ const SIZE: (u32, u32) = (1600, 900);
 const FRIENDS_DO: f32 = 0.2;
 /// How many frames are drawn in a tick, with `--frames`.
 const FRAMES_PER_TICK: u32 = 3;
+/// What the player rides gallops if they're to go faster than this, in blocks per second.
+const GALLOPS: f32 = 7.0;
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 #[derive(Default)]
@@ -142,7 +145,7 @@ pub struct Options {
     /// How many times to draw it, to tell how long that takes.
     time: u32,
     /// How many more frames to draw, one after another at 60 per second, each to its own file, and how fast the player goes
-    /// ahead meanwhile, in blocks per second.
+    /// ahead meanwhile, in blocks per second. If they ride, that goes by itself. At 0, a friend who rides goes on instead.
     frames: Option<(f32, f32)>,
     /// How many ticks pass from each of those to the next, for a clip that's longer, with fewer frames per second.
     frame_ticks: Option<u32>,
@@ -155,6 +158,10 @@ pub struct Options {
     looked_up: Vec<(Item, Side)>,
     /// What's in the chest that's looked at, which is opened: items, and how many of each.
     chest: Option<Vec<(Item, u32)>>,
+    /// The block in the middle of the map, if that isn't where the player is.
+    map_at: Option<(f32, f32)>,
+    /// The map is a torus, looked at from this far around it and over it, in degrees, and from this far away.
+    map_torus: Option<[f32; 3]>,
     /// How many steps the map is zoomed out.
     zoom_out: u32,
     /// What's marked on it, and which of those is being edited.
@@ -200,6 +207,15 @@ pub struct Options {
     animals_fed: Option<f32>,
     /// How much milk those have to give, 0 to 1. Then they're tame.
     animals_milk: Option<f32>,
+    /// How much of their fleece is missing, 0 to 1. Then they're tame.
+    animals_shorn: Option<f32>,
+    /// Whether the player rides the first moose that's grown, and the first friends the others, or friends all of them. They're
+    /// tame then, and saddled.
+    animals_ridden: Option<bool>,
+    /// How many hearts those have, with a part of one for what they had of the next, while they aren't tame.
+    animals_hearts: Option<f32>,
+    /// Whether grown moose are tame, and have a saddle on.
+    animals_saddled: bool,
     /// What those are called, in order. Then they're tame.
     animals_named: Vec<String>,
     /// The log that those have in their mouths.
@@ -329,6 +345,7 @@ impl Options {
                         let input = match parts[4] {
                             "stand" => Input::default(),
                             "walk" => Input { walk: glam::Vec2::Y, ..Default::default() },
+                            "jump" => Input { walk: glam::Vec2::Y, jump: true, ..Default::default() },
                             "crouch" => Input { crouch: true, ..Default::default() },
                             "creep" => Input { walk: glam::Vec2::Y, crouch: true, ..Default::default() },
                             "dig" => Input { dig: true, ..Default::default() },
@@ -402,8 +419,18 @@ impl Options {
                     let way = glam::Vec3::new(x, y, z).try_normalize()?;
                     options.dragons_attack = Some(Attack { strike: Strike::named(strike)?, time, way });
                 }
+                "--animals-ridden" => {
+                    options.animals_ridden = Some(match value.as_str() {
+                        "player" => true,
+                        "friends" => false,
+                        _ => return None,
+                    });
+                }
+                "--animals-saddled" => options.animals_saddled = value == "true",
                 "--animals-milk" => options.animals_milk = Some(value.parse().ok()?),
+                "--animals-shorn" => options.animals_shorn = Some(value.parse().ok()?),
                 "--animals-named" => options.animals_named = value.split(',').map(Into::into).collect(),
+                "--animals-hearts" => options.animals_hearts = Some(value.parse().ok()?),
                 "--animals-fed" => options.animals_fed = Some(value.parse().ok()?),
                 "--animals-carry" => options.animals_carry = Some(Block::named(value)?),
                 "--animals-on-top" => options.animals_on_top = value.parse().ok()?,
@@ -430,7 +457,8 @@ impl Options {
                         let parts = tree.split(',').collect::<Vec<_>>();
                         let (&[sapling, x, z, stage], height) = parts.split_first_chunk()?;
                         let height = height.first().map_or(Some(0), |h| h.parse().ok())?;
-                        let stage = [Stage::Sapling, Stage::Young, Stage::Full].get(stage.parse::<usize>().ok()?)?;
+                        let stage = [Stage::Sapling, Stage::Young, Stage::Full, Stage::Giant]
+                            .get(stage.parse::<usize>().ok()?)?;
                         let sapling = Block::named(sapling).filter(|b| b.is_sapling())?;
                         options.grow.push((sapling, x.parse().ok()?, z.parse().ok()?, *stage, height));
                     }
@@ -507,6 +535,11 @@ impl Options {
                 "--away" => options.away = Some(value.parse().ok()?),
                 "--then-wait" => options.then_wait = value.parse().ok()?,
                 "--thermal" => options.see(Sight::Thermal, value)?,
+                "--map-at" => options.map_at = Some(pair(value)?),
+                "--map-torus" => {
+                    options.map_torus = Some(numbers(value)?);
+                    options.settings.set(Setting::Torus, 1.0);
+                }
                 "--zoom-out" => options.zoom_out = value.parse().ok()?,
                 // Like `10,-20,house,Home;30,40,fish,`.
                 "--waypoints" => {
@@ -544,6 +577,12 @@ impl Options {
                         }
                         "inventory" => Screen::Inventory(Open::default()),
                         "map" => Screen::Map(Map::new(glam::Vec3::ZERO, glam::Vec2::ZERO, Settings::default())),
+                        "feats" => Screen::Feats(staging::some_feats()),
+                        "stats" => {
+                            let mut page = staging::some_feats();
+                            page.choose_stats();
+                            Screen::Feats(page)
+                        }
                         // Of what's looked at.
                         "naming" => Screen::Naming(Naming::default()),
                         // The sign that's looked at.
@@ -1081,8 +1120,16 @@ pub fn take(options: &mut Options) {
             animal.leap = Some(0.5);
             animal.velocity = (taiga_sim::heading::ahead(animal.yaw) * 3.0).with_y(rises);
         }
+        animal.life.hearts = options.animals_hearts.unwrap_or(0.0);
         if let Some(milk) = options.animals_milk {
             (animal.life.tame, animal.life.milk) = (true, if *young { 0.0 } else { milk });
+        }
+        if let Some(shorn) = options.animals_shorn {
+            (animal.life.tame, animal.life.shorn) = (true, if *young { 0.0 } else { shorn });
+        }
+        let is_ridden = kind == Kind::Moose && !*young && health > 0.0;
+        if is_ridden && (options.animals_saddled || options.animals_ridden.is_some()) {
+            (animal.life.tame, animal.life.saddled) = (true, true);
         }
         if *young {
             animal.life.age = options.animals_age.unwrap_or(1.0);
@@ -1172,7 +1219,7 @@ pub fn take(options: &mut Options) {
             for &item in has {
                 let slot = sim.inventory.slots().iter().position(Option::is_none).expect("there's room");
                 sim.inventory.add(item, 1);
-                if item.worn_in().is_some() {
+                if taiga_sim::worn_in(item).is_some() {
                     sim.inventory.send_across(slot);
                 }
             }
@@ -1184,6 +1231,14 @@ pub fn take(options: &mut Options) {
         let mut riders = by_player.then_some(sim.id).into_iter().chain(&mut rowers);
         for cart in sim.sleds.iter_mut().filter(|s| s.kind.has_wheels() && s.crates.iter().all(Option::is_none)) {
             cart.rider = riders.next();
+        }
+        pass(&mut sim, 0.5);
+    }
+    if let Some(by_player) = options.animals_ridden {
+        let mut riders = by_player.then_some(sim.id).into_iter().chain(&mut rowers);
+        let saddled = (0..sim.animals.all.len()).filter(|&i| sim.animals.all[i].life.saddled);
+        for i in saddled.collect::<Vec<_>>() {
+            riders.next().and_then(|id| sim.as_player(id, |sim| sim.get_on(i)));
         }
         pass(&mut sim, 0.5);
     }
@@ -1304,8 +1359,16 @@ pub fn take(options: &mut Options) {
     if let Some(Screen::Inventory(open)) = &mut options.hud {
         open.book.update(&sim.inventory, &hud::Layout::new((width, height)), open.cursor);
     }
+    if let Some(Screen::Feats(page)) = &mut options.hud {
+        page.cursor = options.cursor.into();
+        page.press(&hud::Layout::new((width, height)));
+    }
     if let Some(Screen::Map(map)) = &mut options.hud {
         *map = Map::new(sim.player.pos.raw(), options.cursor.into(), options.settings);
+        options.map_at.into_iter().for_each(|at| map.look_at(at.into()));
+        if let Some([yaw, pitch, far]) = options.map_torus {
+            map.orbit = Orbit::new(yaw.to_radians(), pitch.to_radians(), far);
+        }
         for _ in 0..options.zoom_out {
             map.zoom_out();
         }
@@ -1346,6 +1409,19 @@ pub fn take(options: &mut Options) {
             let frames_per_tick = if options.frame_ticks.is_some() { 1 } else { FRAMES_PER_TICK };
             let part = frame % frames_per_tick;
             for _ in 0..if part == 0 { options.frame_ticks.unwrap_or(1) } else { 0 } {
+                if sim.player.rides.is_some() {
+                    // What they ride goes, as fast as it does by itself.
+                    sim.tick(&Input { walk: glam::Vec2::Y, run: speed > GALLOPS, ..Default::default() });
+                    viewer.update(&sim);
+                    continue;
+                }
+                let rider = sim.others().position(|p| p.player.rides.is_some());
+                if let Some(n) = rider.filter(|_| speed == 0.0) {
+                    let (_, _, input, _) = &options.friends[n];
+                    sim.as_player(PlayerId(n as u128 + 1), |sim| sim.tick(&Input { run: true, ..*input }));
+                    viewer.update(&sim);
+                    continue;
+                }
                 pass(&mut sim, TICK);
                 sim.vitals.warmth = options.warmth.unwrap_or(sim.vitals.warmth);
                 // Where the eye was set to be, not where they fell to.
@@ -1520,6 +1596,7 @@ fn some_chat() -> Vec<Said> {
         event("A bear killed Bo."),
         event("Wolves killed a tame deer."),
         event("Ida left."),
+        event("Zoë earned an advancement: Copper Age."),
     ]
 }
 

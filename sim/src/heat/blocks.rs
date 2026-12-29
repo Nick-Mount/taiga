@@ -7,7 +7,6 @@
 //! in it, or in what touches it.
 
 use super::ABSOLUTE_ZERO;
-use super::passing::{AIR_RESISTANCE, SIDES, material, passes, stays_as_warm, under_snow};
 use super::rooms::{Room, beyond_doors};
 use crate::chunk::{HEIGHT, SIZE, all_columns};
 use crate::hash::{HashMap, HashSet};
@@ -15,6 +14,8 @@ use crate::places::Places;
 use crate::torus::{off, settle_chunk};
 use crate::{Block, ChunkPos, Weather, World};
 use glam::IVec3;
+use taiga_matter::SIDES;
+use taiga_matter::passing::{AIR_RESISTANCE, material, passes, stays_as_warm, under_snow};
 
 /// Seconds between sweeps over the blocks.
 pub(super) const SWEEP: f32 = 1.0;
@@ -144,7 +145,7 @@ struct Sweep {
     airs: HashMap<IVec3, Vec<(IVec3, f32, f32)>>,
 }
 
-/// How many sections that nobody waits for begin to be simulated each time that heat goes on, every `HEAT_TICKS`. Working out
+/// How many sections that nobody waits for begin to be simulated each time that heat goes on, in each `Job::Heat`. Working out
 /// how warm all of one is takes long.
 const NEW: usize = 2;
 

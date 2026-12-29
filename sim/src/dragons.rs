@@ -15,6 +15,7 @@ mod territory;
 
 use crate::damage::{Harm, Victim};
 use crate::places::same;
+use crate::ranks::Sorts;
 pub(crate) use away::{Colony, Ground};
 use away::{Forecast, Wilds};
 pub(crate) use territory::is_lair;
@@ -26,6 +27,7 @@ use crate::hands::march;
 use crate::heat::{FIRE_HEAT, Warm, lets_air_by};
 use crate::kills::{Grip, Kill};
 use crate::lairs::Lair;
+use crate::metrics::FAR_DRAGONS;
 use crate::nests::lair_of_young;
 use crate::players::Crowd;
 use crate::senses::{Creature, Foe, Who};
@@ -34,21 +36,14 @@ use crate::young::Life;
 use crate::{Block, ChunkPos, DAY, Point, Sim, Sound, TICK, TICK_RATE, World, eases};
 use glam::{IVec3, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
+pub use taiga_chunks::lairs::size;
+pub(crate) use taiga_chunks::lairs::{LIVES, RANGE};
 
 pub const KILLED_BY_DRAGON: &str = "An ice dragon killed you.";
 
-/// How old they get, in years, and how old the youngest and the oldest are in a new world.
-pub(crate) const LIVES: f32 = 400.0;
-pub(crate) const YOUNGEST: f32 = 2.0;
-pub(crate) const OLDEST: f32 = 360.0;
 /// From how old on they lay eggs, in years.
 pub(crate) const MATURE: f32 = 30.0;
-/// How many times as big as a bear the oldest get, and how many years it takes until growing slows down.
-const BIGGEST: f32 = 4.5;
-const GROWS: f32 = 30.0;
-
-/// How far from its lair one hunts, in blocks, and how far off it goes for prey.
-pub(crate) const RANGE: f32 = 600.0;
+/// How far off one goes for prey, in blocks.
 const HUNTS: f32 = 60.0;
 /// Who comes this close to its lair is attacked, and who comes this close is roared at, in blocks.
 const GUARDS: f32 = 26.0;
@@ -104,7 +99,7 @@ const BEATS: f32 = 1.7;
 
 /// The heat of a breath of cold, per second, for one as big as a bear: like so many fires, with a minus sign. It's spread
 /// over so many places along the way.
-const COLD: f32 = -12.0 * FIRE_HEAT;
+const COLD: f32 = -6.0 * FIRE_HEAT;
 const COLDS: u8 = 8;
 
 /// How fast ice is thrown and falls, in blocks per second, and per second squared, and after how many seconds it's gone.
@@ -190,11 +185,6 @@ impl Bolt {
     pub(crate) fn hold_still(&mut self) {
         self.previous_pos = self.pos;
     }
-}
-
-/// How big one is that's so many years old, next to a bear. It grows ever slower.
-pub fn size(years: f32) -> f32 {
-    1.0 + (BIGGEST - 1.0) * (1.0 + years / GROWS).ln() / (1.0 + LIVES / GROWS).ln()
 }
 
 /// How much of all of its health one this big loses where it's this warm, in some seconds. Ice melts by its surface, and a
@@ -799,7 +789,7 @@ impl Sim {
         let range = || -reach..=reach;
         let cells = range().flat_map(|x| range().flat_map(move |y| range().map(move |z| IVec3::new(x, y, z))));
         let mut cells: Vec<_> = cells.filter(|c| c.as_vec3().length() <= size).collect();
-        cells.sort_by_key(|c| (c.y, c.length_squared()));
+        cells.sort_by_rank(|c| (c.y, c.length_squared()));
         // Not its own egg, nor what bees or birds live in.
         let is_home = |b: Block| b.is_nest() || b.is_hive();
         let gives_way = |b: Block| (b.can_be_crushed() && !is_home(b)) || b == Block::Water;
@@ -885,6 +875,7 @@ impl Sim {
                 None => self.animals.ecology.dragons.push(dragon),
             }
         }
+        FAR_DRAGONS.set(self.animals.ecology.dragons.len() as u64);
     }
 
     /// Correct where dragons can nest by the ground of chunks that were just loaded.
@@ -942,8 +933,9 @@ impl Sim {
             }
         }
         away::live_all(away, seconds, &mut wilds, &land);
-        for animal in wilds.caught {
+        for mut animal in wilds.caught {
             self.note_death(&animal, Why::Killed);
+            self.shed_saddle(&mut animal);
         }
     }
 
@@ -1064,6 +1056,7 @@ pub(crate) fn throw(to: Vec3) -> Vec3 {
 mod tests {
     use super::*;
     use glam::Vec3Swizzles;
+    use taiga_chunks::lairs::{OLDEST, YOUNGEST};
 
     #[test]
     fn one_is_there_only_while_a_player_could_see_it() {
@@ -1211,13 +1204,6 @@ mod tests {
     }
 
     #[test]
-    fn they_grow_ever_slower_from_a_bear_to_a_house() {
-        assert!((size(0.0) - 1.0).abs() < 0.01 && (size(LIVES) - BIGGEST).abs() < 0.01);
-        let grows = |from: f32| size(from + 20.0) - size(from);
-        assert!(grows(0.0) > 2.0 * grows(60.0) && grows(60.0) > 2.0 * grows(300.0) && grows(300.0) > 0.0);
-    }
-
-    #[test]
     fn bigger_ones_are_tougher_hit_harder_and_breathe_farther() {
         let [young, old] = [YOUNGEST, OLDEST].map(size);
         assert!(toughness(old) > 5.0 * toughness(young));
@@ -1232,7 +1218,7 @@ mod tests {
         let gives = |years: f32| {
             let mut dragon = Animal::at(Kind::IceDragon, Vec3::ZERO);
             dragon.life = Life::aged(years);
-            let [meat, _, bones, hide, _] = dragon.gives().map(|g| g.1);
+            let [meat, _, bones, hide, ..] = dragon.gives().map(|g| g.1);
             [meat, bones, hide]
         };
         let ages = [0.0, 10.0, MATURE, 100.0, OLDEST].map(gives);

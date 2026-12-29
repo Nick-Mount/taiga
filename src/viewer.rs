@@ -61,7 +61,7 @@ impl Spot {
     fn item(self) -> Option<Item> {
         match self {
             Spot::Item(item, _) => Some(item),
-            Spot::Thing(Source::Block(block), _) => Some(block.item()),
+            Spot::Thing(Source::Block(block), _) => Some(sources::item_of(block)),
             _ => None,
         }
     }
@@ -193,9 +193,10 @@ fn heading(row: Row) -> &'static str {
             Way::Salt => "With salt in hand",
             Way::Drying => "On a rack",
             Way::Smoke => "On a rack over a fire",
-            Way::Pot => "In a pot in a closed forge",
-            Way::Cast => "In a cast in a closed forge",
+            Way::Retort => "In a retort in the wall of a closed forge",
+            Way::Cast => "In a cast in the wall of a closed forge",
             Way::Deer => "From a tame deer with young",
+            Way::Sheep => "From a tame sheep",
         },
         Row::Made(_) => "By hand",
     }

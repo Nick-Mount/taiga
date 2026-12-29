@@ -71,7 +71,7 @@ fn find_all() -> HashMap<Item, Vec<Source>> {
             None => of_it.push((source, count)),
         }
     };
-    for &block in Block::ALL.iter().filter(|b| b.is_found()) {
+    for &block in Block::ALL.iter().filter(|&&b| is_found(b)) {
         for i in 0..TRIES {
             let given = drops(block, IVec3::new(i, i * 7, i * 13), i as u32 * 31);
             given.into_iter().filter(|g| g.1 > 0).for_each(|(item, count)| add(item, Source::Block(block), count));
@@ -114,31 +114,30 @@ pub fn harvest(item: Item) -> Option<(Block, Vec<(Item, u32)>)> {
     Some((ripe, ripe.harvest()?))
 }
 
-impl Block {
-    /// Whether it's there by itself, or grows from what's sown. Of those that only differ in how much there is of something, it's one.
-    fn is_found(self) -> bool {
-        let is_more = self.nth(Block::Snow2, Block::Snow7).is_some()
-            || self.eggs().is_some_and(|eggs| eggs != 1)
-            || self.combs().is_some_and(|combs| combs != 1)
-            || self.cones().is_some_and(|cones| cones != 1);
-        let is_part = self.is_grass_top() || self.snowy_grass().is_some() || self.upright() != self;
-        // The same tree or bush at another time.
-        let is_same = self.is_twigs() || matches!(self.bush(), Some((_, crate::Bush::Unhealthy | crate::Bush::Dead)));
-        let is_unripe = self.is_crop() && !self.is_ripe_crop();
-        let is_placed = self.lone().is_some()
-            || self.ice_layers().is_some()
-            || self.is_tilled()
-            || self.in_engine()
-            || is_made(Item::Block(self.as_carried()));
-        // There's none in the ground yet.
-        let is_missing = Metal::ALL.into_iter().any(|m| m.melts_at().is_none() && m.ore() == Some(self));
-        !(is_more || is_part || is_same || is_unripe || is_placed || is_missing || self.is_spring())
-    }
+/// Whether it's there by itself, or grows from what's sown. Of those that only differ in how much there is of something, it's one.
+fn is_found(block: Block) -> bool {
+    let is_more = block.nth(Block::Snow2, Block::Snow7).is_some()
+        || block.eggs().is_some_and(|eggs| eggs != 1)
+        || block.combs().is_some_and(|combs| combs != 1)
+        || block.cones().is_some_and(|cones| cones != 1);
+    let is_part = block.is_grass_top() || block.snowy_grass().is_some() || block.upright() != block;
+    // The same tree or bush at another time.
+    let is_same = block.is_twigs() || matches!(block.bush(), Some((_, crate::Bush::Unhealthy | crate::Bush::Dead)));
+    let is_unripe = block.is_crop() && !block.is_ripe_crop();
+    let is_placed = block.lone().is_some()
+        || block.ice_layers().is_some()
+        || block.is_tilled()
+        || block.in_engine()
+        || block.is_antlers()
+        || is_made(Item::Block(block.as_carried()));
+    // There's none in the ground yet.
+    let is_missing = Metal::ALL.into_iter().any(|m| m.melts_at().is_none() && m.ore() == Some(block));
+    !(is_more || is_part || is_same || is_unripe || is_placed || is_missing || block.is_spring())
+}
 
-    /// What's carried of it, as an item.
-    pub fn item(self) -> Item {
-        Item::Block(self.upright().as_carried())
-    }
+/// What's carried of it, as an item.
+pub fn item_of(block: Block) -> Item {
+    Item::Block(block.upright().as_carried())
 }
 
 /// Where to look for something that's in the world by itself, or how to get it.
@@ -173,44 +172,43 @@ pub fn found(item: Item) -> Option<&'static str> {
         Item::Rotten => "Any food becomes this when it's kept for too long.",
         Item::Nugget(Metal::Copper) => "They lie on dry ground, in some regions more than in others.",
         Item::Nugget(Metal::Iron) => "They lie on the ground in the far north, and in craters.",
-        Item::Block(block) => return block.where_found(),
+        Item::Block(block) => return where_found(block),
         _ => return None,
     })
 }
 
-impl Block {
-    fn where_found(self) -> Option<&'static str> {
-        let grows = |wood| match wood {
-            Wood::Spruce => "They grow in deep soil that's neither dry nor soaked.",
-            Wood::Pine => "They grow in dry, sandy or thin soil.",
-            Wood::Larch => "They grow in wet, poor soil, as in bogs.",
-            Wood::Birch => "They grow in rich soil with a lot of light.",
-            Wood::Dead => "Dead trees stand here and there among the others.",
-        };
-        Some(match self {
-            Block::Water => "It's in rivers, lakes and the ocean.",
-            Block::IceLayer1 => "Cut it from water that froze.",
-            Block::Snow1 => "It falls when it's cold.",
-            Block::Stone | Block::Slate | Block::Limestone => "The rock under the soil is in layers of these.",
-            Block::Granite => "It came up through other rock here and there. Boulders are made of it.",
-            Block::Gravel => "It's on banks, under cliffs and high up in the mountains.",
-            Block::Dirt => "It's nearly everywhere, under grass, moss and needles.",
-            Block::DarkEarth => "Rich soil, under lush grass. There's more of it near rivers.",
-            Block::Sand => "It's where the ground is dry and poor.",
-            Block::Mud => "It's on banks, at the bottom of water, and in bogs.",
-            Block::Clay => "It's on banks, at the bottom of water, and deep under wet soil.",
-            Block::CopperOre => "It's in veins in the rock. Look for them where nuggets lie on the ground.",
-            Block::IronOre => "It's in thick veins in the rock of the far north, and in craters.",
-            Block::SpruceLog | Block::ThinSpruceLog | Block::SpruceLeaves => grows(Wood::Spruce),
-            Block::PineLog | Block::ThinPineLog | Block::PineLeaves => grows(Wood::Pine),
-            Block::LarchLog | Block::ThinLarchLog => grows(Wood::Larch),
-            Block::BirchLog | Block::ThinBirchLog => grows(Wood::Birch),
-            Block::DeadLog => grows(Wood::Dead),
-            _ if self.is_sapling() => "They sprout near full-grown trees of their kind.",
-            _ if self.bush().is_some() => "Dig up a bush to plant it elsewhere.",
-            _ => return None,
-        })
-    }
+fn where_found(block: Block) -> Option<&'static str> {
+    let grows = |wood| match wood {
+        Wood::Spruce => "They grow in deep soil that's neither dry nor soaked.",
+        Wood::Pine => "They grow in dry, sandy or thin soil.",
+        Wood::Larch => "They grow in wet, poor soil, as in bogs.",
+        Wood::Birch => "They grow in rich soil with a lot of light.",
+        Wood::Dead => "Dead trees stand here and there among the others.",
+    };
+    Some(match block {
+        Block::Water => "It's in rivers, lakes and the ocean.",
+        Block::IceLayer1 => "Cut it from water that froze.",
+        Block::Snow1 => "It falls when it's cold.",
+        Block::Stone | Block::Slate | Block::Limestone => "The rock under the soil is in layers of these.",
+        Block::Granite => "It came up through other rock here and there. Boulders are made of it.",
+        Block::Gravel => "It's on banks, under cliffs and high up in the mountains.",
+        Block::Dirt => "It's nearly everywhere, under grass, moss and needles.",
+        Block::DarkEarth => "Rich soil, under lush grass. There's more of it near rivers.",
+        Block::Sand => "It's where the ground is dry and poor.",
+        Block::Mud => "It's on banks, at the bottom of water, and in bogs.",
+        Block::Clay => "It's on banks, at the bottom of water, and deep under wet soil.",
+        Block::Antlers => "Cut up a dead, grown moose to get them.",
+        Block::CopperOre => "It's in veins in the rock. Look for them where nuggets lie on the ground.",
+        Block::IronOre => "It's in thick veins in the rock of the far north, and in craters.",
+        Block::SpruceLog | Block::ThinSpruceLog | Block::SpruceLeaves => grows(Wood::Spruce),
+        Block::PineLog | Block::ThinPineLog | Block::PineLeaves => grows(Wood::Pine),
+        Block::LarchLog | Block::ThinLarchLog => grows(Wood::Larch),
+        Block::BirchLog | Block::ThinBirchLog => grows(Wood::Birch),
+        Block::DeadLog => grows(Wood::Dead),
+        _ if block.is_sapling() => "They sprout near full-grown trees of their kind.",
+        _ if block.bush().is_some() => "Dig up a bush to plant it elsewhere.",
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -243,6 +241,7 @@ mod tests {
         assert_eq!(sources(Item::Salt), [Source::Block(Block::RockSalt)]);
         assert_eq!(sources(Item::DragonEgg), [Source::Block(Block::DragonNest1)]);
         assert!(sources(Item::Fur).contains(&Source::Animal(Kind::Bear)));
+        assert_eq!(sources(Item::Block(Block::Antlers)), [Source::Animal(Kind::Moose)]);
         assert!(sources(Item::Block(Block::Planks)).is_empty());
         assert!(!sources(Item::Egg).iter().any(|s| matches!(s, Source::Block(b) if b.is_small_bed())));
     }
