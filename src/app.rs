@@ -1373,9 +1373,12 @@ impl App {
 
     fn input(&self) -> Input {
         // Who sits only taps it, to get out.
-        let crouch = self.presses.holds(Hold::Crouch)
-            && !self.client.player.seated
-            && !matches!(self.mode, hud::Screen::Menu(_));
+        let crouch = !self.client.player.seated
+            && match self.mode {
+                hud::Screen::Menu(_) => false,
+                hud::Screen::Inventory(_) => self.presses.crouches_in_inventory(),
+                _ => self.presses.holds(Hold::Crouch),
+            };
         if !matches!(self.mode, hud::Screen::Playing) {
             return Input { crouch, ..Default::default() };
         }
