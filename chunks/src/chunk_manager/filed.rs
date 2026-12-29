@@ -4,7 +4,7 @@
 use crate::chunk::ChunkPos;
 use crate::hash::HashMap;
 use crate::land::Survey;
-use crate::store::Shelf;
+use crate::shelf::Shelf;
 use crate::torus::wrap_chunk;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -20,7 +20,7 @@ pub(crate) struct Filed {
 }
 
 impl Filed {
-    pub fn shelf(&self) -> Option<&Arc<Shelf>> {
+    pub(crate) fn shelf(&self) -> Option<&Arc<Shelf>> {
         self.shelf.get()
     }
 
@@ -31,7 +31,7 @@ impl Filed {
     }
 
     /// What a chunk is like from afar that isn't in memory, if there is one.
-    pub fn survey(&self, pos: ChunkPos) -> Option<Arc<Survey>> {
+    pub(crate) fn survey(&self, pos: ChunkPos) -> Option<Arc<Survey>> {
         let (shelf, pos) = (self.shelf()?, wrap_chunk(pos));
         if let Some(known) = self.afar.lock().unwrap().get(&pos) {
             return known.clone();
@@ -47,7 +47,7 @@ impl Filed {
     }
 
     /// These may have been read before they were changed.
-    pub fn forget(&self, gone: &[ChunkPos]) {
+    pub(crate) fn forget(&self, gone: &[ChunkPos]) {
         let mut afar = self.afar.lock().unwrap();
         gone.iter().for_each(|pos| drop(afar.remove(&wrap_chunk(*pos))));
     }
