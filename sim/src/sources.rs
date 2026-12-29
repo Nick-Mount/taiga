@@ -161,7 +161,7 @@ pub fn found(item: Item) -> Option<&'static str> {
         }
         Item::Hide | Item::Fur => "Cut up a dead animal to get it.",
         Item::Bone => "Cut up a dead animal to get some.",
-        Item::Fat => "Cut up a dead animal that has some. Deer and bears have more when they're well fed.",
+        Item::Fat => "Cut up a dead animal that has some. Deer, sheep, moose and bears have more if they're well fed.",
         Item::Feather => "Cut up a dead bird to get some. There are some in the nests of geese too.",
         Item::Meat(Meat::Game(_), Cure::Raw) => "Cut up a dead animal to get it. Big animals give big pieces.",
         Item::Meat(Meat::Fish(_), Cure::Raw) => "Catch fish with a rod or a spear. Big fish give big pieces.",

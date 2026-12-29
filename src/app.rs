@@ -1200,7 +1200,7 @@ impl App {
             return false;
         }
         match &event.logical_key {
-            Key::Named(NamedKey::Backspace) => open.book.erase(),
+            Key::Named(NamedKey::Backspace) => open.erase(),
             Key::Named(NamedKey::Enter) => open.book.stop_typing(),
             _ => return event.text.as_ref().is_some_and(|text| open.type_in(text)),
         }

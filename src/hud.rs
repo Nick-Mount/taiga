@@ -106,7 +106,7 @@ pub struct Open {
     pub book: Book,
     /// In pixels.
     pub cursor: Vec2,
-    /// Whether it was moved since something was typed into the search.
+    /// Whether it was moved since the search was last typed into, or something in it was erased.
     pub has_pointed: bool,
     pub clicks: Clicks,
     /// Whether it's open because of a chest, as in `Sim::open_chest`, which is there instead of the recipe book.
@@ -127,8 +127,13 @@ impl Open {
         self.book.type_in(text)
     }
 
+    pub fn erase(&mut self) {
+        self.has_pointed = false;
+        self.book.erase();
+    }
+
     /// Whether a key that looks things up does so while the search is typed into: only for who has pointed at something since
-    /// the last letter. Otherwise it's a letter like any other, wherever the cursor was left.
+    /// they last typed or erased one. Otherwise it's a letter like any other, wherever the cursor was left.
     pub fn looks_up_from_search(&self, inventory: &Inventory, layout: &Layout) -> bool {
         self.has_pointed && self.pointed_at(inventory, layout).is_some()
     }
@@ -1157,6 +1162,9 @@ mod tests {
         assert!(!open.looks_up_from_search(&inventory, &layout), "they're still typing");
         open.move_cursor(result);
         assert!(open.looks_up_from_search(&inventory, &layout));
+        open.erase();
+        assert!(!open.looks_up_from_search(&inventory, &layout), "they go on typing");
+        open.move_cursor(result);
         open.look_up(&inventory, &layout, Side::Ways);
         assert!(open.viewer.is_open());
         open.move_cursor(Vec2::ZERO);

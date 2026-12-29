@@ -55,8 +55,8 @@ impl SledKind {
     fn does(self) -> &'static str {
         match self {
             SledKind::Sled => {
-                "Carries up to 4 crates or chests with what's in them. Pull it by its rope, or tie it to a tame deer or moose. It \
-                 glides on snow and ice."
+                "Carries up to 4 crates or chests with what's in them. Pull it by its rope, or tie it to a tame deer \
+                 or moose. It glides on snow and ice."
             }
             SledKind::Cart => "Carries up to 4 crates or chests on rails. You can ride in it while it's empty.",
             SledKind::EngineCar => {
