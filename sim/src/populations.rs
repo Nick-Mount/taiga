@@ -14,6 +14,7 @@ use crate::forage::{Eaten, Plant};
 use crate::generate::WATER_LEVEL;
 use crate::hash::{HashMap, HashSet};
 use crate::jobs::Job;
+use crate::metrics::count_far_animals;
 use crate::overview::Progress;
 use crate::players::Crowd;
 use crate::regions::caves::is_dusk;
@@ -264,6 +265,8 @@ impl Populations {
                 regions.leave(Head { kind, at: head.pos.into(), herd: head.herd, grown: head.grown });
             }
         }
+        // Until the first step, which only passes while someone is there.
+        count_far_animals(&regions.counts());
         (self.regions, self.step, self.left) = (Some(regions), None, None);
     }
 
