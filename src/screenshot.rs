@@ -175,9 +175,12 @@ pub struct Options {
     /// Who those are, in the same order, and after them, the player.
     characters: Vec<Character>,
     friends_do: Option<f32>,
-    /// Where a sled is, which way its front is, in degrees, and how many crates of logs are on it. The first of `animals`
-    /// pulls it, if there are any.
+    /// Where a sled is, which way its front is, in degrees, and how many crates of logs are on it. All of `animals`
+    /// pull it, if there are any.
     sled: Option<[f32; 4]>,
+    /// Whether that's a big one, and whether it has a seat, which the player sits on, or else the first of `friends`.
+    sled_big: bool,
+    sled_driven: Option<bool>,
     /// The same for carts, which go on rails that are there.
     carts: Vec<[f32; 4]>,
     /// Where an engine car on rails is, which way its front is, in degrees, and what's in the cars behind it: `c` for a
@@ -375,6 +378,8 @@ impl Options {
                 "--globe-far" => options.globe_far = Some(value.parse().ok()?),
                 "--ground" => options.ground = Some(numbers(value)?),
                 "--sled" => options.sled = Some(numbers(value)?),
+                "--sled-big" => options.sled_big = value == "true",
+                "--sled-driven" => options.sled_driven = Some(by_player(value)?),
                 // Like `3.5,-2.5,90,4;5.5,-2.5,90,0`.
                 "--carts" => {
                     options.carts.extend(value.split(';').map(numbers).collect::<Option<Vec<_>>>()?);
@@ -417,11 +422,7 @@ impl Options {
                     options.dragons_attack = Some(Attack { strike: Strike::named(strike)?, time, way });
                 }
                 "--animals-ridden" => {
-                    options.animals_ridden = Some(match value.as_str() {
-                        "player" => true,
-                        "friends" => false,
-                        _ => return None,
-                    });
+                    options.animals_ridden = Some(by_player(value)?);
                 }
                 "--animals-saddled" => options.animals_saddled = value == "true",
                 "--animals-milk" => options.animals_milk = Some(value.parse().ok()?),
@@ -729,6 +730,15 @@ pub fn put(sim: &mut Sim, boxes: &[(taiga_sim::Block, glam::IVec3, glam::IVec3)]
                 }
             }
         }
+    }
+}
+
+/// Whether it's the player who does it, rather than others.
+fn by_player(who: &str) -> Option<bool> {
+    match who {
+        "player" => Some(true),
+        "friends" => Some(false),
+        _ => None,
     }
 }
 
@@ -1170,11 +1180,17 @@ pub fn take(options: &mut Options) {
     if let Some([x, z, yaw, crates]) = options.sled {
         let y = sim.world.prepare(x.floor() as i32, z.floor() as i32).y;
         let mut sled = Sled::at(glam::Vec3::new(x, y, z), yaw.to_radians());
-        load(&mut sled, crates as usize);
-        if let Some(animal) = sim.animals.all.first_mut() {
+        if options.sled_big {
+            sled.kind = SledKind::BigSled;
+        }
+        sled.seat = options.sled_driven.is_some();
+        let first = if sled.seat { 2 } else { 0 };
+        load(&mut sled, first + crates as usize);
+        sled.crates[..first].fill(None);
+        for (i, animal) in sim.animals.all.iter_mut().enumerate() {
             // Nobody else is called that.
-            (animal.life.tame, animal.life.id) = (true, u32::MAX);
-            sled.pulled = Some(Puller::Animal(u32::MAX));
+            (animal.life.tame, animal.life.id) = (true, u32::MAX - i as u32);
+            sled.ropes.push(Puller::Animal(animal.life.id));
         }
         sim.sleds.push(sled);
     }
@@ -1229,6 +1245,13 @@ pub fn take(options: &mut Options) {
             cart.rider = riders.next();
         }
         pass(&mut sim, 0.5);
+    }
+    if let Some(by_player) = options.sled_driven {
+        let driver = if by_player { sim.id } else { PlayerId(1) };
+        let yaw = sim.sleds[0].yaw;
+        sim.sleds[0].rider = Some(driver);
+        sim.as_player(driver, |sim| (sim.player.seated, sim.player.yaw) = (true, yaw));
+        pass(&mut sim, 0.2);
     }
     if let Some(by_player) = options.animals_ridden {
         let mut riders = by_player.then_some(sim.id).into_iter().chain(&mut rowers);
@@ -1407,13 +1430,14 @@ pub fn take(options: &mut Options) {
             let frames_per_tick = if options.frame_ticks.is_some() { 1 } else { FRAMES_PER_TICK };
             let part = frame % frames_per_tick;
             for _ in 0..if part == 0 { options.frame_ticks.unwrap_or(1) } else { 0 } {
-                if sim.player.rides.is_some() {
+                let drives = |id: PlayerId| sim.sleds.iter().any(|sled| sled.seat && sled.rider == Some(id));
+                if sim.player.rides.is_some() || drives(sim.id) {
                     // What they ride goes, as fast as it does by itself.
                     sim.tick(&Input { walk: glam::Vec2::Y, run: speed > GALLOPS, ..Default::default() });
                     viewer.update(&sim);
                     continue;
                 }
-                let rider = sim.others().position(|p| p.player.rides.is_some());
+                let rider = sim.others().position(|p| p.player.rides.is_some() || drives(p.id));
                 if let Some(n) = rider.filter(|_| speed == 0.0) {
                     let (_, _, input, _) = &options.friends[n];
                     sim.as_player(PlayerId(n as u128 + 1), |sim| sim.tick(&Input { run: true, ..*input }));

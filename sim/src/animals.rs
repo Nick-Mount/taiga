@@ -430,6 +430,8 @@ pub struct Animal {
     /// Whether it's asleep until spring, unless it's woken.
     pub hibernating: bool,
     pub life: Life,
+    /// The `Life::id` of the first one that pulls the same sled, which may be itself, if it's harnessed to one.
+    pub(crate) team: Option<u32>,
     /// How much weight it feels of the sled that it's harnessed to, if it is.
     pub(crate) pull: Option<f32>,
     /// Where its mother is, if she's near too.
@@ -1182,7 +1184,7 @@ impl Animal {
         } else {
             slowed(1.0 - self.kind.slowed() * layers, under / self.size().1)
         };
-        let slow = slow * self.pull.map_or(1.0, |pull| load::hauling_speed(self.kind, pull));
+        let slow = slow * self.pull.map_or(1.0, |pull| load::hauling_speed(self.strength(), pull));
         let blend = 1.0 - (-TICK * if self.on_ground || under > 0.0 { 12.0 } else { 6.0 }).exp();
         let current = if around.has_water { world.current(self.pos + Vec3::Y * AT_FEET) } else { Vec3::ZERO };
         let change = (wanted * slow + current - self.velocity) * blend;
@@ -1317,6 +1319,12 @@ impl Animal {
 
     /// Go about, now this way, now that, and rest in between.
     pub(crate) fn wander(&mut self, world: &World, ticks: u32, speed: f32, random: &mut Random) -> Vec3 {
+        // In harness, it stands and waits.
+        if self.pull.is_some() { Vec3::ZERO } else { self.wander_off(world, ticks, speed, random) }
+    }
+
+    /// The same, but also in harness.
+    pub(crate) fn wander_off(&mut self, world: &World, ticks: u32, speed: f32, random: &mut Random) -> Vec3 {
         if self.kind == Kind::Beaver {
             return self.wander_by_water(world, ticks, speed, random);
         }
@@ -1601,11 +1609,11 @@ pub(crate) struct Others {
 /// Who an animal is, whether it's dead, and whether it's one to fear that sleeps. If any of that changes, others have to know
 /// at once: whoever is bitten by a bear that just woke up is angry at it.
 #[derive(PartialEq)]
-struct Known(u32, bool, bool);
+struct Known(u32, bool, bool, Option<u32>);
 
 impl Known {
     fn of(animal: &Animal) -> Self {
-        Self(animal.tag, animal.is_dead(), animal.asleep && animal.is_feared())
+        Self(animal.tag, animal.is_dead(), animal.asleep && animal.is_feared(), animal.team)
     }
 }
 
@@ -1977,7 +1985,8 @@ impl Sim {
         let fought_by_beetles: Vec<_> = players.iter().chain(&known.for_beetles).copied().collect();
         let feared_by_small: Vec<_> = feared.iter().chain(flying).copied().collect();
         let mut bitten = Vec::new();
-        let ridden: Vec<_> = self.everyone().filter_map(|p| p.player.rides).collect();
+        let mut ridden: Vec<_> = self.everyone().filter_map(|p| p.player.rides).collect();
+        ridden.extend(self.drive_teams(&ridden));
         self.forget_dug();
         self.tick_rafts(&feared);
         self.note_who_is_by_lodges();
@@ -2016,7 +2025,11 @@ impl Sim {
                     animal.step(&self.world, Vec3::ZERO, false);
                 }
             } else if ridden.contains(&animal.life.id) {
-                // It went on already: see `riding`.
+                // It went on already: see `riding` and `teams`.
+            } else if let Some(back) = self.keeps_up(animal) {
+                animal.be_led();
+                animal.step(&self.world, back, true);
+                self.hear_paws(animal, walked);
             } else if animal.kind == Kind::CaveSpider {
                 let bites = self.tick_spider(animal, &players, &known.for_spiders, spiders);
                 bitten.extend(bites.map(|i| caught(animal, i)));
@@ -2199,7 +2212,10 @@ impl Sim {
         }
         animal.doing = now.map(|n| n.0);
         if !afraid {
-            animal.stamina = (animal.stamina + 0.3 * animal.since_it_did()).min(STAMINA);
+            // Those in harness rest in `drive_teams`.
+            if animal.pull.is_none() {
+                animal.stamina = (animal.stamina + 0.3 * animal.since_it_did()).min(STAMINA);
+            }
             let speaks = animal.kind.walks_in_herds() || animal.kind == Kind::Moose;
             if speaks && !matches!(animal.doing, Some(Doing::GoesToBed | Doing::Sleeps)) {
                 let (sound, every) = match (animal.kind, season(self.time)) {
@@ -2287,8 +2303,7 @@ impl Sim {
                 let gets_down = was_up.is_some_and(|r| r.nest != meal.0);
                 Some(if gets_down { Vec3::ZERO } else { self.go_and_eat(animal, meal, was_up) })
             }
-            // In harness, it stands and waits.
-            Doing::Strolls if was_up.is_some() || animal.pull.is_some() => Some(Vec3::ZERO),
+            Doing::Strolls if was_up.is_some() => Some(Vec3::ZERO),
             Doing::Strolls => Some(animal.wander(&self.world, self.ticks, 1.2, &mut self.animals.random)),
         }
     }
