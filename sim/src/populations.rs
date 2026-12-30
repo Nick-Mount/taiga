@@ -19,14 +19,14 @@ use crate::overview::Progress;
 use crate::players::Crowd;
 use crate::regions::caves::is_dusk;
 use crate::regions::fares::Fares;
-use crate::regions::kinds::{FOOD, Food};
-use crate::regions::real::{Head, eats_most, goes_in_herds, grows_as, number};
+use crate::regions::kinds::{FOOD, Food, KINDS};
+use crate::regions::real::{Head, REAL, eats_most, goes_in_herds, grows_as, number};
 use crate::regions::{Passed, Regions};
 use crate::save::{SavedHead, SavedNumbers, Squares};
 use crate::store::Shelf;
 use crate::sun::{beam, sun};
 use crate::tally::Why;
-use crate::ways::{CHUNKS, Seen};
+use crate::ways::{CHUNKS, Look, Seen};
 use crate::{DAY, Flat, Land, Point, Sim, World};
 use glam::{IVec3, Vec2};
 use std::collections::VecDeque;
@@ -60,6 +60,9 @@ const IN_VIEW: [(Kind, usize); 11] = [
 const VIEW: (f32, f32) = (10.0, 36.0);
 /// How many chunks are looked at in a tick for whether animals can still go the same ways.
 const LOOKS: usize = 4;
+
+/// The kinds that there used to be the most of. The land feeds half as many of them as it did: see `Sim::halve_animals`.
+pub(crate) const NOW_HALF: [Kind; 4] = [Kind::Hare, Kind::Squirrel, Kind::Chipmunk, Kind::Robin];
 
 /// Whether those of a kind that aren't on loaded land are numbers: all but ice dragons, which come with their lairs, and
 /// frost walkers, which come with the cold.
@@ -309,8 +312,8 @@ impl Populations {
         // to be real first.
         let is_ready = self.step.is_none() && self.left.is_none() && self.changed.is_empty();
         let Some(regions) = self.regions.as_mut().filter(|_| is_ready) else { return };
-        for (pos, chunk) in self.looks.take(LOOKS, chunks, |chunks, pos| chunks.known(&pos), ChunkManager::bring) {
-            self.fares.forget(&regions.see(pos, &chunk));
+        for (pos, chunk) in self.looks.take(LOOKS, chunks, |chunks, pos| chunks.share(&pos), ChunkManager::bring) {
+            self.fares.forget(&regions.look_at(pos, Look::at_stored(&chunk)));
         }
     }
 
@@ -520,7 +523,7 @@ impl Populations {
         let Some(regions) = &mut self.regions else { return };
         for pos in self.looks.left() {
             if let Some(chunk) = chunks.blocks(&pos) {
-                self.fares.forget(&regions.see(pos, &chunk));
+                self.fares.forget(&regions.look_at(pos, Look::at(&chunk)));
             }
         }
     }
@@ -622,13 +625,13 @@ fn clear_nests(all: &[Animal], ecology: &mut Ecology, is_here: impl Fn(ChunkPos)
     heads
 }
 
-/// Every second one of each kind, but no ice dragon: there are as many of those as ever.
-fn is_second() -> impl FnMut(Kind) -> bool {
+/// Every second one of each kind that `goes`.
+fn is_second(goes: impl Fn(Kind) -> bool) -> impl FnMut(Kind) -> bool {
     let mut seen: HashMap<Kind, usize> = HashMap::default();
     move |kind| {
         let seen = seen.entry(kind).or_default();
         *seen += 1;
-        seen.is_multiple_of(2) && kind != Kind::IceDragon
+        seen.is_multiple_of(2) && goes(kind)
     }
 }
 
@@ -680,17 +683,22 @@ impl Sim {
         Some([before, regions.count(k)])
     }
 
-    /// Half of all wild animals but ice dragons are gone, in a world from when the land fed twice as many. Otherwise they'd
-    /// eat it bare first, and starve.
-    pub(crate) fn halve_animals(&mut self) {
+    /// Half of all wild animals of some kinds are gone, in a world from when the land fed twice as many of `those`. Otherwise
+    /// they'd eat it bare first, and starve.
+    pub(crate) fn halve_animals(&mut self, those: impl Fn(Kind) -> bool) {
         if let Some(saved) = &mut self.populations.saved {
-            saved.regions.iter_mut().flat_map(|region| &mut region.animals).for_each(|count| *count /= 2.0);
-            saved.herds.iter_mut().for_each(|herd| herd.size /= 2.0);
-            let mut goes = is_second();
+            let halved = |name: &str| KINDS.iter().position(|k| k.name == name).is_some_and(|k| those(REAL[k]));
+            let halved_kinds: Vec<_> = saved.kinds.iter().map(|name| halved(name)).collect();
+            for region in &mut saved.regions {
+                let counts = region.animals.iter_mut().zip(&halved_kinds).filter(|(_, halved)| **halved);
+                counts.for_each(|(count, _)| *count /= 2.0);
+            }
+            saved.herds.iter_mut().filter(|herd| halved(&herd.kind)).for_each(|herd| herd.size /= 2.0);
+            let mut goes = is_second(&those);
             saved.heads.retain(|head| Kind::named(&head.kind).is_none_or(|kind| !goes(kind)));
-            saved.halved = true;
+            (saved.halved, saved.halved_small) = (true, true);
         }
-        let mut goes = is_second();
+        let mut goes = is_second(&those);
         self.animals.all.retain(|a| a.is_dead() || a.life.is_kept() || !goes(a.kind));
     }
 
@@ -993,7 +1001,6 @@ mod tests {
     use crate::ecology::Newborn;
     use crate::nests::{Egg, Nest};
     use crate::regions::GOOD_LAND;
-    use crate::regions::kinds::KINDS;
     use crate::young::Life;
     use crate::{Block, Input};
     use glam::Vec3Swizzles;
@@ -1145,6 +1152,28 @@ mod tests {
             let left = |kind: Kind| again.animals.all.iter().filter(|a| a.kind == kind).count();
             assert_eq!([Kind::Hare, Kind::Deer, Kind::IceDragon].map(left), [4, 2 + 3, 2]);
             assert_eq!(again.populations.saved.as_ref().unwrap().regions[0].animals, [4.0]);
+            again = Sim::load(&again.save(), 2).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_world_from_when_there_were_twice_as_many_hares_loses_half_of_those_once_and_no_wolves() {
+        let mut sim = Sim::new(1, 2);
+        sim.populations.set(GOOD_LAND.clone(), &sim.world.chunks);
+        let at = sim.player.pos;
+        let of = |kind: Kind, count: usize| std::iter::repeat_with(move || Animal::at(kind, at)).take(count);
+        sim.animals.all = of(Kind::Hare, 6).chain(of(Kind::Wolf, 4)).chain(of(Kind::Deer, 4)).collect();
+        let mut save = sim.save();
+        let numbers = save.state.numbers.as_mut().unwrap();
+        numbers.regions[0].animals = vec![8.0; KINDS.len()];
+        numbers.halved_small = false;
+        let mut again = Sim::load(&save, 2).unwrap();
+        for _ in 0..2 {
+            let left = |kind: Kind| again.animals.all.iter().filter(|a| a.kind == kind).count();
+            assert_eq!([Kind::Hare, Kind::Wolf, Kind::Deer].map(left), [3, 4, 4]);
+            let counts = &again.populations.saved.as_ref().unwrap().regions[0].animals;
+            let expected = REAL.map(|kind| if NOW_HALF.contains(&kind) { 4.0 } else { 8.0 });
+            assert_eq!(*counts, expected);
             again = Sim::load(&again.save(), 2).unwrap();
         }
     }
@@ -1362,7 +1391,7 @@ mod tests {
         let nest = |kind, eggs| Nest { eggs, ..Nest::new(kind, 0, sim.player.pos.xz()) };
         let mut dead = Egg::warmed(0.0);
         dead.pass(false, DAY);
-        let nests = [nest(Kind::Goose, vec![Egg::of(true)]), nest(Kind::Jay, vec![dead])];
+        let nests = [nest(Kind::Goose, vec![Egg::tame(None)]), nest(Kind::Jay, vec![dead])];
         sim.animals.ecology.nests.extend(nests);
         let hatching = sim.animals.ecology.nests.iter_mut().find(|n| n.birds() > 0).unwrap();
         hatching.eggs.pop();
@@ -1901,6 +1930,7 @@ mod tests {
     /// it, and if `nobody` was in the world, so that all were only numbers. Of plants, it tells how much is left by the
     /// numbers, and how much is `really` there of what the ground bears. `beside` is what's left where the same regions
     /// aren't loaded. With `CAVE=1` it's around the nearest cave, and with `HERD=sheep` where their nearest herd is.
+    /// With `ROW=20`, it's in that row of squares, where the most hares live.
     /// `FROM` is the day it starts on. Lines with `count` are how many of a kind there are then, and eggs. `HUNTERS` is
     /// how many of each kind that hunts are put there at first, as there are few. Lines with `full` are how many of
     /// those there are then, and of those that graze in herds, and how full they are, on average.
@@ -1953,6 +1983,14 @@ mod tests {
             let (size, at) = near.expect("there's a herd of them");
             println!("{size} {name} at {at:?}");
             (sim.player.pos.x, sim.player.pos.z) = (at.x, at.z);
+        }
+        if let Some(row) = env("ROW") {
+            let z = row.parse::<i32>().unwrap() * crate::regions::SIDE;
+            let hares = number(Kind::Hare).unwrap();
+            let most = |x: &i32| nobody.would_be_in(hares, ChunkPos::new(*x, z).within(radius).into_iter());
+            let x = (0..CHUNKS).step_by(16).max_by(|a, b| most(a).total_cmp(&most(b))).unwrap();
+            println!("chunk {x} {z}, {:.0} hares", most(&x));
+            (sim.player.pos.x, sim.player.pos.z) = (((x * SIZE) as f32).into(), ((z * SIZE) as f32).into());
         }
         let x = sim.player.pos.x.raw();
         go(&mut sim, x);

@@ -65,7 +65,7 @@ impl Piece {
             Piece::Tiny => 0.0005,
             Piece::Small => 0.005,
             Piece::Medium => 0.05,
-            Piece::Large => 0.5,
+            Piece::Large => 0.4,
         }
     }
 
