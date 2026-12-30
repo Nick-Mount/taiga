@@ -129,6 +129,8 @@ const SWALLOWS: u32 = 90;
 const FINDS_NOTHING: f32 = 30.0 * crate::TICK_RATE;
 /// Seconds between looking for a better way to flee.
 const FLEEING_TURNS: f32 = 0.3;
+/// The same if the way that it's on still leads off.
+const FLEES_ON: f32 = 1.0;
 /// How far it goes at a time with nothing to do, in blocks, and how many seconds it may stay there.
 const STROLLS: (f32, f32) = (3.0, 8.0);
 const RESTS: (f32, f32) = (5.0, 20.0);
@@ -1597,11 +1599,16 @@ impl Animal {
             return self.flee_to_water(world, self.pos - from, speed, random);
         }
         self.until_turn -= self.since_it_decided();
-        if !self.is_under_way(Aim::Away) || self.until_turn <= 0.0 {
+        let way = self.next_to(Aim::Away).zip(self.route.as_ref().and_then(Route::end));
+        let leads_off = way.map(|(next, end)| leads_off(from, self.pos, paths::center(next), paths::center(end)));
+        if leads_off.is_none_or(|leads_off| !flees_on(leads_off, FLEEING_TURNS - self.until_turn)) {
             let gait = self.gait().fleeing(from, self.pos);
             let score = |p: IVec3, way: f32| paths::center(p).xz().distance(from.xz()) - 0.3 * way;
             self.pick(world, &gait, Aim::Away, u32::MAX, score);
-            self.until_turn = FLEEING_TURNS;
+            // In the air, it can't look, and does so once it lands.
+            if !self.is_in_the_air() {
+                self.until_turn = FLEEING_TURNS;
+            }
         }
         self.walk(world, speed)
     }
@@ -3339,6 +3346,18 @@ fn plops(ashore: &mut f32, wet: bool, deep: bool) -> bool {
     false
 }
 
+/// Whether an animal at a point gets farther `from` another one by the end of its way, and doesn't go toward it now.
+fn leads_off(from: Point, at: Point, next: Point, end: Point) -> bool {
+    let gains = end.xz().distance(from.xz()) - at.xz().distance(from.xz());
+    gains > 1.0 && (next - at).with_y(0.0).dot(at - from) >= 0.0
+}
+
+/// Whether it keeps to the way that it has fled on for so many seconds, rather than look for a better one. What it runs from
+/// may have moved since.
+fn flees_on(leads_off: bool, seconds: f32) -> bool {
+    seconds < if leads_off { FLEES_ON } else { FLEEING_TURNS }
+}
+
 /// How fast what's this fast flees, with so many seconds left until it's tired.
 pub(crate) fn flees_at(kind: Kind, speed: f32, stamina: f32) -> f32 {
     if stamina > 0.0 && !kind.flies() { speed } else { speed.min(TIRED) }
@@ -3602,6 +3621,16 @@ mod tests {
         let fast = Kind::Deer.speed();
         assert_eq!(flees_at(Kind::Deer, fast, 1.0), fast);
         assert!(flees_at(Kind::Deer, fast, 0.0) < 0.6 * fast);
+    }
+
+    #[test]
+    fn it_keeps_to_the_way_it_flees_unless_that_leads_back_to_what_it_runs_from() {
+        assert_eq!([0.1, 0.5, 1.5].map(|seconds| flees_on(true, seconds)), [true, true, false]);
+        assert_eq!([0.1, 0.5, 1.5].map(|seconds| flees_on(false, seconds)), [true, false, false]);
+        let [at, next, end] = [0.0, 2.0, 8.0].map(|x| Point::from(Vec3::X * x));
+        // Behind it, right on its way, and past the end of that.
+        let leads_off = [-3.0, 3.0, 9.0].map(|x| leads_off(Point::from(Vec3::X * x), at, next, end));
+        assert_eq!(leads_off, [true, false, false]);
     }
 
     #[test]
