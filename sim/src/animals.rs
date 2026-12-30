@@ -571,6 +571,9 @@ pub struct Animal {
     /// Until which tick it doesn't look for one far off again, as it gets to none.
     #[serde(skip)]
     pub(crate) no_store_until: u32,
+    /// Where food is that a rat didn't get to, and until which tick it leaves that alone.
+    #[serde(skip)]
+    out_of_reach: Places<IVec3, u32>,
     /// How high it keeps to in loose snow in the next step, if it's on its way through that, and whether it goes down.
     #[serde(skip)]
     pub(crate) level: Option<f32>,
@@ -1554,6 +1557,11 @@ impl Animal {
         }
         self.until_turn -= self.since_it_did();
         self.until_turn <= 0.0
+    }
+
+    /// For how many ticks it doesn't look again for food that it didn't get to. Not all look again at once.
+    fn gives_up_for(&self) -> u32 {
+        ((1.0 + self.habit) * FINDS_NOTHING) as u32
     }
 
     /// Whether it's on its way somewhere since it got up, or was until just now, when it has to look again.
@@ -2599,7 +2607,7 @@ impl Sim {
             // Unless those were all of them.
             (deepest.is_finite(), Meal::Plant, &deep_plants),
         ];
-        let gives_up = self.ticks + ((1.0 + animal.habit) * FINDS_NOTHING) as u32;
+        let gives_up = self.ticks + animal.gives_up_for();
         // It looks on where it was when it had to wait, or it would never get to the last of them, and so never give up.
         let looked_for = looks_on(std::mem::take(&mut animal.looked_for), self.ticks);
         for (i, (_, meal, find)) in far.chain(choices).enumerate().skip(looked_for).filter(|(_, c)| c.0) {
@@ -2637,29 +2645,42 @@ impl Sim {
             }
         }
         animal.finds_nothing = true;
-        // Not all at once.
         animal.looked[Aim::Meal as usize] = gives_up;
         self.look_off_ledge(animal);
         None
     }
 
-    /// The food around a rat.
-    fn stores_near(&self, rat: Point) -> PlaceSet<IVec3> {
-        let stores = self.crates.keys().copied().filter(|p| self.stored_feeds_rats(*p).is_some());
-        let chests = self.chests.keys().copied().filter(|p| self.chest_feeds_rats(*p).is_some());
+    /// The food around a rat, but for what it leaves alone.
+    fn stores_near(&self, rat: Point, out_of_reach: &Places<IVec3, u32>) -> PlaceSet<IVec3> {
+        let smells = |p: &IVec3| rat.distance(p.as_vec3() + 0.5) < SMELLS_FOOD && !out_of_reach.contains_key(p);
+        let stores = self.crates.keys().copied().filter(|p| smells(p) && self.stored_feeds_rats(*p).is_some());
+        let chests = self.chests.keys().copied().filter(|p| smells(p) && self.chest_feeds_rats(*p).is_some());
         let tables = self.tables.iter().filter(|(_, laid)| laid.food().is_some()).map(|(p, _)| *p);
         let lying = self.drops.iter().filter(|d| d.is_food()).map(Drop::cell);
         let sleds = self.sleds.iter().filter(|s| s.food().is_some()).map(Sled::cell);
         let boats = self.boats.iter().filter_map(|b| Some(b.room_cell(b.food()?)));
         let all = stores.chain(chests).chain(tables).chain(lying).chain(sleds).chain(boats);
         let here = rat.floor().as_ivec3();
-        all.filter(|p| rat.distance(p.as_vec3() + 0.5) < SMELLS_FOOD).map(|p| near(p, here)).collect()
+        all.filter(smells).map(|p| near(p, here)).collect()
     }
 
     /// Get to food and eat it, if there's a way: how a rat moves. It digs through what's soft.
     fn raid(&mut self, rat: &mut Animal) -> Option<Vec3> {
         let at = rat.pos;
-        if self.finds_way(rat, Aim::Store, (Through::Soft, false), || self.stores_near(at)) != Some(true) {
+        let mut out_of_reach = std::mem::take(&mut rat.out_of_reach);
+        out_of_reach.retain(|_, until| self.ticks < *until);
+        // Empty if it doesn't look now.
+        let mut wanted = PlaceSet::default();
+        let goals = || {
+            wanted = self.stores_near(at, &out_of_reach);
+            wanted.clone()
+        };
+        let found = self.finds_way(rat, Aim::Store, (Through::Soft, false), goals);
+        if found == Some(false) {
+            wanted.drain().for_each(|p| _ = out_of_reach.insert(p, self.ticks + rat.gives_up_for()));
+        }
+        rat.out_of_reach = out_of_reach;
+        if found != Some(true) {
             return None;
         }
         let next = rat.route.as_ref().and_then(|r| r.next().or(r.end()));
@@ -3617,6 +3638,42 @@ mod tests {
             }
             assert_eq!((left(&sim), rat.food > 0.1), if eats { (4, true) } else { (5, false) }, "{block:?}");
         }
+    }
+
+    #[test]
+    fn a_rat_leaves_food_alone_for_a_while_that_it_does_not_get_to_but_not_other_food() {
+        let mut sim = made::sim(1, 1);
+        let mut rat = Animal::at(Kind::Rat, sim.player.pos);
+        let p = rat.pos.floor().as_ivec3() + IVec3::X * 5;
+        for (x, y, z) in (-1..=1).flat_map(|x| (-1..=1).flat_map(move |y| (-1..=1).map(move |z| (x, y, z)))) {
+            sim.world.set(p + IVec3::new(x, y, z), Block::Stone);
+        }
+        sim.world.set(p, Block::Crate);
+        let mut stored = crate::food::Stored::new(Item::Turnip);
+        stored.pile.add(crate::food::Batch { rot: 0.0, count: 5 });
+        sim.crates.insert(p, stored);
+        // Whether it goes for food at any time in so many ticks, and how often it looks for a way.
+        let raids = |sim: &mut Sim, rat: &mut Animal, ticks: u32| {
+            let (mut goes, mut looks) = (false, 0);
+            for _ in 0..ticks {
+                sim.ticks += 1;
+                sim.animals.looks.set(0);
+                goes |= sim.raid(rat).is_some();
+                looks += u32::from(sim.animals.looks.get() > 0);
+            }
+            (goes, looks)
+        };
+        let leaves_it = rat.gives_up_for();
+        assert_eq!(raids(&mut sim, &mut rat, leaves_it), (false, 1));
+        // It's opened, and the rat finds out in the end.
+        (0..=1).for_each(|y| sim.world.set(p + IVec3::new(-1, y, 0), Block::Air));
+        assert!(raids(&mut sim, &mut rat, 2 * paths::LOOKS).0);
+
+        let mut rat = Animal::at(Kind::Rat, sim.player.pos);
+        (0..=1).for_each(|y| sim.world.set(p + IVec3::new(-1, y, 0), Block::Stone));
+        assert!(!raids(&mut sim, &mut rat, 1).0);
+        sim.drop_item(Item::Turnip, crate::food::Batch { rot: 0.0, count: 1 }, rat.pos + Vec3::NEG_X * 3.0);
+        assert!(raids(&mut sim, &mut rat, 2 * paths::LOOKS).0);
     }
 
     #[test]
