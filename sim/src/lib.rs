@@ -92,6 +92,7 @@ pub(crate) mod net;
 pub mod news;
 pub mod opening;
 mod overland;
+mod pace;
 mod paths;
 pub mod plants;
 pub mod player;
