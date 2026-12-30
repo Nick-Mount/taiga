@@ -128,7 +128,7 @@ pub(crate) const DECIDES: u32 = 3;
 /// Ticks after it ate until it looks for more.
 const SWALLOWS: u32 = 90;
 /// How long until it looks again where there was nothing to eat, at least, in ticks.
-const FINDS_NOTHING: f32 = 30.0 * crate::TICK_RATE;
+pub(crate) const FINDS_NOTHING: f32 = 30.0 * crate::TICK_RATE;
 /// Seconds between looking for a better way to flee.
 const FLEEING_TURNS: f32 = 0.3;
 /// The same if the way that it's on still leads off.
@@ -550,6 +550,9 @@ pub struct Animal {
     /// the tick when it last had to wait.
     #[serde(skip)]
     pub(crate) looked_for: (usize, u32),
+    /// Where it has looked for food in vain, if it's stuck on a ledge: see `paths::ledges`.
+    #[serde(skip)]
+    pub(crate) searched: Vec<Point>,
     /// The bees' nest that a bear is eating from, or just was.
     #[serde(skip)]
     raids: Option<Raid>,
@@ -667,6 +670,8 @@ pub(crate) enum Doing {
     LeavesBurrow,
     Flees,
     GoesToFeeder,
+    /// Or looks for food on the rest of it first.
+    LeavesLedge,
     /// Its mother.
     Follows,
     KeepsToHerd,
@@ -697,6 +702,7 @@ impl Doing {
                 Sleeps,
                 LeavesBurrow,
                 GoesToFeeder,
+                LeavesLedge,
                 Follows,
                 KeepsToHerd,
                 EatsCrops,
@@ -1531,12 +1537,17 @@ impl Animal {
             && self.climb.is_none()
     }
 
+    /// Whether it's on its way somewhere, and still has time for that, of so many ticks. Ticks start over when a world is
+    /// loaded.
+    pub(crate) fn is_on_time(&self, aim: Aim, ticks: u32, of: u32) -> bool {
+        let on_time = ticks + 1..=ticks + of;
+        self.is_under_way(aim) && self.route.as_ref().is_some_and(|r| on_time.contains(&r.until))
+    }
+
     /// Whether it has been where it went for long enough, or where it gave up on getting there.
     pub(crate) fn sets_off(&mut self, ticks: u32) -> bool {
         if self.is_under_way(Aim::Anywhere) {
-            // Ticks start over when a world is loaded.
-            let on_time = ticks + 1..=ticks + STROLL_TICKS;
-            if self.route.as_ref().is_some_and(|r| on_time.contains(&r.until)) {
+            if self.is_on_time(Aim::Anywhere, ticks, STROLL_TICKS) {
                 return false;
             }
             self.route = None;
@@ -1548,7 +1559,8 @@ impl Animal {
     /// Whether it's on its way somewhere since it got up, or was until just now, when it has to look again.
     fn knows_way(&self, ticks: u32) -> bool {
         let goes = |r: &Route| {
-            matches!(r.aim, Aim::Anywhere | Aim::Meal | Aim::Honey | Aim::Cones | Aim::Mother) && r.next().is_some()
+            matches!(r.aim, Aim::Anywhere | Aim::Meal | Aim::Honey | Aim::Cones | Aim::Mother | Aim::Ledge)
+                && r.next().is_some()
         };
         let is_new = |r: &Route| ticks < r.until.saturating_add(LOOKS_QUICKLY);
         self.route.as_ref().is_some_and(|r| goes(r) && is_new(r))
@@ -2348,6 +2360,16 @@ impl Sim {
                 })
             }
             Doing::GoesToFeeder => self.follow_feeder(animal, threats),
+            Doing::LeavesLedge => {
+                let was_off = animal.route.as_ref().is_some_and(|r| r.aim == Aim::Ledge);
+                let goes_on = self.leave_ledge(animal);
+                if goes_on.is_some() || !was_off {
+                    return goes_on;
+                }
+                // It's there, and looks for food before its mother or herd calls it back.
+                animal.looked = [0; AIMS];
+                self.does(animal, Doing::Eats, scene)
+            }
             Doing::Follows => self.follow(animal),
             Doing::KeepsToHerd => self.keep_to_herd(animal),
             Doing::EatsCrops => {
@@ -2368,7 +2390,9 @@ impl Sim {
                     _ if animal.pull.is_some() => HUNGRY,
                     kind => appetite(kind, self.time),
                 };
-                let meal = if animal.food < full { self.find_meal(animal) } else { None }?;
+                let meal = if animal.food < full { self.find_meal(animal) } else { None };
+                // It may have found out just now that it's stuck.
+                let Some(meal) = meal else { return self.leave_ledge(animal) };
                 // It stays where it is until it's down.
                 let gets_down = was_up.is_some_and(|r| r.nest != meal.0);
                 Some(if gets_down { Vec3::ZERO } else { self.go_and_eat(animal, meal, was_up) })
@@ -2608,12 +2632,14 @@ impl Sim {
                 animal.meal = found.iter().find(is_there).map(|p| (*p, meal));
                 animal.checked_at = Some(animal.pos);
                 animal.finds_nothing = false;
+                animal.searched.clear();
                 return animal.meal;
             }
         }
         animal.finds_nothing = true;
         // Not all at once.
         animal.looked[Aim::Meal as usize] = gives_up;
+        self.look_off_ledge(animal);
         None
     }
 
@@ -2711,7 +2737,7 @@ impl Sim {
     }
 
     /// Returns which animal it bit, if it did.
-    fn tick_wolf(
+    pub(crate) fn tick_wolf(
         &mut self,
         wolf: &mut Animal,
         hunting: bool,
@@ -2750,6 +2776,7 @@ impl Sim {
         if matches!(does, WolfDoes::Fights | WolfDoes::Hunts(_)) {
             wolf.skipped = 0;
         }
+        let off_ledge = if matches!(does, WolfDoes::Roams) { self.hunts_in_vain(wolf) } else { None };
         let random = &mut self.animals.random;
         let wanted = match does {
             WolfDoes::Fights => return self.fight(wolf, foe, fire, pack),
@@ -2759,7 +2786,10 @@ impl Sim {
             // There may be something to hunt elsewhere.
             WolfDoes::Roams => {
                 let looks = wolf.food < if wolf.life.tame { HUNGRY } else { PECKISH };
-                wolf.wander(&self.world, self.ticks, if looks { 3.0 } else { 1.8 }, random)
+                match off_ledge {
+                    Some(wanted) => wanted,
+                    None => wolf.wander(&self.world, self.ticks, if looks { 3.0 } else { 1.8 }, random),
+                }
             }
             WolfDoes::Sleeps => self.turn_in(wolf),
             WolfDoes::GetsFed(wanted) => wanted,
