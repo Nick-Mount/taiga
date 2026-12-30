@@ -439,20 +439,20 @@ impl Item {
     /// How many kcal a player gets from it.
     pub fn food(self) -> Option<f32> {
         match self {
-            Item::Berries(_) | Item::DriedBerries(_) | Item::Cone => Some(90.0),
-            Item::Turnip => Some(420.0),
-            Item::RoastTurnip => Some(840.0),
-            Item::Cabbage | Item::Sauerkraut => Some(1080.0),
-            Item::Mushroom | Item::SmokedMushroom | Item::DriedMushroom | Item::SaltedMushroom => Some(540.0),
+            Item::Berries(_) | Item::DriedBerries(_) | Item::Cone => Some(10.0),
+            Item::Turnip => Some(47.0),
+            Item::RoastTurnip => Some(93.0),
+            Item::Cabbage | Item::Sauerkraut => Some(120.0),
+            Item::Mushroom | Item::SmokedMushroom | Item::DriedMushroom | Item::SaltedMushroom => Some(60.0),
             Item::Meat(meat, cure) => Some(meat.food(cure)),
-            Item::Flatbread => Some(900.0),
-            Item::Egg => Some(300.0),
-            Item::RoastEgg => Some(720.0),
-            Item::DragonEgg => Some(2100.0),
-            Item::RoastDragonEgg => Some(4200.0),
-            Item::Honey => Some(1200.0),
+            Item::Flatbread => Some(100.0),
+            Item::Egg => Some(33.0),
+            Item::RoastEgg => Some(80.0),
+            Item::DragonEgg => Some(233.0),
+            Item::RoastDragonEgg => Some(467.0),
+            Item::Honey => Some(133.0),
             Item::Milk(vessel) => Some(vessel.feeds()),
-            Item::Cheese => Some(900.0),
+            Item::Cheese => Some(100.0),
             _ => None,
         }
     }

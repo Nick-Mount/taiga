@@ -94,7 +94,7 @@ fn fishing_for(kind: Kind, bait: Item) -> Sim {
 
 #[test]
 fn pike_and_salmon_can_be_caught() {
-    let salmon = (Piece::Medium, 8);
+    let salmon = (Piece::Large, 1);
     for (kind, bait, (piece, meat)) in
         [(Kind::Pike, MEAT, (Piece::Large, 1)), (Kind::Salmon, MEAT, salmon), (Kind::Salmon, BERRIES, salmon)]
     {

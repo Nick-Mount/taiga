@@ -1,12 +1,19 @@
-//! Meat and fish: animals are cut up into pieces of one of four sizes, by how many calories are in them.
+//! Meat and fish: animals are cut up into pieces of one of four sizes, by how many calories they have.
 
 use crate::Item;
 use serde::{Deserialize, Serialize};
 
-/// How much of its kcal a player gets from raw meat, and from what's smoked, dried or salted, which keeps. Roast, it's all of
-/// them.
-const RAW: f32 = 0.3;
-const KEPT: f32 = 0.6;
+/// How much of its kcal a player gets from raw meat, and from what's salted, roast or dried. Smoked, it's all of them. The more
+/// work it is, the more: roasting takes a moment, drying half a day, and smoking a fire that's kept going. Salting is quick and
+/// keeps it the longest, but is mostly for making something better of it later.
+const RAW: f32 = 0.4;
+const SALTED: f32 = 0.5;
+const ROAST: f32 = 0.7;
+const DRIED: f32 = 0.85;
+/// How many kcal of meat an animal gives that has 1, and how that grows with how many it has: a big one gives more than a small
+/// one, but not by as much as it's bigger. So small ones are worth catching, and a big one doesn't last for a year.
+const GIVES: f32 = 17.3;
+const GROWS: f32 = 0.63;
 
 /// What a piece of meat is of, and how big it is.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -16,7 +23,7 @@ pub enum Meat {
     Fish(Piece),
 }
 
-/// How big a piece is. Each is ten times as much as the one before.
+/// How big a piece is.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Piece {
     Tiny,
@@ -45,15 +52,26 @@ impl Piece {
     /// How many kcal are in one.
     fn kcal(self) -> f32 {
         match self {
-            Piece::Tiny => 10.0,
-            Piece::Small => 100.0,
-            Piece::Medium => 1000.0,
-            Piece::Large => 10_000.0,
+            Piece::Tiny => 20.0,
+            Piece::Small => 75.0,
+            Piece::Medium => 250.0,
+            Piece::Large => 1000.0,
         }
     }
 
-    /// The pieces that something with so many kcal is cut up into, and how many: the biggest that there's a whole one of.
-    pub fn cut_from(kcal: f32) -> (Self, u32) {
+    /// How much a raw one weighs. Small ones have more kcal for that, or a small animal's meat would weigh more than it did.
+    fn weight(self) -> f32 {
+        match self {
+            Piece::Tiny => 0.0005,
+            Piece::Small => 0.005,
+            Piece::Medium => 0.05,
+            Piece::Large => 0.5,
+        }
+    }
+
+    /// The pieces that an animal with so many kcal is cut up into, and how many: the biggest that there's a whole one of.
+    pub fn cut_from(animal: f32) -> (Self, u32) {
+        let kcal = GIVES * animal.powf(GROWS);
         let piece = Self::ALL.into_iter().rev().find(|piece| kcal >= piece.kcal()).unwrap_or(Piece::Tiny);
         (piece, (kcal / piece.kcal()).round() as u32)
     }
@@ -105,9 +123,11 @@ impl Meat {
     /// How many kcal a player gets from it.
     pub fn food(self, cure: Cure) -> f32 {
         let share = match cure {
-            Cure::Roast => 1.0,
             Cure::Raw => RAW,
-            Cure::Smoked | Cure::Dried | Cure::Salted => KEPT,
+            Cure::Salted => SALTED,
+            Cure::Roast => ROAST,
+            Cure::Dried => DRIED,
+            Cure::Smoked => 1.0,
         };
         // Whole, as it's shown.
         (self.piece().kcal() * share).round()
@@ -115,8 +135,8 @@ impl Meat {
 
     /// Smoked and dried, it has lost its water.
     pub fn weight(self, cure: Cure) -> f32 {
-        let per_kcal = if matches!(cure, Cure::Smoked | Cure::Dried) { 0.025 } else { 0.05 } / Piece::Medium.kcal();
-        self.piece().kcal() * per_kcal
+        let dry = if matches!(cure, Cure::Smoked | Cure::Dried) { 0.5 } else { 1.0 };
+        self.piece().weight() * dry
     }
 }
 
@@ -156,10 +176,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pieces_are_as_big_as_they_can_be_and_have_about_all_the_calories() {
-        let cuts = [4.0, 26.0, 390.0, 3600.0, 140_000.0].map(Piece::cut_from);
-        let expected = [(Piece::Tiny, 0), (Piece::Tiny, 3), (Piece::Small, 4), (Piece::Medium, 4), (Piece::Large, 14)];
+    fn pieces_are_as_big_as_they_can_be() {
+        let cuts = [0.0, 2.9, 43.0, 400.0, 15_600.0].map(Piece::cut_from);
+        let expected = [(Piece::Tiny, 0), (Piece::Tiny, 2), (Piece::Small, 2), (Piece::Medium, 3), (Piece::Large, 8)];
         assert_eq!(cuts, expected);
+    }
+
+    #[test]
+    fn bigger_animals_give_more_meat_but_not_by_as_much_as_they_are_bigger() {
+        let gives = |animal| {
+            let (piece, count) = Piece::cut_from(animal);
+            piece.kcal() * count as f32
+        };
+        let [hare, deer, moose] = [400.0, 15_600.0, 62_200.0].map(gives);
+        assert!(hare < deer && deer < moose);
+        assert!(deer / hare < 15_600.0 / 400.0 / 2.0 && moose / deer < 3.0, "{hare} {deer} {moose}");
     }
 
     #[test]
@@ -173,10 +204,10 @@ mod tests {
     }
 
     #[test]
-    fn roasting_gets_more_out_of_meat() {
+    fn the_more_work_meat_is_the_more_it_feeds() {
         for meat in Meat::ALL {
-            assert!(Cure::ALL.iter().all(|&cure| meat.food(cure) <= meat.food(Cure::Roast)));
-            assert!(meat.food(Cure::Raw) < meat.food(Cure::Smoked), "keeping it is worth the work");
+            let by_work = [Cure::Raw, Cure::Salted, Cure::Roast, Cure::Dried, Cure::Smoked].map(|cure| meat.food(cure));
+            assert!(by_work.is_sorted_by(|a, b| a < b), "{meat:?} {by_work:?}");
             assert_eq!(meat.food(Cure::Raw).fract(), 0.0, "{meat:?}");
         }
     }

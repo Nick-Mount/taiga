@@ -306,7 +306,7 @@ fn hunting_gives_meat_to_roast() {
     assert!(sim.animals.all.is_empty() && sim.inventory.condition(Item::Knife) < Some(1.0));
     fetch(&mut sim);
     let parts = [RAW_MEAT, Item::Fat, Item::Bone, Item::Hide];
-    assert_eq!(parts.map(|item| sim.inventory.count(item)), [14, 1, 4, 2]);
+    assert_eq!(parts.map(|item| sim.inventory.count(item)), [8, 1, 4, 2]);
 
     let fire = feet - IVec3::Z * 2;
     sim.world.set(fire, Block::LitCampfire);
@@ -316,7 +316,7 @@ fn hunting_gives_meat_to_roast() {
     sim.inventory.select(meat);
     assert_eq!(sim.inventory.held(), Some(RAW_MEAT));
     sim.tick(&Input { use_held: true, ..Default::default() });
-    assert_eq!((sim.inventory.count(RAW_MEAT), sim.inventory.count(ROAST_MEAT)), (13, 1));
+    assert_eq!((sim.inventory.count(RAW_MEAT), sim.inventory.count(ROAST_MEAT)), (7, 1));
 }
 
 #[test]
@@ -327,14 +327,14 @@ fn rats_run_from_the_player_and_die_at_a_blow() {
     sim.tick(&Input { dig: true, ..Default::default() });
     wait(&mut sim, 3);
     butcher(&mut sim);
-    assert_eq!(sim.inventory.count(SMALL_MEAT), 4);
+    assert_eq!(sim.inventory.count(SMALL_MEAT), 2);
     let fire = feet - IVec3::Z * 2;
     sim.world.set(fire, Block::LitCampfire);
     sim.fires.insert(fire, 100.0);
     sim.player.pos = Point::from(feet.as_vec3() + Vec3::new(0.5, 0.001, 0.5));
     sim.player.pitch = -0.7;
     sim.tick(&Input { use_held: true, ..Default::default() });
-    assert_eq!((sim.inventory.count(SMALL_MEAT), sim.inventory.count(SMALL_ROAST)), (3, 1));
+    assert_eq!((sim.inventory.count(SMALL_MEAT), sim.inventory.count(SMALL_ROAST)), (1, 1));
     sim.world.set(fire, Block::Air);
     sim.fires.clear();
 

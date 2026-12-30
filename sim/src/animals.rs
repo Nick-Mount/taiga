@@ -293,10 +293,16 @@ impl Kind {
         Self::ALL.into_iter().find(|k| k.name() == name)
     }
 
-    /// Its meat, by how many calories are in it. Those that aren't grown have as much less as they're smaller, also birds, which
+    /// Its meat, by how many calories it has: see `Piece::cut_from`. Those that aren't grown have as much less as they're smaller, also birds, which
     /// `worth` has as whole ones.
     pub(crate) fn meat(self, life: &Life) -> (Item, u32) {
-        let (piece, count) = Piece::cut_from(real::kcal_in(self) * self.grown(life));
+        let (piece, count) = if self == Kind::IceDragon {
+            // By its volume, like its bones, so an old one gives an absurd amount.
+            let (piece, hatched) = Piece::cut_from(real::kcal_in(self));
+            (piece, dragons::yields(hatched, life.size(self), 3))
+        } else {
+            Piece::cut_from(real::kcal_in(self) * self.grown(life))
+        };
         let meat = if self.swims() { Meat::Fish(piece) } else { Meat::Game(piece) };
         (Item::Meat(meat, Cure::Raw), count)
     }
@@ -3417,13 +3423,13 @@ mod tests {
     fn animals_give_meat_by_their_calories() {
         let gives = |kind: Kind| kind.meat(&Life::default());
         let game = |piece, count| (Item::Meat(Meat::Game(piece), Cure::Raw), count);
-        assert_eq!([Kind::Robin, Kind::Bat].map(gives), [game(Piece::Tiny, 3), game(Piece::Tiny, 4)]);
-        assert_eq!([Kind::Jay, Kind::Rat].map(gives), [game(Piece::Small, 1), game(Piece::Small, 4)]);
-        assert_eq!([Kind::Salamander, Kind::Hare].map(gives), [game(Piece::Medium, 4); 2]);
-        let large = [Kind::Beetle, Kind::Beaver, Kind::Deer].map(gives);
-        assert_eq!(large, [1, 3, 14].map(|count| game(Piece::Large, count)));
+        assert_eq!([Kind::Robin, Kind::Bat].map(gives), [game(Piece::Tiny, 2); 2]);
+        assert_eq!([Kind::Jay, Kind::Rat].map(gives), [game(Piece::Small, 1), game(Piece::Small, 2)]);
+        assert_eq!([Kind::Salamander, Kind::Hare].map(gives), [game(Piece::Medium, 3); 2]);
+        let large = [Kind::Beetle, Kind::Beaver, Kind::Deer, Kind::Bear, Kind::Moose].map(gives);
+        assert_eq!(large, [1, 3, 8, 12, 18].map(|count| game(Piece::Large, count)));
         assert_eq!(gives(Kind::Chipmunk).0, game(Piece::Small, 1).0);
-        assert_eq!(gives(Kind::Salmon), (Item::Meat(Meat::Fish(Piece::Medium), Cure::Raw), 8));
+        assert_eq!(gives(Kind::Salmon), (Item::Meat(Meat::Fish(Piece::Large), Cure::Raw), 1));
         assert!(Kind::ALL.into_iter().all(|kind| kind.has_meat() != (kind == Kind::FrostWalker)));
     }
 
@@ -3447,7 +3453,8 @@ mod tests {
             };
             let grown = Life::default().age;
             let ages = [0.0, 0.3, 0.6, 1.0].map(|share| kcal(share * grown));
-            assert!(ages[0] == 0.0 && ages.is_sorted_by(|a, b| a < b), "{kind:?} {ages:?}");
+            // Small ones are only a few pieces, so some ages give the same.
+            assert!(ages[0] == 0.0 && ages.is_sorted() && ages[1] < ages[3], "{kind:?} {ages:?}");
         }
     }
 
