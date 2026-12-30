@@ -172,7 +172,7 @@ mod tests {
     }
 
     #[test]
-    fn it_kicks_a_player_once_for_each_blow_also_if_it_was_tame() {
+    fn it_kicks_a_player_once_for_each_blow_also_if_its_tame_and_stays_so() {
         for tame in [false, true] {
             let mut sim = beside(1.2);
             sim.animals.all[0].life.tame = tame;
@@ -180,6 +180,7 @@ mod tests {
             hit(&mut sim);
             assert_eq!(kicks(&mut sim), Some(Victim::Player(sim.id)));
             assert!(sim.animals.all[0].foe.is_none() && sim.animals.all[0].fear > 0.0, "it runs on");
+            assert_eq!(sim.animals.all[0].life.tame, tame);
         }
     }
 
