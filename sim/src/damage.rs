@@ -202,16 +202,24 @@ impl Sim {
 
     /// The same by where everyone was so many ticks ago.
     pub(crate) fn victim_seen(&self, ago: u32) -> Option<Victim> {
+        Some(self.victim_at(ago)?.0)
+    }
+
+    /// The same, and how far that is.
+    fn victim_at(&self, ago: u32) -> Option<(Victim, f32)> {
         let (eye, direction) = (self.player.eye(1.0), self.player.look_direction());
         // They'd often look down on what they ride.
         let spared = [Some(Victim::Player(self.id)), self.mount().map(Victim::Animal)];
         let (who, distance) = self.first_hit(eye, direction, ago, |who| spared.contains(&Some(who)))?;
-        (distance <= self.weapon_reach() && is_clear(&self.world, eye, eye + direction * distance)).then_some(who)
+        (distance <= self.weapon_reach() && is_clear(&self.world, eye, eye + direction * distance))
+            .then_some((who, distance))
     }
 
-    /// The same if it's an animal: where it is in `animals.all`.
+    /// The animal that a click is for, by where it is in `animals.all`: not one behind a sled or a boat, which can still be hit.
     pub fn animal_in_reach(&self) -> Option<usize> {
-        self.victim_in_reach()?.as_animal()
+        let (who, distance) = self.victim_at(0)?;
+        let is_behind = self.sled_before(None, distance).is_some() || self.boat_before(None, distance).is_some();
+        who.as_animal().filter(|_| !is_behind)
     }
 
     /// Hurt someone, if they're still alive. While animals are ticked, that only works for players.
@@ -362,6 +370,7 @@ impl Sim {
 mod tests {
     use super::*;
     use crate::bees::Hive;
+    use crate::boats::{Boat, Hull, Section};
     use crate::heat::SIDES;
     use crate::metal::Metal;
     use crate::{ARMOR, Item};
@@ -378,6 +387,30 @@ mod tests {
             let wore = worn.condition_in(ARMOR).unwrap() < 1.0;
             assert_eq!((hurts < 10.0, wore, broke), (helps, helps, false), "{damage:?}");
             assert_eq!(damage.get_through(10.0, &mut Inventory::default()), (10.0, false), "{damage:?} without armor");
+        }
+    }
+
+    #[test]
+    fn a_click_is_not_for_an_animal_behind_a_sled_or_a_boat_but_it_can_be_hit() {
+        let mut sim = made::sim(1, 1);
+        // High over the ground, where nothing else is.
+        sim.player.pos += Vec3::Y * 30.0;
+        let (eye, ahead) = (sim.player.eye(1.0), Vec3::NEG_Z);
+        sim.player.look_at(eye + ahead);
+        let deer = Animal::at(Kind::Deer, eye + ahead * 2.5 + Vec3::NEG_Y);
+        sim.animals.all = vec![deer];
+        let found = |sim: &Sim| (sim.animal_in_reach(), sim.victim_in_reach());
+        let hit = Some(Victim::Animal(0));
+        assert_eq!(found(&sim), (Some(0), hit));
+        for (away, clicked) in [(1.0, None), (6.0, Some(0))] {
+            let at = eye + ahead * away + Vec3::NEG_Y * 0.1;
+            sim.sleds = vec![crate::Sled::at(at, std::f32::consts::FRAC_PI_2)];
+            assert_eq!(found(&sim), (clicked, hit), "a sled {away} away");
+            sim.sleds.clear();
+            let hull = Section { width: 1, hull: Some(Hull::Wood), ..Section::default() };
+            sim.boats = vec![Boat { sections: vec![hull; 3], ..Boat::at(at, std::f32::consts::FRAC_PI_2) }];
+            assert_eq!(found(&sim), (clicked, hit), "a boat {away} away");
+            sim.boats.clear();
         }
     }
 
