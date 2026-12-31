@@ -447,8 +447,9 @@ mod tests {
         for (kind, egg) in Kind::ALL.into_iter().filter_map(|k| Some((k, k.egg()?))) {
             let roast = egg.roasted().unwrap().feeds();
             let went_into_it = kind.kcal_in_egg();
-            let least = if egg == Item::Egg(EggOf::Songbird) { 0.85 } else { 0.95 };
-            assert!((least..=1.0).contains(&(roast / went_into_it)), "{kind:?}: {roast} of {went_into_it}");
+            // It's a whole number, which matters for small ones.
+            let about = 0.95 * went_into_it - 0.5..=went_into_it + 0.5;
+            assert!(about.contains(&roast), "{kind:?}: {roast} of {went_into_it}");
         }
     }
 

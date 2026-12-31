@@ -6,10 +6,10 @@ use crate::torches::BARK;
 use crate::{Berry, Block, Bush, Item};
 
 /// How much hay feeds, and grain, which is like the straw it grew on.
-const HAY: f32 = 54.0;
+const HAY: f32 = 6.0;
 /// Grass, reeds, moss, lichen, and the leaves of crops that aren't ripe. Two pieces of hay are cut from grown grass.
 const LEAVES: f32 = 2.0 * HAY;
-const BIRCH_BARK: f32 = 810.0;
+const BIRCH_BARK: f32 = 90.0;
 /// The bark and twigs of a tree.
 pub const TREE: f32 = BARK as f32 * BIRCH_BARK;
 
@@ -58,7 +58,7 @@ impl Block {
 /// How much flour dough takes, for one flatbread. A grain gives one.
 pub const FLOUR_PER_DOUGH: u32 = 2;
 /// How many kcal a player gets from flour once it's bread, or in noodles.
-pub const FLOUR_KCAL: f32 = 450.0;
+pub const FLOUR_KCAL: f32 = 50.0;
 
 impl Item {
     pub fn is_bait(self) -> bool {
