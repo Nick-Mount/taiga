@@ -735,12 +735,13 @@ impl Sim {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::EggOf;
     use crate::{Player, made};
     use std::sync::Arc;
 
     #[test]
     fn a_nest_gives_the_eggs_of_its_bird_whichever_way_it_breaks() {
-        for (kind, egg) in [(Kind::Jay, Item::SmallEgg), (Kind::Chaffinch, Item::SmallEgg), (Kind::Grouse, Item::Egg)] {
+        for (kind, egg) in [(Kind::Jay, EggOf::Jay), (Kind::Chaffinch, EggOf::Songbird), (Kind::Eagle, EggOf::Eagle)] {
             let ways: [fn(&mut Sim, IVec3); 3] = [
                 |sim, p| sim.break_block(p, sim.world.at(p).unwrap()),
                 |sim, p| sim.break_block(p - IVec3::Y, Block::Planks),
@@ -759,11 +760,26 @@ mod tests {
                 (nest.place, nest.eggs) = (Some(p), vec![Egg::default(); 3]);
                 sim.animals.ecology.nests = vec![nest];
                 breaks(&mut sim, p);
-                let eggs = sim.drops.iter().filter(|d| matches!(d.item, Item::Egg | Item::SmallEgg));
+                let eggs = sim.drops.iter().filter(|d| matches!(d.item, Item::Egg(_)));
                 let lying: Vec<_> = eggs.map(|d| (d.item, d.batch.count)).collect();
-                assert_eq!(lying, [(egg, 3)], "{kind:?} {way}");
+                assert_eq!(lying, [(Item::Egg(egg), 3)], "{kind:?} {way}");
             }
         }
+    }
+
+    #[test]
+    fn a_nest_that_is_picked_gives_the_eggs_of_its_bird() {
+        let mut sim = made::sim(1, 1);
+        sim.world.prepare(0, 0);
+        sim.player.pitch = -1.5;
+        let p = sim.target().unwrap().pos;
+        sim.world.set(p, Kind::Eagle.nest_with(3));
+        let mut nest = Nest::new(Kind::Eagle, 1, Flat::default());
+        nest.place = Some(p);
+        sim.animals.ecology.nests = vec![nest];
+        [EggOf::Grouse, EggOf::Eagle].into_iter().for_each(|egg| _ = sim.inventory.add(Item::Egg(egg), 1));
+        sim.pick_block();
+        assert_eq!(sim.inventory.held(), Some(Item::Egg(EggOf::Eagle)));
     }
 
     #[test]
