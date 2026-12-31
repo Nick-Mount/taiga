@@ -6,7 +6,6 @@
 
 use crate::animals::{Animal, BACK_OFF, Kind, Quarry};
 use crate::body::GAP;
-use crate::ecology::would_hunt;
 use crate::hands::march;
 use crate::noise::Random;
 use crate::paths::{Aim, Through};
@@ -41,8 +40,6 @@ const STRUGGLES: f32 = 60.0;
 const LOOKS_AGAIN: f32 = 2.0;
 /// By how many degrees the sun has to warm one to kill it in a second.
 const SCORCHES: f32 = 600.0;
-/// How fast those that walk leave, in blocks per second.
-const STROLLS: f32 = 1.5;
 /// How far off they know of somewhere dark, and of a way out, in blocks.
 const KNOWS: i32 = 32;
 /// How many of the nearest they try to get to.
@@ -181,7 +178,7 @@ impl Sim {
         let out = self.wants_out(animal).filter(|_| animal.fear <= 0.0)?;
         let to = animal.clone();
         let goes = self.finds_way(animal, Aim::Dark, (Through::Nothing, true), || self.ways_out(&to, out, false));
-        let speed = if out { STROLLS } else { animal.speed() };
+        let speed = if out { animal.heads_on(&self.world) } else { animal.speed() };
         (goes == Some(true)).then(|| animal.walk(&self.world, speed))
     }
 
@@ -299,13 +296,13 @@ impl Sim {
     ) -> Option<usize> {
         salamander.until_attack -= TICK;
         let is_calm = salamander.fear <= 0.0 && salamander.hears_any(threats).is_none();
-        if is_calm && !salamander.is_young() && would_hunt(salamander.kind, salamander.food, self.time) {
+        if is_calm && !salamander.is_young() && salamander.would_hunt(self.time) {
             // Those on a high ceiling it can't get at.
             let low = |at: Point| {
                 (1..=2).any(|y| self.world.at(at.floor().as_ivec3() - IVec3::Y * y).is_some_and(Block::is_solid))
             };
             let prey: Vec<_> = prey.iter().copied().filter(|p| low(p.seen_at)).collect();
-            if let Some((i, at)) = self.prey_in_reach(salamander, &prey, f32::INFINITY) {
+            if let Some((i, at)) = self.prey_in_reach(salamander, &prey) {
                 if salamander.until_attack > 0.0 {
                     salamander.step(&self.world, Vec3::ZERO, false);
                     return None;

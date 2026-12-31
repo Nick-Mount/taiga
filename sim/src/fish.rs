@@ -3,7 +3,6 @@
 
 use crate::animals::{Animal, GoesOn, Kind, PREY_REACH, is_clear};
 use crate::body::{cells_between, columns_between};
-use crate::ecology::would_hunt;
 use crate::heading::{self, ahead};
 use crate::noise::Random;
 use crate::paths::Aim;
@@ -342,7 +341,7 @@ impl Sim {
         }
         let beside = |p: &Creature| p.pos.with_y(middle.y.clamp(p.pos.y, p.pos.y + 1.8));
         let players = players.iter().map(|p| Creature { pos: beside(p), ..*p });
-        let hunts_it = |c: &Creature| c.kind.is_some_and(|k| k.preys_on(fish.kind, &fish.life).is_some());
+        let hunts_it = |c: &Creature| c.kind.is_some_and(|k| fish.kind.is_hunted_by(k));
         let hunters = hunters.iter().filter(|h| hunts_it(h)).copied();
         let far = |c: &Creature| c.pos.distance(fish.pos);
         let noticed = players.chain(hunters).filter(|c| fish.fears(c));
@@ -352,7 +351,7 @@ impl Sim {
         }
         fish.fear -= fish.since_it_decided();
         let scared = fish.fear > 0.0;
-        let hunts = !fish.is_young() && would_hunt(fish.kind, fish.food, self.time);
+        let hunts = !fish.is_young() && fish.would_hunt(self.time);
         fish.asleep = !scared && !hunts && fish.is_tired(self.hour());
 
         // Until the bait is gone, or it's scared.
@@ -431,7 +430,7 @@ impl Sim {
             let reach = fish.notices_most();
             let near = |p: &Creature| p.seen_at.distance(water.middle) < reach && self.world.is_wet(p.seen_at);
             let prey: Vec<_> = prey.iter().copied().filter(near).collect();
-            if let Some((i, at)) = self.prey_in_reach(fish, &prey, f32::INFINITY) {
+            if let Some((i, at)) = self.prey_in_reach(fish, &prey) {
                 return FishDoes::Hunts(i, at);
             }
         }

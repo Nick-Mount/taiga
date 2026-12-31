@@ -183,6 +183,7 @@ fn heading(row: Row) -> &'static str {
             Way::Mill => "In a hand mill",
             Way::Water => "At water",
             Way::Fire => "In a fire",
+            Way::Boiling => "In boiling water",
             Way::Salt => "With salt in hand",
             Way::Drying => "On a rack",
             Way::Smoke => "On a rack over a fire",

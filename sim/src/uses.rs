@@ -132,7 +132,8 @@ fn block_does(block: Block) -> Option<&'static str> {
             "Feed it wood for warmth, light and cooking. Wolves and bears stay away from the flames. Indoors, it smokes."
         }
         Block::Rack => "Hang up food or hides to dry. Over a fire, the smoke cures them instead.",
-        Block::Pot => "Holds the milk of a tame deer.",
+        Block::Pot => "Holds the milk of a tame deer, or water to boil food in.",
+        Block::PotOfWater => "Put it on a burning campfire to boil food in it.",
         Block::Cast => "Goes in the wall of a closed forge. Nuggets in it are melted into ingots.",
         Block::Retort => "Goes in the wall of a closed forge. Wood in it becomes charcoal, as no air gets in.",
         Block::Bellows => {

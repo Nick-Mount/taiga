@@ -164,7 +164,7 @@ struct Parts {
 
 /// The water in a chunk, by column, if it's known for all of them.
 pub(crate) fn waters(saved: &[Water]) -> Option<Vec<heat::Water>> {
-    let water = |w: &Water| heat::Water { top: w.top, bottom: w.bottom, ice: w.ice, warm: w.warm };
+    let water = |w: &Water| heat::Water { top: w.top, bottom: w.bottom, ice: w.ice, warm: w.warm, holds: w.holds };
     let all: Vec<_> = saved.iter().flat_map(|w| std::iter::repeat_n(water(w), w.columns.into())).collect();
     (all.len() == (SIZE * SIZE) as usize).then_some(all)
 }
@@ -190,8 +190,8 @@ impl Parts {
         let mut chunk = Chunk { snowed: self.snowed, soaks: true, ..Chunk::default() };
         (chunk.blocks, chunk.lakes) = self.blocks.to_saved();
         for run in self.waters.iter().flat_map(|w| w.chunk_by(|a, b| a == b)) {
-            let heat::Water { top, bottom, ice, warm } = run[0];
-            chunk.waters.push(Water { columns: run.len() as u16, top, bottom, ice, warm });
+            let heat::Water { top, bottom, ice, warm, holds } = run[0];
+            chunk.waters.push(Water { columns: run.len() as u16, top, bottom, ice, warm, holds });
         }
         chunk.buried = sorted(&self.buried);
         chunk.fills = sorted(&self.fills);
@@ -225,9 +225,9 @@ impl World {
         Some(Parts {
             blocks: self.chunks.share(&pos)?,
             snowed: self.snowed.get(&pos).copied(),
-            waters: self.waters.shared(&pos),
-            buried: self.buried.shared(&pos),
-            fills: self.fills.shared(&pos),
+            waters: self.chunks.waters.shared(&pos),
+            buried: self.chunks.buried.shared(&pos),
+            fills: self.chunks.fills.shared(&pos),
             borders: self.borders.shared(&pos),
             currents: self.currents.shared(&pos),
             stripped: self.forage.stripped.shared(&pos),
@@ -240,12 +240,13 @@ impl World {
 
     /// The chunks that are to be saved, by what changed there.
     pub(crate) fn unsaved(&mut self) -> [&mut HashSet<ChunkPos>; 10] {
+        let [blocks, waters, buried, fills] = self.chunks.all_unsaved();
         [
-            self.chunks.unsaved(),
+            blocks,
+            waters,
+            buried,
+            fills,
             self.snowed.dirty(),
-            self.waters.dirty(),
-            self.buried.dirty(),
-            self.fills.dirty(),
             self.borders.dirty(),
             self.currents.dirty(),
             self.forage.stripped.dirty(),
@@ -473,10 +474,14 @@ impl Sim {
                 .collect(),
             boats: self.boats.iter().map(|b| boat(b, self.id)).collect(),
             drops,
-            heat: (self.heat.saved())
+            heat: (self.heat.saved(&self.world.chunks.heated))
                 .map(|(section, t, extra)| Heat { section, temperatures: t.to_vec(), extra })
                 .collect(),
-            smoke: self.heat.saved_smoke().map(|(room, smoky, amount)| Smoke { room, smoky, amount }).collect(),
+            smoke: self
+                .heat
+                .saved_smoke(&self.world.chunks.heated)
+                .map(|(room, smoky, amount)| Smoke { room, smoky, amount })
+                .collect(),
             animals: animals(&all, &self.names),
             roamers,
             all_dragons: ecology.has_dragons,
@@ -733,7 +738,7 @@ impl Sim {
             }
         }
         for h in &state.heat {
-            self.heat.restore(h.section, h.temperatures.clone(), &h.extra);
+            self.heat.with_heated(&mut self.world, |heat, _| heat.restore(h.section, h.temperatures.clone(), &h.extra));
         }
         for s in &state.smoke {
             self.heat.restore_smoke(&s.room, &s.smoky, s.amount);
@@ -1285,6 +1290,32 @@ mod tests {
             ..Chunk::default()
         };
         (state, chunk)
+    }
+
+    /// Or it would be as it was before, once the world is loaded again.
+    #[test]
+    fn a_chunk_is_saved_again_whatever_changes_in_it() {
+        let mut sim = made::sim(1, 1);
+        let changes: [(&str, fn(&mut World, ChunkPos)); 10] = [
+            ("blocks", |world, _| _ = world.set(IVec3::new(3, 100, 3), Block::Planks)),
+            ("snowed", |world, pos| world.snowed.insert(pos, 5.0)),
+            ("waters", |world, pos| _ = world.chunks.waters.or_default(pos)),
+            ("buried", |world, pos| _ = world.chunks.buried.or_default(pos)),
+            ("fills", |world, pos| _ = world.chunks.fills.or_default(pos)),
+            ("borders", |world, pos| _ = world.borders.or_default(pos)),
+            ("currents", |world, pos| _ = world.currents.or_default(pos)),
+            ("stripped", |world, pos| _ = world.forage.stripped.or_default(pos)),
+            ("growing", |world, pos| _ = world.growing.or_default(pos)),
+            ("tended", |world, pos| world.tended.insert(pos, 5)),
+        ];
+        let pos = ChunkPos::new(0, 0);
+        let saved = |sim: &mut Sim| sim.snapshot(false).chunks.iter().map(|(pos, _)| *pos).collect::<Vec<_>>();
+        assert!(saved(&mut sim).contains(&pos), "it's new");
+        assert_eq!(saved(&mut sim), []);
+        for (what, change) in changes {
+            change(&mut sim.world, pos);
+            assert_eq!(saved(&mut sim), [pos], "{what}");
+        }
     }
 
     #[test]

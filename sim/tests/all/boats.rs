@@ -512,8 +512,8 @@ fn the_player_stands_in_them() {
     row(&mut sim, Vec2::Y, 0.7);
     assert!(sim.heat.here.in_water);
     let water = sim.temperature((sim.player.pos + Vec3::Y * 0.4).floor().as_ivec3());
-    assert!((sim.heat.felt() - water).abs() < 0.1 && water >= 0.0, "{} {water}", sim.heat.felt());
-    assert_eq!(sim.warming(), vitals::warming_in_water(sim.heat.felt()));
+    assert!((sim.felt() - water).abs() < 0.1 && water >= 0.0, "{} {water}", sim.felt());
+    assert_eq!(sim.warming(), vitals::warming_in_water(sim.felt()));
     sim.player.yaw = -std::f32::consts::FRAC_PI_2;
     let climbs = Input { walk: Vec2::Y, jump: true, ..Default::default() };
     let gets_in = (0..240).any(|_| {
@@ -522,7 +522,7 @@ fn the_player_stands_in_them() {
     });
     assert!(gets_in && height(&sim) > 0.05);
     // They don't stay wet.
-    assert_eq!(sim.warming(), vitals::warming(sim.heat.felt(), 1.0));
+    assert_eq!(sim.warming(), vitals::warming(sim.felt(), 1.0));
 }
 
 #[test]
@@ -618,8 +618,9 @@ fn rats_swim_to_food_in_a_moored_boat_and_leave_the_shore_whole() {
     let mut rat = Animal::at(Kind::Rat, middle.as_vec3() + Vec3::new(3.5, 0.0, 5.5));
     rat.food = 1.0;
     sim.animals.all.push(rat);
-    // Once it stands there, it gets hungry.
+    // Once it stands there, it gets hungry, and nothing grows there that it could eat instead.
     wait(&mut sim, 0.5);
+    cells(1..=16, 0..2).into_iter().for_each(|p| sim.world.set(p, Block::Air));
     sim.animals.all[0].food = 0.3;
     let left = |sim: &Sim| match &sim.boats[0].sections[2].room[0] {
         Some(Fitting::Crate(loaded)) => loaded.stored.as_ref().map_or(0, |s| s.pile.count()),

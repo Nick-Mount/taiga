@@ -22,9 +22,9 @@ pub struct Frame {
     most: Vec2,
 }
 
-/// Next to the cursor, and once it's clicked.
+/// Next to the cursor, and once it's clicked, where it has to fit between what goes in and what comes out.
 pub const SMALL: Frame = Frame { block: 26.0, most: Vec2::new(90.0, 60.0) };
-pub const LARGE: Frame = Frame { block: 64.0, most: Vec2::new(200.0, 140.0) };
+pub const LARGE: Frame = Frame { block: 64.0, most: Vec2::new(180.0, 140.0) };
 /// In the recipe viewer: where something is made, and what gives something.
 pub const PAGE: Frame = Frame { block: 44.0, most: Vec2::new(170.0, 110.0) };
 pub const SOURCE: Frame = Frame { block: 24.0, most: Vec2::new(36.0, 34.0) };
@@ -104,6 +104,10 @@ impl Scene {
                 scene
             }
             Way::Fire => Self { sprites: vec![(on_fire, &FLAME)], ..one(Block::LitCampfire) },
+            Way::Boiling => {
+                let blocks = [(IVec3::ZERO, Block::LitCampfire), (IVec3::Y, Block::PotOfWater)];
+                Self { sprites: vec![(on_fire, &FLAME)], ..Self::of_blocks(&blocks) }
+            }
             Way::Smoke => {
                 let smoke = [(0.35, 2.0), (0.65, 2.35)].map(|(x, y)| (Vec3::new(x, y, 0.5), &SMOKE[..]));
                 let sprites = [(on_fire, &FLAME[..])].into_iter().chain(smoke).collect();
@@ -282,6 +286,7 @@ pub fn sign(way: Way) -> Option<Item> {
         Way::Mill => Block::Mill,
         Way::Water => Block::Water,
         Way::Fire => Block::LitCampfire,
+        Way::Boiling => Block::PotOfWater,
         Way::Salt => return Some(Item::Salt),
         Way::Drying | Way::Smoke => Block::Rack,
         Way::Retort => Block::Retort,

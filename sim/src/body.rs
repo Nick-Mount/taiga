@@ -8,14 +8,10 @@ use crate::{Block, ChunkPos, Point, World};
 use glam::{IVec3, Vec3};
 use std::sync::LazyLock;
 use taiga_chunks::lookup::Lookup;
+pub(crate) use taiga_matter::bodies::{GAP, STEP, cells_between, columns_between};
 
-/// Kept between a body and what it touches, so rounding never puts it inside.
-pub(crate) const GAP: f32 = 0.001;
 /// How close to it what something rests on is.
 const NEAR: f32 = 0.01;
-/// What's walked up without jumping, like snow.
-pub(crate) const STEP: f32 = 0.51;
-
 /// How fast whoever wades gets up through loose snow, or down, in blocks per second.
 pub(crate) const WADES: f32 = 1.5;
 /// How much slower whoever falls into it gets for each block of it that they go through, in blocks per second. After a jump,
@@ -116,14 +112,7 @@ impl World {
 
     /// How high in a cell those float who wade through the loose snow in it, if there's any.
     pub(crate) fn floats_at(&self, p: IVec3, sinks: u8) -> Option<f32> {
-        let (layers, packed) = self.snow_at(p)?;
-        // Feet get through the snow on a step, unless it fills the cell.
-        if packed || layers < 8 && self.at(p).is_some_and(Block::has_step) {
-            return None;
-        }
-        // Only into the topmost.
-        let sinks = if sinks > 0 && self.snow_at(p + IVec3::Y).is_some() { 0 } else { sinks };
-        Some(Block::of_snow(layers).standing_height_with(sinks))
+        self.chunks.floats_at(p, sinks)
     }
 
     /// How high in a cell the loose snow in it holds a body up that's like this in it, if there's any.
@@ -397,16 +386,6 @@ pub(crate) fn risen(world: &World, y: f32, touched: impl Fn(f32) -> Vec<IVec3>) 
         snowed_in = touched.iter().any(|&p| world.snow_at(p).is_some());
     }
     None
-}
-
-/// All the cells from the lowest to the highest.
-pub(crate) fn cells_between(lo: IVec3, hi: IVec3) -> impl Iterator<Item = IVec3> {
-    (lo.x..=hi.x).flat_map(move |x| (lo.y..=hi.y).flat_map(move |y| (lo.z..=hi.z).map(move |z| IVec3::new(x, y, z))))
-}
-
-/// The columns that those are in.
-pub(crate) fn columns_between(lo: IVec3, hi: IVec3) -> impl Iterator<Item = (i32, i32)> {
-    (lo.x..=hi.x).flat_map(move |x| (lo.z..=hi.z).map(move |z| (x, z)))
 }
 
 impl Body {
