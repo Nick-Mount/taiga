@@ -221,9 +221,9 @@ pub(crate) use taiga_matter::by_seed;
 pub use taiga_matter::food::CHEST_HOLDS;
 pub use taiga_matter::{
     Berry, Block, Bush, CANDLE, CLOTHES, COALS, Chunk, ChunkPos, Cure, DAY, EggOf, FADES, FLAT_SIDES, FUR_CLOTHES,
-    Flat, Group, Item, LINEN_CLOTHES, LIT_CANDLE, LIT_TALLOW_CANDLE, LIT_TORCH, Meat, Metal, Need, Piece, Point,
-    RECIPES, Recipe, Sown, TALLOW_CANDLE, TORCH, Tool, Vessel, WOOL_CLOTHES, block, charcoal, chunk, hash, item,
-    latitude, meat, metal, noise, places, point, ranks, torus, wood,
+    Flat, Group, Item, LINEN_CLOTHES, LIT_CANDLE, LIT_TALLOW_CANDLE, LIT_TORCH, Meat, Metal, Need, Noodles, Piece,
+    Point, RECIPES, Recipe, Sown, TALLOW_CANDLE, TORCH, Tool, Vessel, WOOL_CLOTHES, block, charcoal, chunk, hash, item,
+    latitude, meat, metal, noise, places, point, pots, ranks, torus, wood,
 };
 
 use crate::damage::Damage;
@@ -305,6 +305,8 @@ pub struct Sim {
     pub crops: Places<IVec3, Crop>,
     /// What's in the crates and on the racks that aren't empty.
     pub crates: Places<IVec3, food::Stored>,
+    /// How warm the water is in pots over fires, and in those that are still warm from one. In others, it's as warm as the air.
+    pub pots: Places<IVec3, f32>,
     /// The chests that aren't empty.
     pub chests: Places<IVec3, Chest>,
     /// What's on the tables and shelves that aren't empty.
@@ -519,6 +521,7 @@ impl Sim {
             torches: Places::default(),
             crops: Places::default(),
             crates: Places::default(),
+            pots: Places::default(),
             chests: Places::default(),
             tables: Places::default(),
             signs: Places::default(),
@@ -716,12 +719,12 @@ impl Sim {
             self.heat.here.water = self.temperature(self.player.waist());
         }
         self.heat.here.rained_on = if self.is_under_roof() { 0.0 } else { self.rain() };
-        let smoke = self.heat.chokes(self.player.head());
+        let smoke = self.world.chokes(self.player.head());
         let burning = self.player.in_fire(&self.world);
         // Those in a bed or a boat are where that has them.
         let smothered = self.walks() && self.player.is_smothered(&self.world);
         // They last as long as they're of use.
-        if wears && self.heat.felt() < vitals::COMFORTABLE {
+        if wears && self.felt() < vitals::COMFORTABLE {
             let tore = self.inventory.wear_clothes();
             if tore {
                 self.make_noise(Sound::Tear, self.player.pos + glam::Vec3::Y);
@@ -801,7 +804,7 @@ impl Sim {
 
     /// How fast the player warms up, per second. Less than 0 is getting colder.
     pub fn warming(&self) -> f32 {
-        let felt = self.heat.felt();
+        let felt = self.felt();
         if self.heat.here.in_water {
             vitals::warming_in_water(felt)
         } else {

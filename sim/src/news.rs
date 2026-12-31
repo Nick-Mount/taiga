@@ -137,6 +137,7 @@ same! {
     blown: Places<IVec3, Vec<crate::bellows::Blow>>,
     torches: Places<IVec3, torches::Placed>,
     crates: Places<IVec3, food::Stored>,
+    pots: Places<IVec3, f32>,
     tables: Places<IVec3, tables::Laid>,
     signs: Places<IVec3, String>,
     open_chest: Option<OpenChest>,
@@ -191,6 +192,7 @@ const _: fn(Sim) = |sim| {
         blown: _,
         torches: _,
         crates: _,
+        pots: _,
         tables: _,
         signs: _,
         open_chest: _,
@@ -276,8 +278,8 @@ impl World {
             pos,
             blocks: self.chunks.get(&pos)?.clone(),
             snowed: self.is_snowed(pos),
-            buried: self.buried.shared(&pos),
-            fills: self.fills.shared(&pos),
+            buried: self.chunks.buried.shared(&pos),
+            fills: self.chunks.fills.shared(&pos),
             stripped: self.forage.stripped.get(&pos).cloned().unwrap_or_default(),
         })
     }
@@ -290,16 +292,16 @@ impl World {
         } else {
             self.caught_up.remove(&pos);
         }
-        self.buried.share(pos, news.buried);
-        self.fills.share(pos, news.fills);
+        self.chunks.buried.share(pos, news.buried);
+        self.chunks.fills.share(pos, news.fills);
         self.forage.stripped.share(pos, Some(Arc::new(news.stripped)));
     }
 
     fn forget_chunk(&mut self, pos: ChunkPos) {
         self.chunks.evict(&pos);
         // Even if the player did something there, a client saves nothing.
-        self.buried.share(pos, None);
-        self.fills.share(pos, None);
+        self.chunks.buried.share(pos, None);
+        self.chunks.fills.share(pos, None);
     }
 }
 
@@ -350,7 +352,7 @@ pub enum Answer {
 impl Sim {
     pub fn answer(&self, question: &Question) -> Answer {
         match *question {
-            Question::Warmth(s) => Answer::Warmth(s, self.heat.seen(&self.world, &self.weather(), s)),
+            Question::Warmth(s) => Answer::Warmth(s, self.world.warmth_in(&self.weather(), s)),
             Question::Temperature(p) => Answer::Temperature(self.looks_warm(p)),
             Question::Stress(pos) => Answer::Stress(pos, self.world.stresses(pos)),
             Question::StressOfPlacing => {
@@ -525,7 +527,7 @@ impl Teller {
             same: self.same.news(sim),
             death: self.death.news(&sim.death),
             chest: self.chest.news(&chest),
-            rooms: self.rooms.news(sim.heat.shared_rooms()),
+            rooms: self.rooms.news(&sim.world.chunks.heated.rooms),
             here: self.here.news(&sim.heat.here),
             current: sim.player.current(&sim.world),
             aurora: climate::aurora(sim.world.seed(), sim.time),
@@ -689,7 +691,11 @@ impl News {
         if let Some((chest,)) = self.chest {
             seen.chests = chest.into_iter().collect();
         }
-        seen.heat.learn(self.rooms.map(|new| new.0), self.here.map(|new| new.0));
+        // First, as the other says which of them the player is in.
+        if let Some(rooms) = self.rooms {
+            seen.world.chunks.heated.rooms = rooms.0;
+        }
+        seen.heat.learn(self.here.map(|new| new.0));
         (seen.world.told_current, seen.world.told_aurora) = (self.current, self.aurora);
         (seen.animals.all, seen.animals.flocks, seen.noises) = (self.animals.all(), self.flocks, self.noises);
         seen.moved.learn(self.swung);

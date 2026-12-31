@@ -1,5 +1,5 @@
 //! Crops, which are sown on tilled soil. How they grow, and what frost does to them, is up to `plants`. All other plants are
-//! up to `wild`, also bushes that someone planted.
+//! up to `wild`, also bushes and clover that someone planted.
 //! They go by the kind of ground they're on, and nothing else about the soil: they ripen twice as fast in dark earth as in dirt,
 //! and faster still where a bone was used on it, until one that's ripe is harvested there.
 //! Tilled soil that's too cold for crops is another block, so that everyone sees it. That's the only place that goes by how warm
@@ -15,7 +15,7 @@ use crate::paths::center;
 use crate::places::PlaceSet;
 use crate::plants::{self, Growth, Needs};
 use crate::torus::near;
-use crate::{Block, ChunkPos, DAY, Heat, Point, Sim, TICK_RATE, World};
+use crate::{Block, ChunkPos, DAY, Point, Sim, TICK_RATE, World};
 use glam::IVec3;
 pub use taiga_matter::crops::*;
 
@@ -40,6 +40,15 @@ pub(crate) fn next(bush: Bush, sky: Option<f32>) -> Option<(Option<Bush>, f32)> 
         Bush::Bare => (Some(Bush::Ripe), plants::BERRIES.days / light),
         Bush::Ripe => return None,
     })
+}
+
+/// The same for any block that stays when it's picked: bushes and clover. Clover only waits in the dark.
+pub(crate) fn regrows_to(block: Block, sky: Option<f32>) -> Option<(Option<Block>, f32)> {
+    if let Some((berry, bush)) = block.bush() {
+        return next(bush, sky).map(|(next, days)| (next.map(|bush| berry.bush(bush)), days));
+    }
+    let light = plants::CLOVER.light.of(sky);
+    (block == Block::SmallClover && light > 0.0).then(|| (Some(Block::Clover), plants::CLOVER_GROWS / light))
 }
 
 pub(crate) fn needs(sown: Sown) -> &'static Needs {
@@ -134,17 +143,17 @@ impl Crop {
         self.ground.map_or(UNSEEN, |ground| ground.feeds().map_or(0.0, |(_, food)| food))
     }
 
-    fn tick(&mut self, world: &World, heat: &Heat, weather: &Weather, p: IVec3, looks: bool, dt: f32) {
+    fn tick(&mut self, world: &World, weather: &Weather, p: IVec3, looks: bool, dt: f32) {
         if (looks || self.sky.is_none()) && world.at(p).is_some() {
             self.sky = world.open_sky(p);
         }
-        let room = heat.room_temperature(p);
+        let room = world.room_temperature(p);
         if room.is_none() && self.indoors && !kept_around(p).all(|pos| world.chunk(pos).is_some()) {
             // After loading a save, its room isn't all there yet.
             return;
         }
         self.indoors = room.is_some();
-        let soil = heat.temperature(world, weather, p - IVec3::Y);
+        let soil = world.temperature(weather, p - IVec3::Y);
         // Where nothing is loaded, nothing else has it freeze.
         self.ground = world.at(p - IVec3::Y).or(self.ground.map(|ground| when(ground, soil)));
         let needs = needs(self.sown).at(p).fertilized(self.ground.is_some_and(Block::is_fertilized));
@@ -164,7 +173,7 @@ impl Sim {
         let weather = self.weather();
         let turns = |&p: &IVec3| {
             let before = self.world.at(p)?;
-            let after = when(before, self.heat.temperature(&self.world, &weather, p));
+            let after = when(before, self.world.temperature(&weather, p));
             (after != before).then_some((p, after))
         };
         let turned: Vec<_> =
@@ -175,7 +184,7 @@ impl Sim {
     pub(crate) fn tick_crops(&mut self, dt: f32) {
         self.freeze_soil();
         let weather = self.weather();
-        let (world, heat) = (&mut self.world, &self.heat);
+        let world = &mut self.world;
         let turn = self.ticks / Job::Crops.ticks();
         self.crops.retain(|&p, crop| {
             // Dug up, eaten, built over or washed away.
@@ -183,7 +192,7 @@ impl Sim {
                 return false;
             }
             let before = world.at(p).unwrap_or(crop.block());
-            crop.tick(world, heat, &weather, p, looks_up(p, turn), dt);
+            crop.tick(world, &weather, p, looks_up(p, turn), dt);
             if crop.block() != before {
                 world.set(p, crop.block());
             }
@@ -262,14 +271,6 @@ impl Sim {
     fn grow_crop(&mut self, p: IVec3, sown: Sown) {
         self.world.set(p, sown.stage(0));
         self.crops.insert(p, Crop { sown, ..Crop::default() });
-    }
-
-    /// The crops around here that an animal would eat.
-    pub(crate) fn crops_near(&self, pos: Point, within: f32) -> impl Iterator<Item = IVec3> {
-        let distance = move |p: &IVec3| pos.distance(center(*p));
-        let edible = |p: &IVec3| self.world.at(*p).is_some_and(Block::is_edible_crop);
-        let here = pos.floor().as_ivec3();
-        self.crops.keys().copied().filter(move |p| distance(p) < within && edible(p)).map(move |p| near(p, here))
     }
 }
 
@@ -356,7 +357,7 @@ mod tests {
         let mut grows = |soil: Block| {
             sim.world.set(p - IVec3::Y, soil);
             let mut crop = crop(Sown::Barley);
-            crop.tick(&sim.world, &sim.heat, &weather, p, false, 10.0);
+            crop.tick(&sim.world, &weather, p, false, 10.0);
             crop.growth.grown
         };
         for soil in [Block::Soil, Block::DarkSoil] {
@@ -386,7 +387,7 @@ mod tests {
         let p = sim.world.prepare(0, 0).floor().as_ivec3() - IVec3::Y;
         sim.world.set(p, Block::Soil);
         sim.time = 14.5 * DAY;
-        sim.world.grounds.clear();
+        sim.world.chunks.grounds.clear();
         let warm = sim.temperature(p);
         assert_eq!(when(Block::Soil, warm), Block::FrozenSoil, "it counts as warm as the air: {warm}");
         sim.freeze_soil();
@@ -402,7 +403,7 @@ mod tests {
         for (soil, dies) in [(Block::Soil, false), (Block::FrozenSoil, true)] {
             sim.world.set(p - IVec3::Y, soil);
             let mut crop = crop(Sown::Barley);
-            crop.tick(&sim.world, &sim.heat, &weather, p, false, plants::FREEZES);
+            crop.tick(&sim.world, &weather, p, false, plants::FREEZES);
             assert_eq!(crop.is_dead(), dies, "{soil:?}");
         }
     }
@@ -417,6 +418,16 @@ mod tests {
         for bush in [Bush::Young, Bush::Bare, Bush::Ripe] {
             assert_eq!(becomes(bush, 0.2), Some((Some(Bush::Unhealthy), plants::BUSH_SICKENS)));
             assert_eq!(next(bush, None), becomes(bush, 0.2), "under a roof");
+        }
+    }
+
+    #[test]
+    fn clover_cut_once_a_day_gives_more_fodder_than_any_crop_with_a_bone() {
+        // It grows back by chance.
+        let clover = Block::Clover.worth() * (1.0 - (-1.0 / plants::CLOVER_GROWS).exp());
+        for sown in Sown::FIELD {
+            let crop = sown.stage(3).worth() / needs(sown).fertilized(true).days;
+            assert!(clover > crop, "{sown:?}: {crop} kcal a day, and {clover} of clover");
         }
     }
 
@@ -441,7 +452,7 @@ mod tests {
         let p = IVec3::new(900, 60, 900);
         let before = Crop { indoors: true, growth: grown(Sown::Barley, 50.0, 0.0), ..crop(Sown::Barley) };
         let mut after = before;
-        after.tick(&sim.world, &sim.heat, &sim.weather(), p, true, 10.0);
+        after.tick(&sim.world, &sim.weather(), p, true, 10.0);
         assert!(after == before);
     }
 }

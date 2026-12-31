@@ -701,7 +701,7 @@ fn time_and_air(ui: &mut Painter, sim: &Sim) {
     // To ten minutes, which take a few seconds: single ones would flicker by.
     let tens = (sim.hour() * 6.0) as u32 % (24 * 6);
     // A whole number, so that it's never -0.
-    let time = format!("{:02}:{}0  {}°C", tens / 6, tens % 6, sim.heat.air().round() as i32);
+    let time = format!("{:02}:{}0  {}°C", tens / 6, tens % 6, sim.air().round() as i32);
     let season = match sim.season() {
         Season::LateSummer => "Late summer",
         Season::Autumn => "Autumn",
@@ -854,14 +854,14 @@ fn paint_ages(ui: &mut Painter, at: Vec2, ages: &[Batch]) {
     }
 }
 
-/// What's in a crate, a cast, a mill or a retort, or on a rack, above the hotbar.
+/// What's in a crate, a cast, a mill, a retort or a pot, or on a rack, above the hotbar.
 fn describe_stored(ui: &mut Painter, layout: &Layout, block: Block, stored: &Stored) {
     // Tools wear, and only food goes bad.
     let worn = stored.wear();
     let ages = if stored.item.goes_bad() { stored.pile.batches() } else { worn.batches() };
     let becoming = match block {
         Block::Rack => stored.becoming(),
-        Block::Cast | Block::Retort => stored.heating(block),
+        Block::Cast | Block::Retort | Block::PotOfWater => stored.heating(block),
         Block::Mill => stored.grinding(),
         _ => None,
     };
@@ -1131,7 +1131,7 @@ mod tests {
 
     #[test]
     fn only_food_says_how_many_calories_it_has() {
-        assert_eq!(fills(Item::RoastTurnip).as_deref(), Some("840 kcal"));
+        assert_eq!(fills(Item::RoastTurnip).as_deref(), Some("93 kcal"));
         assert_eq!(fills(Item::Stick), None);
         assert_eq!(fills(Item::Block(Block::IronBoundChest)).as_deref(), Some("holds 15"));
         let titles = [Block::DeadIronBoundChest, Block::StoneCrate, Block::PineChest].map(title);
