@@ -483,7 +483,7 @@ pub struct Animal {
     pub(crate) until_nest: f32,
     /// Whether it sits in it.
     pub in_nest: bool,
-    /// Whether it has chicks that walk after it.
+    /// Whether it has chicks that walk after it, as their nest is gone.
     pub(crate) leads_chicks: bool,
     /// How long a salmon has been leaping out of the water, in seconds, if it is, and how long until it does.
     pub leap: Option<f32>,
@@ -2166,8 +2166,10 @@ impl Sim {
                     bitten.extend(bites.map(|i| caught(animal, i)));
                 }
                 self.hear_paws(animal, walked);
+            } else if self.stays_in_nest(animal) {
             } else if animal.is_chick() && animal.kind != Kind::Goose {
-                self.tick_chick(animal, &feared);
+                animal.flight = None;
+                self.tick_prey(animal, &feared);
             } else if animal.kind == Kind::Goose {
                 self.tick_goose(animal, &feared);
             } else if animal.kind.is_raptor() {
@@ -3289,7 +3291,7 @@ impl Sim {
                 |p: Flat| world.borrow().chunks.is_loaded(&ChunkPos::of_block(p.x.floor() as i32, p.z.floor() as i32));
             let eat = |at: Flat, kind: Kind, wanted: f32| eat_unseen(&mut populations.borrow_mut(), kind, at, wanted);
             let nest_place = |kind: Kind, at: Flat, others: &[IVec3], random: &mut Random| {
-                world.borrow().place_for_nest(kind, at, others, &up, false, random)
+                world.borrow().place_for_nest(kind, at, others, &up, crate::nests::Keeps::Away, random)
             };
             let around = Around { is_loaded: &is_loaded, eat: &eat, nest_place: &nest_place };
             let born = ecology.advance(all, &around, self.time);
