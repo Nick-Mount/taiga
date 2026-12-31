@@ -114,8 +114,8 @@ impl Meat {
             Cure::Dried => DRIED,
             Cure::Smoked => 1.0,
         };
-        // Whole, as it's shown.
-        (self.piece().kcal() * share).round().max(1.0)
+        // To a tenth, as it's shown. Whole, ten tiny pieces would come to more than a small one.
+        (self.piece().kcal() * share * 10.0).round() / 10.0
     }
 
     /// Smoked and dried, it has lost its water.
@@ -168,6 +168,14 @@ mod tests {
     }
 
     #[test]
+    fn ten_pieces_feed_no_more_than_one_of_the_next_size() {
+        for cure in Cure::ALL {
+            let feeds = Piece::ALL.map(|piece| Meat::Game(piece).food(cure));
+            assert!(feeds.windows(2).all(|two| two[0] * 10.0 <= two[1] * 1.1), "{cure:?} {feeds:?}");
+        }
+    }
+
+    #[test]
     fn meat_of_older_worlds_becomes_pieces() {
         let now = |name| once_named(name).map(Item::name);
         assert_eq!(now("raw meat"), Some("medium raw meat"));
@@ -181,10 +189,7 @@ mod tests {
     fn the_more_work_goes_into_meat_the_more_it_feeds() {
         for meat in Meat::ALL {
             let feeds = [Cure::Raw, Cure::Salted, Cure::Roast, Cure::Dried, Cure::Smoked].map(|cure| meat.food(cure));
-            assert!(feeds.iter().all(|kcal| *kcal >= 1.0 && kcal.fract() == 0.0), "{meat:?} {feeds:?}");
-            // Of tiny pieces, it's 1 kcal each.
-            let tiny = meat.piece() == Piece::Tiny;
-            assert!(feeds.is_sorted_by(|a, b| a < b || tiny && a == b), "{meat:?} {feeds:?}");
+            assert!(feeds[0] > 0.0 && feeds.is_sorted_by(|a, b| a < b), "{meat:?} {feeds:?}");
         }
     }
 }
