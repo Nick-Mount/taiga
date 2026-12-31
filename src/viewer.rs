@@ -1,18 +1,19 @@
-//! The recipe viewer, over the open inventory: where an item is found, how it's made by hand, and all that's done with it. How
-//! it's made in the world is in the recipe book's big pictures. Whatever is in it can be looked up in turn, also the blocks in its pictures of places.
+//! The recipe viewer, over the open inventory: where an item is found and how it's made, by hand or in the world, and all that's
+//! done with it. Whatever is in it can be looked up in turn, also the blocks in its pictures of places.
 
-use crate::book::{self, Entry, Pictured};
+use crate::book::{self, Entry};
 use crate::hud::{self, CELL, GRAY, GREEN, LETTER, Layout, PANEL, POINTED_AT, Painter, SLOT, WHITE, is_in};
-use crate::scenes::{self, Frame, PAGE, SOURCE, Scene};
+use crate::scenes::{SOURCE, Scene};
+use crate::steps::{self, IN_FULL, IN_FULL_OF_SEVERAL, IN_ROW, Part, SOURCE_CELL};
 use glam::Vec2;
 use taiga_sim::methods::{METHODS, Way};
 use taiga_sim::sources::{self, Source};
-use taiga_sim::{Block, Item, Need, RECIPES, uses};
+use taiga_sim::{Block, Inventory, Item, Need, RECIPES, uses};
 
 /// What's shown of an item.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Side {
-    /// How to get it. Here, that's where it's found and how it's made by hand.
+    /// How to get it.
     Ways,
     Uses,
 }
@@ -23,8 +24,6 @@ struct Page {
     side: Side,
     /// How many lines are scrolled past.
     scrolled: usize,
-    /// The big pictures that it was looked up from, which are there again after it.
-    from: Vec<Pictured>,
 }
 
 #[derive(Default)]
@@ -40,6 +39,8 @@ enum Row {
     Does,
     Found,
     Made(Entry),
+    /// One of `METHODS`, and all that are alike, with what to do.
+    InFull(usize),
     Sown,
     Fuel,
     EngineFuel,
@@ -65,33 +66,8 @@ impl Spot {
     }
 }
 
-/// Something that's drawn.
-enum Part {
-    Text(String, [u8; 4]),
-    Item(Item, u32, Option<Need>),
-    Arrow,
-    Scene(&'static Scene, Frame, Option<Item>),
-    /// How long something burns, as `sticks` has it.
-    Flames(f32),
-}
-
-impl Part {
-    fn size(&self) -> Vec2 {
-        match self {
-            Part::Text(text, _) => Vec2::new(text.chars().count() as f32 * LETTER, LETTER),
-            Part::Item(..) => Vec2::splat(SLOT),
-            Part::Arrow => book::ARROW,
-            Part::Scene(scene, frame, _) => scene.size(*frame),
-            Part::Flames(count) => {
-                let count = count.ceil().max(1.0) as usize;
-                Vec2::new(count.min(FLAMES) as f32, count.div_ceil(FLAMES) as f32) * FLAME_CELL
-            }
-        }
-    }
-}
-
-/// The most room it takes, and the gap around it.
-const SIZE: Vec2 = Vec2::new(356.0, 372.0);
+/// The most room it takes, and the gap around it. All that takes the most steps to make has to fit.
+const SIZE: Vec2 = Vec2::new(384.0, 372.0);
 const GAP: f32 = 6.0;
 /// From the top to the rows, with the title in between.
 const HEADER: f32 = 32.0;
@@ -103,9 +79,6 @@ const INSET: f32 = 5.0;
 const APART: f32 = 4.0;
 /// How high a line of text is.
 const LINE: f32 = 12.0;
-/// The room for the picture of something that gives an item.
-const CELL_OF: f32 = 42.0;
-
 /// Rows that are side by side.
 struct Line {
     high: f32,
@@ -118,10 +91,6 @@ struct Tile {
     wide: f32,
     parts: Vec<(Vec2, Part)>,
 }
-
-/// How many flames are in a row, and how much room each has.
-const FLAMES: usize = 8;
-const FLAME_CELL: f32 = 16.0;
 
 /// How long something burns, compared to a stick. Each is a flame.
 fn sticks(seconds: f32) -> f32 {
@@ -154,6 +123,15 @@ impl Place {
     }
 }
 
+/// Those of `METHODS` that make something, one for all that are alike.
+fn methods(item: Item) -> Vec<usize> {
+    let of_it = |entry: Entry| match entry {
+        Entry::Method(i) if METHODS[i].makes().0 == item => Some(i),
+        _ => None,
+    };
+    Entry::all().filter_map(of_it).collect()
+}
+
 /// What just this takes, and not what's alike.
 fn needs(entry: Entry) -> &'static [(Need, u32)] {
     match entry {
@@ -168,7 +146,8 @@ fn rows(item: Item, side: Side) -> Vec<Row> {
         Side::Ways => {
             let by_hand = (0..RECIPES.len()).filter(|&i| RECIPES[i].makes.0 == item);
             let made = by_hand.map(|i| Row::Made(Entry::Recipe(i)));
-            sources::found(item).map(|_| Row::Found).into_iter().chain(made).collect()
+            let found = sources::found(item).map(|_| Row::Found);
+            found.into_iter().chain(made).chain(methods(item).into_iter().map(Row::InFull)).collect()
         }
         Side::Uses => {
             // Those that are alike take different things, so each is there by itself.
@@ -200,7 +179,7 @@ fn heading(row: Row) -> &'static str {
         Row::Sown => "Sown on tilled soil",
         Row::Fuel => "In a campfire",
         Row::EngineFuel => "In a steam engine",
-        Row::Made(Entry::Method(i)) => match METHODS[i].way {
+        Row::Made(Entry::Method(i)) | Row::InFull(i) => match METHODS[i].way {
             Way::Mill => "In a hand mill",
             Way::Water => "At water",
             Way::Fire => "In a fire",
@@ -216,24 +195,16 @@ fn heading(row: Row) -> &'static str {
     }
 }
 
-/// Side by side, each in the middle of the row. Returns how high that is.
-fn put_beside(parts: Vec<Part>, top: f32, out: &mut Vec<(Vec2, Part)>) -> f32 {
-    let high = parts.iter().map(|part| part.size().y).fold(0.0, f32::max);
-    let mut left = INSET;
-    for part in parts {
-        let size = part.size();
-        out.push((Vec2::new(left, top + ((high - size.y) / 2.0).round()), part));
-        left += size.x;
-    }
-    high
-}
-
 /// What's in a row that's this wide, and how high it is.
-fn lay_out(row: Row, item: Item, wide: f32) -> (Vec<(Vec2, Part)>, f32) {
+fn lay_out(row: Row, item: Item, inventory: &Inventory, wide: f32) -> (Vec<(Vec2, Part)>, f32) {
     let mut out = vec![(Vec2::splat(INSET), Part::Text(heading(row).into(), GRAY))];
     let mut top = INSET + LINE;
-    let gives =
-        |all: &[(Item, u32)]| all.iter().map(|&(item, count)| Part::Item(item, count, None)).collect::<Vec<_>>();
+    // Returns how high that is.
+    let put_beside = |out: &mut Vec<_>, parts: Vec<Part>, left: f32, top: f32| {
+        let high = steps::size_of(&parts).y;
+        out.extend(steps::beside(parts, Vec2::new(left, top)));
+        high
+    };
     let add_text = |out: &mut Vec<_>, top: &mut f32, text: &str| {
         for line in hud::wrapped(text, ((wide - 2.0 * INSET) / LETTER) as usize) {
             out.push((Vec2::new(INSET, *top + 2.0), Part::Text(line, WHITE)));
@@ -243,55 +214,62 @@ fn lay_out(row: Row, item: Item, wide: f32) -> (Vec<(Vec2, Part)>, f32) {
     match row {
         Row::Does => add_text(&mut out, &mut top, uses::does(item).unwrap_or_default()),
         Row::Found => {
-            let across = ((wide - 2.0 * INSET) / CELL_OF) as usize;
+            let across = ((wide - 2.0 * INSET) / SOURCE_CELL) as usize;
             let all = sources::sources(item);
             for (i, &source) in all.iter().enumerate() {
                 let part = Part::Scene(Scene::alone(source), SOURCE, source.tool(item));
-                let cell = Vec2::new((i % across) as f32, (i / across) as f32) * CELL_OF;
-                out.push((Vec2::new(INSET, top) + cell + ((CELL_OF - part.size()) / 2.0).round(), part));
+                let cell = Vec2::new((i % across) as f32, (i / across) as f32) * SOURCE_CELL;
+                out.push((Vec2::new(INSET, top) + cell + ((SOURCE_CELL - part.size()) / 2.0).round(), part));
             }
-            top += all.len().div_ceil(across) as f32 * CELL_OF;
+            top += all.len().div_ceil(across) as f32 * SOURCE_CELL;
             add_text(&mut out, &mut top, sources::found(item).unwrap_or_default());
         }
         Row::Made(entry) => {
             // What was looked up, if that's one of those that will do.
-            let shown = |need: &Need| need.items().iter().copied().find(|i| *i == item).unwrap_or(need.items()[0]);
-            let need = |(need, count): &(Need, u32)| {
-                Part::Item(shown(need), *count, matches!(need, Need::Any(_)).then_some(*need))
+            let steps = match entry {
+                Entry::Method(i) => IN_ROW.steps(needs(entry), Some(METHODS[i].way), &METHODS[i].gives, Some(item)),
+                _ => IN_ROW.steps(needs(entry), None, &[entry.makes()], Some(item)),
             };
-            let mut parts: Vec<_> = needs(entry).iter().map(need).collect();
-            parts.push(Part::Arrow);
-            if let Entry::Method(i) = entry {
-                let scene = Scene::of(METHODS[i].way);
-                parts.extend(scene.into_iter().flat_map(|scene| [Part::Scene(scene, PAGE, None), Part::Arrow]));
-                parts.extend(gives(&METHODS[i].gives));
-            } else {
-                parts.extend(gives(&[entry.makes()]));
+            top += put_beside(&mut out, steps, INSET, top);
+        }
+        Row::InFull(i) => {
+            let sizes = if methods(item).len() > 1 { IN_FULL_OF_SEVERAL } else { IN_FULL };
+            // Of all that are alike, one that there's enough for.
+            let Entry::Method(chosen) = Entry::Method(i).chosen(inventory) else { unreachable!("it's alike") };
+            let chosen = &METHODS[chosen];
+            let steps = sizes.steps(&chosen.needs, Some(chosen.way), &chosen.gives, None);
+            let left = ((wide - steps::size_of(&steps).x) / 2.0).round();
+            top += put_beside(&mut out, steps, left, top) + INSET;
+            for needed in book::needed(Entry::Method(i), inventory) {
+                // There's only room for one of all that will do.
+                out.push((Vec2::new(INSET, top), Part::Needed(needed.with_one_icon())));
+                top += book::ROW;
             }
-            top += put_beside(parts, top, &mut out);
+            top += LINE / 2.0;
+            add_text(&mut out, &mut top, &METHODS[i].how());
         }
         Row::Sown => {
             let (ripe, harvest) = sources::harvest(item).expect("it's sown");
-            let grows = Part::Scene(Scene::alone(Source::Block(ripe)), PAGE, None);
-            let mut parts = vec![Part::Item(item, 1, None), Part::Arrow, grows, Part::Arrow];
-            parts.extend(gives(&harvest));
-            top += put_beside(parts, top, &mut out);
+            let grows = IN_ROW.scene(Scene::alone(Source::Block(ripe)));
+            let mut parts = vec![IN_ROW.item(item, 1), IN_ROW.arrow(), grows, IN_ROW.arrow()];
+            parts.extend(harvest.into_iter().map(|(item, count)| IN_ROW.item(item, count)));
+            top += put_beside(&mut out, parts, INSET, top);
         }
         Row::Fuel | Row::EngineFuel => {
             let (seconds, fire) = match row {
-                Row::Fuel => (item.fuel(), Part::Scene(Scene::of(Way::Fire).expect("it's a place"), PAGE, None)),
-                _ => (item.engine_fuel(), Part::Item(Item::Block(Block::SmallEngine), 1, None)),
+                Row::Fuel => (item.fuel(), IN_ROW.scene(Scene::of(Way::Fire).expect("it's a place"))),
+                _ => (item.engine_fuel(), IN_ROW.item(Item::Block(Block::SmallEngine), 1)),
             };
             let flames = Part::Flames(sticks(seconds.unwrap_or_default()));
-            let parts = vec![Part::Item(item, 1, None), Part::Arrow, fire, Part::Arrow, flames];
-            top += put_beside(parts, top, &mut out);
+            let parts = vec![IN_ROW.item(item, 1), IN_ROW.arrow(), fire, IN_ROW.arrow(), flames];
+            top += put_beside(&mut out, parts, INSET, top);
         }
     }
     (out, top + INSET)
 }
 
 /// All of it, from the top down. What's made by hand takes half the width.
-fn lines(item: Item, side: Side, wide: f32) -> Vec<Line> {
+fn lines(item: Item, side: Side, inventory: &Inventory, wide: f32) -> Vec<Line> {
     let is_small = |row: &Row| matches!(row, Row::Made(Entry::Recipe(_)));
     let all = rows(item, side);
     let half = ((wide - APART) / 2.0).floor();
@@ -299,7 +277,7 @@ fn lines(item: Item, side: Side, wide: f32) -> Vec<Line> {
         let wide = if row.iter().all(is_small) { half } else { wide };
         let mut high = 0.0f32;
         let tiles = row.iter().enumerate().map(|(i, &row)| {
-            let (parts, tall) = lay_out(row, item, wide);
+            let (parts, tall) = lay_out(row, item, inventory, wide);
             high = high.max(tall);
             Tile { left: i as f32 * (half + APART), wide, parts }
         });
@@ -318,27 +296,28 @@ impl Viewer {
         self.pages.clear();
     }
 
-    /// Return to what was looked up before that, or close it. Returns the big pictures to go back to, if it's from there.
-    pub fn back(&mut self) -> Vec<Pictured> {
-        self.pages.pop().map_or_else(Vec::new, |page| page.from)
+    /// Return to what was looked up before that, or close it.
+    pub fn back(&mut self) {
+        self.pages.pop();
     }
 
     fn has_back(&self) -> bool {
-        self.pages.len() > 1 || self.pages.last().is_some_and(|page| !page.from.is_empty())
+        self.pages.len() > 1
     }
 
     /// What's looked up.
+    #[cfg(test)]
     pub fn item(&self) -> Option<Item> {
         self.pages.last().map(|page| page.item)
     }
 
-    /// Look something up, maybe from big pictures. Returns whether there's anything to show.
-    pub fn open(&mut self, item: Item, side: Side, from: Vec<Pictured>) -> bool {
+    /// Look something up. Returns whether there's anything to show.
+    pub fn open(&mut self, item: Item, side: Side) -> bool {
         if !shows(item, side) {
             return false;
         }
         if self.pages.last().is_none_or(|page| (page.item, page.side) != (item, side)) {
-            self.pages.push(Page { item, side, scrolled: 0, from });
+            self.pages.push(Page { item, side, scrolled: 0 });
         }
         true
     }
@@ -365,19 +344,19 @@ impl Viewer {
         scrolled.min(heights.len().saturating_sub(fit))
     }
 
-    pub fn scroll(&mut self, layout: &Layout, by: i32) {
+    pub fn scroll(&mut self, inventory: &Inventory, layout: &Layout, by: i32) {
         let room = Place::new(layout).room();
         let Some(page) = self.pages.last_mut() else { return };
-        let heights: Vec<_> = lines(page.item, page.side, room.x).iter().map(|line| line.high).collect();
+        let heights: Vec<_> = lines(page.item, page.side, inventory, room.x).iter().map(|line| line.high).collect();
         let first = Self::first_line(page.scrolled, &heights, room.y);
         page.scrolled = Self::first_line(first.saturating_add_signed(by as isize), &heights, room.y);
     }
 
     /// The lines in view, and where each is. Also which is the first, and how many there are.
-    fn shown(&self, place: &Place) -> (Vec<(Vec2, Line)>, usize, usize) {
+    fn shown(&self, inventory: &Inventory, place: &Place) -> (Vec<(Vec2, Line)>, usize, usize) {
         let Some(page) = self.pages.last() else { return Default::default() };
         let room = place.room();
-        let all = lines(page.item, page.side, room.x);
+        let all = lines(page.item, page.side, inventory, room.x);
         let heights: Vec<_> = all.iter().map(|line| line.high).collect();
         let (first, count) = (Self::first_line(page.scrolled, &heights, room.y), all.len());
         let mut top = 0.0;
@@ -394,7 +373,7 @@ impl Viewer {
     }
 
     /// What's at a pixel.
-    pub fn at(&self, layout: &Layout, pixel: Vec2) -> Option<Spot> {
+    pub fn at(&self, inventory: &Inventory, layout: &Layout, pixel: Vec2) -> Option<Spot> {
         let (place, p) = (Place::new(layout), pixel / layout.scale);
         if !self.is_open() {
             return None;
@@ -402,37 +381,35 @@ impl Viewer {
         if self.has_back() && is_in(p, place.back(), BACK) {
             return Some(Spot::Back);
         }
-        let tiles =
-            self.shown(&place).0.into_iter().flat_map(|(at, line)| line.tiles.into_iter().map(move |tile| (at, tile)));
+        let tiles = self
+            .shown(inventory, &place)
+            .0
+            .into_iter()
+            .flat_map(|(at, line)| line.tiles.into_iter().map(move |tile| (at, tile)));
         tiles
             .flat_map(|(at, tile)| tile.parts.into_iter().map(move |(to, part)| (at + Vec2::X * tile.left + to, part)))
-            .filter(|(at, part)| is_in(p, *at, part.size()))
-            .find_map(|(at, part)| match part {
-                Part::Item(item, _, need) => Some(Spot::Item(item, need)),
-                Part::Scene(scene, frame, tool) => scene.at(p - at, frame).map(|source| Spot::Thing(source, tool)),
-                Part::Text(..) | Part::Arrow | Part::Flames(_) => None,
-            })
+            .find_map(|(at, part)| part.at(p - at))
     }
 
     /// The item that's pointed at.
-    pub fn item_at(&self, layout: &Layout, pixel: Vec2) -> Option<Item> {
-        self.at(layout, pixel)?.item()
+    pub fn item_at(&self, inventory: &Inventory, layout: &Layout, pixel: Vec2) -> Option<Item> {
+        self.at(inventory, layout, pixel)?.item()
     }
 
     /// Returns what's clicked. Anywhere else than on the panel, a click closes it.
-    pub fn click(&mut self, layout: &Layout, pixel: Vec2) -> Option<Spot> {
+    pub fn click(&mut self, inventory: &Inventory, layout: &Layout, pixel: Vec2) -> Option<Spot> {
         let place = Place::new(layout);
-        let spot = self.at(layout, pixel);
+        let spot = self.at(inventory, layout, pixel);
         if spot.is_none() && !is_in(pixel / layout.scale, place.corner, place.size) {
             self.close();
         }
         spot
     }
 
-    pub fn paint(&self, ui: &mut Painter, layout: &Layout, cursor: Vec2) {
+    pub fn paint(&self, ui: &mut Painter, inventory: &Inventory, layout: &Layout, cursor: Vec2) {
         let Some(page) = self.pages.last() else { return };
         let place = Place::new(layout);
-        let pointed_at = self.at(layout, cursor);
+        let pointed_at = self.at(inventory, layout, cursor);
         ui.boxed(place.corner - 1.0, place.size + 2.0, None, GRAY);
         let [r, g, b, _] = PANEL;
         ui.boxed(place.corner, place.size, None, [r, g, b, 255]);
@@ -448,7 +425,7 @@ impl Viewer {
             ui.boxed(at, BACK, None, if pointed_at == Some(Spot::Back) { POINTED_AT } else { CELL });
             ui.text(at.x + 6.0, at.y + 5.0, "Back", WHITE);
         }
-        let (shown, first, count) = self.shown(&place);
+        let (shown, first, count) = self.shown(inventory, &place);
         if shown.is_empty() {
             ui.text(place.rows().x + INSET, place.rows().y + INSET, "Nothing is made of it.", GRAY);
         }
@@ -459,7 +436,7 @@ impl Viewer {
                 let corner = at + Vec2::X * left;
                 ui.boxed(corner, Vec2::new(wide, line.high), None, CELL);
                 for (to, part) in parts {
-                    part.paint(ui, corner + to, cursor / layout.scale);
+                    part.paint(ui, corner + to, Some(cursor / layout.scale));
                 }
             }
         }
@@ -475,42 +452,8 @@ impl Viewer {
     }
 }
 
-impl Part {
-    /// `cursor` is where that is, in the same units.
-    fn paint(&self, ui: &mut Painter, at: Vec2, cursor: Vec2) {
-        let is_pointed_at = is_in(cursor, at, self.size());
-        match self {
-            Part::Text(text, color) => ui.text(at.x, at.y, text, *color),
-            Part::Item(item, count, _) => {
-                if is_pointed_at {
-                    ui.boxed(at, Vec2::splat(SLOT - 2.0), None, POINTED_AT);
-                }
-                ui.item(at + 2.0, 20.0, *item, [255; 3]);
-                if *count > 1 {
-                    hud::amount(ui, at + Vec2::new(0.0, 16.0), *count, WHITE);
-                }
-            }
-            Part::Arrow => book::arrow(ui, at, 1.0),
-            Part::Flames(count) => {
-                for i in 0..count.ceil() as usize {
-                    let cell = Vec2::new((i % FLAMES) as f32, (i / FLAMES) as f32) * FLAME_CELL;
-                    scenes::paint_flame(ui, at + cell + 1.0, 2.0, count - i as f32);
-                }
-            }
-            Part::Scene(scene, frame, tool) => {
-                scene.paint(ui, at, *frame, scene.at(cursor - at, *frame));
-                if let Some(tool) = tool {
-                    // In the corner of its cell.
-                    let corner = at + self.size() / 2.0 + CELL_OF / 2.0 - 14.0;
-                    ui.item(corner, 13.0, *tool, [255; 3]);
-                }
-            }
-        }
-    }
-}
-
 /// The name of what's pointed at, next to it, and what else would do or what helps.
-pub fn describe(ui: &mut Painter, layout: &Layout, spot: Spot, cursor: Vec2) {
+fn describe(ui: &mut Painter, layout: &Layout, spot: Spot, cursor: Vec2) {
     let (name, below, icons) = match spot {
         Spot::Back => return,
         // All that will do, side by side.
@@ -550,7 +493,9 @@ mod tests {
     fn everything_fits() {
         let room = Place::new(&Layout::new(SMALLEST)).room();
         for item in all() {
-            for line in [Side::Ways, Side::Uses].into_iter().flat_map(|side| lines(item, side, room.x)) {
+            for line in
+                [Side::Ways, Side::Uses].into_iter().flat_map(|side| lines(item, side, &Inventory::default(), room.x))
+            {
                 assert!(line.high <= room.y, "{item:?}");
                 for Tile { left, wide, parts } in line.tiles {
                     let right = parts.iter().map(|(at, part)| at.x + part.size().x).fold(0.0, f32::max);
@@ -563,10 +508,7 @@ mod tests {
     #[test]
     fn whatever_a_recipe_takes_can_be_got() {
         let is_missing = |item| matches!(item, Item::Ingot(Metal::Titanium | Metal::Mystery));
-        let lost: Vec<_> = all()
-            .into_iter()
-            .filter(|&i| rows(i, Side::Ways).is_empty() && !sources::is_made(i) && !is_missing(i))
-            .collect();
+        let lost: Vec<_> = all().into_iter().filter(|&i| rows(i, Side::Ways).is_empty() && !is_missing(i)).collect();
         assert!(lost.is_empty(), "{lost:?}");
     }
 
@@ -589,7 +531,7 @@ mod tests {
     }
 
     #[test]
-    fn what_is_made_by_hand_shows_every_recipe_after_where_it_is_found() {
+    fn every_way_to_make_something_is_shown_after_where_it_is_found() {
         let made = |item| rows(item, Side::Ways);
         assert!(matches!(made(Item::Bow)[..], [Row::Made(Entry::Recipe(_))]));
         assert!(matches!(made(Item::Stick)[..], [Row::Found, Row::Made(Entry::Recipe(_))]));
@@ -597,8 +539,10 @@ mod tests {
             let recipes = RECIPES.iter().filter(|recipe| recipe.makes.0 == item).count();
             assert_eq!(made(item).iter().filter(|row| matches!(row, Row::Made(_))).count(), recipes, "{item:?}");
         }
-        // Those have a big picture instead, so nothing may have both.
-        assert!(METHODS.iter().all(|method| made(method.makes().0).is_empty()));
+        // What's made in the world says what to do, once for all that are alike.
+        assert!(matches!(made(Item::Charcoal)[..], [Row::InFull(_)]));
+        assert!(matches!(made(Item::Dough)[..], [Row::InFull(_), Row::InFull(_)]), "at water, and in a fire");
+        assert!(METHODS.iter().all(|method| !made(method.makes().0).is_empty()));
     }
 
     #[test]
@@ -612,35 +556,48 @@ mod tests {
         let place = Place::new(layout);
         let points = (0..place.size.y as i32 / 2).flat_map(|y| (0..place.size.x as i32 / 2).map(move |x| (x, y)));
         let pixels = points.map(|(x, y)| (place.corner + Vec2::new(x as f32, y as f32) * 2.0) * layout.scale);
-        pixels.into_iter().find(|&p| viewer.at(layout, p).is_some_and(&is_it)).expect("it's there")
+        let at = |p| viewer.at(&Inventory::default(), layout, p);
+        pixels.into_iter().find(|&p| at(p).is_some_and(&is_it)).expect("it's there")
     }
 
     #[test]
     fn a_block_in_a_picture_can_be_looked_up_and_left_again() {
-        let layout = Layout::new((1280, 800));
+        let (layout, inventory) = (Layout::new((1280, 800)), Inventory::default());
         let mut viewer = Viewer::default();
-        let log = Item::Block(Block::SpruceLog);
-        assert!(viewer.open(log, Side::Uses, Vec::new()));
-        // Fuel is the last of all that's done with it.
-        viewer.scroll(&layout, 1000);
-        let fire = Block::LitCampfire;
-        let at = find(&viewer, &layout, |spot| spot == Spot::Thing(Source::Block(fire), None));
-        let clicked = viewer.click(&layout, at).and_then(Spot::item).expect("it's an item");
-        assert_eq!(clicked, sources::item_of(fire));
-        assert!(viewer.open(clicked, Side::Uses, Vec::new()));
+        assert!(viewer.open(Item::Charcoal, Side::Ways));
+        let bellows = Block::Bellows;
+        let at = find(&viewer, &layout, |spot| spot == Spot::Thing(Source::Block(bellows), None));
+        let clicked = viewer.click(&inventory, &layout, at).and_then(Spot::item).expect("it's an item");
+        assert_eq!(clicked, Item::Block(bellows));
+        assert!(viewer.open(clicked, Side::Uses));
         let at = find(&viewer, &layout, |spot| spot == Spot::Back);
-        assert_eq!(viewer.click(&layout, at), Some(Spot::Back));
-        assert!(viewer.back().is_empty());
-        assert_eq!(viewer.item(), Some(log));
-        viewer.click(&layout, Vec2::ONE);
+        assert_eq!(viewer.click(&inventory, &layout, at), Some(Spot::Back));
+        viewer.back();
+        assert_eq!(viewer.item(), Some(Item::Charcoal));
+        viewer.click(&inventory, &layout, Vec2::ONE);
         assert!(!viewer.is_open());
     }
 
     #[test]
-    fn what_is_only_made_in_the_world_has_no_page_of_ways() {
+    fn the_other_side_of_what_is_shown_can_be_left_again() {
         let mut viewer = Viewer::default();
-        assert!(!viewer.open(Item::Leather, Side::Ways, Vec::new()) && !viewer.is_open());
-        assert!(viewer.open(Item::Leather, Side::Uses, Vec::new()) && !viewer.turn(Side::Ways));
+        let page = |viewer: &Viewer| viewer.pages.last().map(|page| (page.item, page.side));
+        assert!(viewer.open(Item::Charcoal, Side::Uses) && viewer.turn(Side::Ways));
+        // As charcoal in its own picture is clicked.
+        assert!(viewer.open(Item::Charcoal, Side::Uses));
+        viewer.back();
+        assert_eq!(page(&viewer), Some((Item::Charcoal, Side::Ways)));
+        // What's there already isn't opened again.
+        assert!(viewer.open(Item::Charcoal, Side::Ways));
+        viewer.back();
+        assert!(!viewer.is_open());
+    }
+
+    #[test]
+    fn nothing_opens_for_what_nobody_can_get() {
+        let mut viewer = Viewer::default();
+        assert!(!viewer.open(Item::WeakPotion, Side::Ways) && !viewer.is_open());
+        assert!(viewer.open(Item::WeakPotion, Side::Uses) && !viewer.turn(Side::Ways));
         assert_eq!(viewer.pages.last().map(|page| page.side), Some(Side::Uses));
     }
 

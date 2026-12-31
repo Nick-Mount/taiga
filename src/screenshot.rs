@@ -496,7 +496,6 @@ impl Options {
                 }
                 "--group" => options.book.group = Group::ALL.into_iter().find(|g| g.name() == value)?,
                 "--search" => options.book.search = value.clone(),
-                "--how" => options.book.picture(Item::named(value)?)?,
                 "--ways" => options.looked_up.push((Item::named(value)?, Side::Ways)),
                 "--uses" => options.looked_up.push((Item::named(value)?, Side::Uses)),
                 "--only-makeable" => options.book.only_makeable = value.parse().ok()?,
@@ -703,7 +702,7 @@ impl Options {
             open.book = std::mem::take(&mut options.book);
             open.cursor = options.cursor.into();
             for &(item, side) in &options.looked_up {
-                open.look_up_item(item, side);
+                open.viewer.open(item, side);
             }
         }
         if let Some(Screen::Menu(menu)) = &mut options.hud {

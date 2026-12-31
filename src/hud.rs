@@ -116,11 +116,6 @@ pub struct Open {
 }
 
 impl Open {
-    /// Whether the recipe viewer or a big picture of how something is made is over it.
-    pub fn is_covered(&self) -> bool {
-        self.viewer.is_open() || self.book.has_picture()
-    }
-
     pub fn move_cursor(&mut self, to: Vec2) {
         self.cursor = to;
         self.has_pointed = !self.book.search.is_empty();
@@ -140,7 +135,7 @@ impl Open {
     /// Whether a key that looks things up does so while the search is typed into: only for who has pointed at something since
     /// they last typed or erased one, and if there's something to show. Otherwise it's a letter like any other.
     pub fn looks_up_from_search(&self, inventory: &Inventory, layout: &Layout, side: Side) -> bool {
-        let has_answer = |item| viewer::shows(item, side) || book::has_picture_of(item);
+        let has_answer = |item| viewer::shows(item, side);
         self.has_pointed && self.pointed_at(inventory, layout).is_some_and(has_answer)
     }
 
@@ -154,69 +149,40 @@ impl Open {
         in_slot().or_else(in_book).filter(|_| inventory.on_cursor().is_none())
     }
 
-    /// Look up what's pointed at: in the big picture, the viewer, a slot, or the recipe book. In the viewer, if that's nothing, it's what's
-    /// shown already.
+    /// Look up what's pointed at: in the viewer, a slot, or the recipe book. In the viewer, if that's nothing, it's the other side
+    /// of what's shown already.
     pub fn look_up(&mut self, inventory: &Inventory, layout: &Layout, side: Side) {
-        if self.book.has_picture() {
-            if let Some(item) = self.book.picture_at(inventory, layout, self.cursor).and_then(viewer::Spot::item) {
-                self.look_up_item(item, side);
-            }
-            return;
-        }
-        if let Some(shown) = self.viewer.item() {
-            return match self.viewer.item_at(layout, self.cursor) {
-                Some(item) => self.look_up_item(item, side),
-                None if self.viewer.turn(side) => {}
-                None => self.look_up_item(shown, side),
+        if self.viewer.is_open() {
+            match self.viewer.item_at(inventory, layout, self.cursor) {
+                Some(item) => self.viewer.open(item, side),
+                None => self.viewer.turn(side),
             };
-        }
-        let Some(item) = self.pointed_at(inventory, layout) else { return };
-        // Of all the ways to make it, the one that's pointed at.
-        match self.book.at(layout, self.cursor).filter(|_| !layout.chest && side == Side::Ways) {
-            Some(book::Spot::Entry(book::Entry::Method(i))) => self.book.show(book::Pictured::Method(i)),
-            _ => self.look_up_item(item, side),
+        } else if let Some(item) = self.pointed_at(inventory, layout) {
+            self.viewer.open(item, side);
         }
     }
 
-    /// Click on the big picture or the viewer, whichever is on top: look up how to get something, or with the right button,
-    /// what it's for. Anywhere else, that closes it.
-    pub fn click_cover(&mut self, inventory: &Inventory, layout: &Layout, right: bool) {
-        let spot = if self.book.has_picture() {
-            let spot = self.book.picture_at(inventory, layout, self.cursor);
-            if spot.is_none() {
-                self.book.close_picture();
-            }
-            spot
-        } else {
-            self.viewer.click(layout, self.cursor)
-        };
-        match spot {
-            Some(viewer::Spot::Back) => self.back(),
+    /// Click on the open viewer: look up how to get something, or with the right button, what it's for.
+    pub fn click_viewer(&mut self, inventory: &Inventory, layout: &Layout, right: bool) {
+        match self.viewer.click(inventory, layout, self.cursor) {
+            Some(viewer::Spot::Back) => self.viewer.back(),
             Some(spot) => {
                 if let Some(item) = spot.item() {
-                    self.look_up_item(item, if right { Side::Uses } else { Side::Ways });
+                    self.viewer.open(item, if right { Side::Uses } else { Side::Ways });
                 }
             }
             None => {}
         }
     }
 
-    /// Return to what the big picture or the page of the viewer was opened from.
-    pub fn back(&mut self) {
-        if !self.book.close_picture() {
-            let pictures = self.viewer.back();
-            self.book.put_back(pictures);
-        }
-    }
-
-    /// Where it's found, how it's made by hand and what it's for is in the viewer. What's made in the world has a big picture
-    /// of how.
-    pub fn look_up_item(&mut self, item: Item, side: Side) {
-        if viewer::shows(item, side) {
-            let from = self.book.take_pictures();
-            self.viewer.open(item, side, from);
-        } else {
-            self.book.picture(item);
+    /// Click on the recipe book. Returns which of `RECIPES` to make, if it's one. Anything else that's in it is looked up.
+    pub fn click_book(&mut self, layout: &Layout) -> Option<usize> {
+        match self.book.click(layout, self.cursor)? {
+            book::Entry::Recipe(i) => Some(i),
+            entry => {
+                self.viewer.open(entry.makes().0, Side::Ways);
+                None
+            }
         }
     }
 }
@@ -1073,7 +1039,7 @@ fn slot(ui: &mut Painter, seen: &Inventory, layout: &Layout, i: usize, open: Opt
     if selected {
         ui.rect(at.x - 1.0, at.y - 1.0, SLOT, SLOT, YELLOW);
     }
-    let pointed_at = open.is_some_and(|o| !o.is_covered() && layout.slot_at(o.cursor) == Some(i));
+    let pointed_at = open.is_some_and(|o| !o.viewer.is_open() && layout.slot_at(o.cursor) == Some(i));
     let color = match () {
         _ if pointed_at => POINTED_AT,
         _ if selected => [40, 44, 48, 255],
@@ -1135,7 +1101,7 @@ fn chest(ui: &mut Painter, block: Block, seen: &Inventory, layout: &Layout, open
 /// The recipe book or the open chest, the slots above the hotbar, what the player wears, and what's being moved.
 fn inventory(ui: &mut Painter, sim: &Sim, seen: &Inventory, layout: &Layout, open: &Open) {
     let is_free = sim.inventory.on_cursor().is_none();
-    let pointed_at = open.book.at(layout, open.cursor).filter(|_| is_free && !layout.chest && !open.is_covered());
+    let pointed_at = open.book.at(layout, open.cursor).filter(|_| is_free && !layout.chest && !open.viewer.is_open());
     if layout.chest {
         chest(ui, sim.open_chest_block().unwrap_or(Block::Chest), seen, layout, open);
     } else {
@@ -1149,16 +1115,8 @@ fn inventory(ui: &mut Painter, sim: &Sim, seen: &Inventory, layout: &Layout, ope
         slot(ui, seen, layout, i, Some(open));
     }
     clothes(ui, &sim.character, seen, layout, open);
-    let has_picture = open.book.has_picture();
     if open.viewer.is_open() {
-        // Nothing is pointed at behind the picture.
-        open.viewer.paint(ui, layout, if has_picture { Vec2::MIN } else { open.cursor });
-    }
-    if has_picture {
-        open.book.paint_picture(ui, sim, layout, open.cursor);
-    }
-    if open.is_covered() {
-        return;
+        return open.viewer.paint(ui, &sim.inventory, layout, open.cursor);
     }
     if sim.inventory.on_cursor().is_some() {
         // The cursor is on the middle of its picture.
@@ -1234,24 +1192,6 @@ mod tests {
     }
 
     #[test]
-    fn what_is_made_in_the_world_is_looked_up_as_a_picture_over_what_is_open() {
-        let layout = Layout::new((1280, 800));
-        let mut open = Open::default();
-        open.look_up_item(Item::Leather, Side::Ways);
-        assert!(open.book.has_picture() && !open.viewer.is_open());
-        assert!(open.book.close_picture());
-        // From its uses too, which are still there afterwards.
-        open.look_up_item(Item::Leather, Side::Uses);
-        assert!(open.viewer.is_open() && !open.book.has_picture());
-        open.look_up(&Inventory::default(), &layout, Side::Ways);
-        assert!(open.book.close_picture() && open.viewer.is_open());
-        // What's made by hand is in the viewer.
-        let mut open = Open::default();
-        open.look_up_item(Item::Bow, Side::Ways);
-        assert!(open.viewer.is_open() && !open.book.has_picture());
-    }
-
-    #[test]
     fn a_result_of_the_search_is_looked_up_only_once_it_is_pointed_at() {
         let layout = Layout::new((1280, 800));
         let inventory = Inventory::default();
@@ -1287,57 +1227,50 @@ mod tests {
     }
 
     #[test]
-    fn of_two_ways_to_make_something_the_one_pointed_at_is_shown() {
-        let layout = Layout::new((1280, 800));
+    fn what_is_on_a_page_is_looked_up_and_left_again() {
+        let (layout, inventory) = (Layout::new((1280, 800)), Inventory::default());
         let mut open = Open::default();
-        assert!(open.type_in("dough"));
-        let pixels = (0..80).flat_map(|y| (0..128).map(move |x| Vec2::new(x as f32, y as f32) * 10.0));
-        let mut ways = Vec::new();
-        for pixel in pixels {
-            if let Some(book::Spot::Entry(book::Entry::Method(i))) = open.book.at(&layout, pixel)
-                && !ways.contains(&i)
-            {
-                ways.push(i);
-                open.move_cursor(pixel);
-                open.look_up(&Inventory::default(), &layout, Side::Ways);
-                assert_eq!(open.book.take_pictures(), [book::Pictured::Method(i)]);
+        assert!(open.viewer.open(Item::Charcoal, Side::Uses));
+        // Nothing is pointed at, so it's the other side of the same.
+        open.look_up(&inventory, &layout, Side::Ways);
+        let find = |open: &Open, is_it: &dyn Fn(viewer::Spot) -> bool| {
+            let mut pixels = (0..200).flat_map(|y| (0..320).map(move |x| Vec2::new(x as f32, y as f32) * 4.0));
+            pixels.find(|p| open.viewer.at(&inventory, &layout, *p).is_some_and(is_it)).expect("it's on the page")
+        };
+        let bellows = Item::Block(Block::Bellows);
+        let on_bellows = find(&open, &|spot| spot.item() == Some(bellows));
+        for is_click in [true, false] {
+            open.cursor = on_bellows;
+            if is_click {
+                open.click_viewer(&inventory, &layout, true);
+            } else {
+                open.look_up(&inventory, &layout, Side::Uses);
             }
+            assert_eq!(open.viewer.item(), Some(bellows));
+            open.cursor = find(&open, &|spot| spot == viewer::Spot::Back);
+            open.click_viewer(&inventory, &layout, false);
+            assert_eq!(open.viewer.item(), Some(Item::Charcoal));
         }
-        assert!(ways.len() > 1, "at water, and in a fire");
-        // From elsewhere, it's all of them.
-        open.look_up_item(Item::Dough, Side::Ways);
-        let shown: Vec<_> = open.book.take_pictures().into_iter().flat_map(book::Pictured::methods).collect();
-        assert_eq!(shown, ways);
+        open.cursor = Vec2::ONE;
+        open.click_viewer(&inventory, &layout, false);
+        assert!(!open.viewer.is_open());
     }
 
     #[test]
-    fn what_is_in_a_big_picture_is_looked_up_and_left_again() {
+    fn a_click_in_the_book_makes_what_is_made_by_hand_and_looks_up_the_rest() {
         let layout = Layout::new((1280, 800));
-        let inventory = Inventory::default();
-        let mut open = Open::default();
-        open.look_up_item(Item::Charcoal, Side::Ways);
-        let find = |open: &Open, item: Item| {
-            let mut pixels = (0..200).flat_map(|y| (0..320).map(move |x| Vec2::new(x as f32, y as f32) * 4.0));
+        for (name, item, is_by_hand) in
+            [("bow", Item::Bow, true), ("leather", Item::Leather, false), ("salt", Item::Salt, false)]
+        {
+            let mut open = Open::default();
+            assert!(open.type_in(name));
             let is_it =
-                |p: &Vec2| open.book.picture_at(&inventory, &layout, *p).and_then(viewer::Spot::item) == Some(item);
-            pixels.find(is_it).expect("it's in the picture")
-        };
-        let bellows = Item::Block(Block::Bellows);
-        open.cursor = find(&open, bellows);
-        open.click_cover(&inventory, &layout, false);
-        assert!(open.viewer.item() == Some(bellows) && !open.book.has_picture());
-        open.back();
-        assert!(!open.viewer.is_open() && open.book.has_picture());
-        // The same with a key, for what it's for.
-        open.look_up(&inventory, &layout, Side::Uses);
-        assert!(open.viewer.item() == Some(bellows));
-        open.back();
-        // What it makes is there already, so nothing opens over it.
-        open.cursor = find(&open, Item::Charcoal);
-        open.click_cover(&inventory, &layout, false);
-        open.cursor = Vec2::ONE;
-        open.click_cover(&inventory, &layout, false);
-        assert!(!open.is_covered());
+                |p: &Vec2| matches!(open.book.at(&layout, *p), Some(book::Spot::Entry(e)) if e.makes().0 == item);
+            let mut pixels = (0..80).flat_map(|y| (0..128).map(move |x| Vec2::new(x as f32, y as f32) * 10.0));
+            open.cursor = pixels.find(is_it).expect("it's found");
+            assert_eq!(open.click_book(&layout).is_some(), is_by_hand, "{name}");
+            assert_eq!(open.viewer.item(), (!is_by_hand).then_some(item));
+        }
     }
 
     #[test]

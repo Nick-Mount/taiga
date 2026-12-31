@@ -62,6 +62,12 @@ pub fn sources(item: Item) -> &'static [Source] {
     ALL.get(&item).map_or(&[], Vec::as_slice)
 }
 
+/// What a block gives each time that it's broken, without what there's none of.
+fn tries(block: Block) -> impl Iterator<Item = Vec<(Item, u32)>> {
+    let given = move |i: i32| drops(block, IVec3::new(i, i * 7, i * 13), i as u32 * 31);
+    (0..TRIES).map(move |i| given(i).into_iter().filter(|g| g.1 > 0).collect())
+}
+
 fn find_all() -> HashMap<Item, Vec<Source>> {
     let mut all: HashMap<Item, Vec<(Source, u32)>> = HashMap::default();
     let mut add = |item: Item, source: Source, count: u32| {
@@ -72,10 +78,7 @@ fn find_all() -> HashMap<Item, Vec<Source>> {
         }
     };
     for &block in Block::ALL.iter().filter(|&&b| is_found(b)) {
-        for i in 0..TRIES {
-            let given = drops(block, IVec3::new(i, i * 7, i * 13), i as u32 * 31);
-            given.into_iter().filter(|g| g.1 > 0).for_each(|(item, count)| add(item, Source::Block(block), count));
-        }
+        tries(block).flatten().for_each(|(item, count)| add(item, Source::Block(block), count));
     }
     // These are got in other ways than by breaking a block, or only `gather` knows how many it gives.
     for bark in [Block::BirchLog, Block::ThinBirchLog] {
@@ -143,9 +146,21 @@ fn is_found(block: Block) -> bool {
     !(is_more || is_part || is_same || is_unripe || is_placed || is_missing || block.is_spring())
 }
 
-/// What's carried of it, as an item.
+/// What to look up for a block: what's carried of it, as an item. If it's never carried itself, like pebbles, that's what it gives:
+/// the first of what it always does, or else of what it may.
 pub fn item_of(block: Block) -> Item {
-    Item::Block(block.upright().as_carried())
+    let itself = Item::Block(block.upright().as_carried());
+    // Only `gather` knows what that gives.
+    if matches!(block, Block::ThinIce | Block::Ice | Block::ThickIce) {
+        return ICE;
+    }
+    let tries: Vec<_> = tries(block).collect();
+    let gives = |given: &Vec<(Item, u32)>, item| given.iter().any(|g| g.0 == item);
+    if tries.iter().any(|given| gives(given, itself)) {
+        return itself;
+    }
+    let ever = || tries.iter().flatten().map(|g| g.0);
+    ever().find(|&item| tries.iter().all(|given| gives(given, item))).or_else(|| ever().next()).unwrap_or(itself)
 }
 
 /// Where to look for something that's in the world by itself, or how to get it.
@@ -257,6 +272,39 @@ mod tests {
         assert_eq!(sources(Item::Block(Block::DragonTooth)), [Source::Animal(Kind::IceDragon)]);
         assert!(sources(Item::Block(Block::Planks)).is_empty());
         assert!(!sources(Item::Egg(EggOf::Goose)).iter().any(|s| matches!(s, Source::Block(b) if b.is_small_bed())));
+    }
+
+    #[test]
+    fn a_block_that_is_never_carried_is_looked_up_as_what_it_gives() {
+        for (block, item) in [
+            (Block::CopperNugget, Item::Nugget(Metal::Copper)),
+            (Block::Pebbles, Item::Rock),
+            (Block::Sticks, Item::Stick),
+            (Block::CoalSeam, Item::Coal),
+            (Block::RockSalt, Item::Salt),
+            (Block::Mushroom, Item::Mushroom),
+            (Block::Reeds, Item::Reeds),
+            (Block::Ice, ICE),
+            // It only gives grain at times.
+            (Block::TallGrass5, Item::Fiber),
+            (Block::RipeTurnip, Item::Turnip),
+            // Those are carried, though leaves may give a stick instead.
+            (Block::SpruceLeaves, Item::Block(Block::SpruceLeaves)),
+            (Block::LitCampfire, Item::Block(Block::Campfire)),
+            (Block::Water, Item::Block(Block::Water)),
+        ] {
+            assert_eq!(item_of(block), item, "{block:?}");
+        }
+    }
+
+    #[test]
+    fn whatever_gives_something_can_be_looked_up() {
+        let blocks = Item::all().flat_map(sources).filter_map(|source| match source {
+            Source::Block(block) => Some(*block),
+            Source::Animal(_) => None,
+        });
+        let lost: Vec<_> = blocks.filter(|&b| found(item_of(b)).is_none() && !is_made(item_of(b))).collect();
+        assert!(lost.is_empty(), "{lost:?}");
     }
 
     #[test]

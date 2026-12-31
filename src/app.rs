@@ -1097,9 +1097,8 @@ impl App {
         let layout = self.layout();
         match &mut self.mode {
             hud::Screen::Inventory(open) => {
-                let layout = layout.filter(|_| !open.book.has_picture());
                 if let Some(layout) = layout.as_ref().filter(|_| open.viewer.is_open()) {
-                    open.viewer.scroll(layout, by);
+                    open.viewer.scroll(&self.client.inventory, layout, by);
                 } else if let Some(layout) = layout.filter(|l| !l.chest) {
                     open.book.scroll(&layout, by);
                 }
@@ -1241,21 +1240,15 @@ impl App {
         }
     }
 
-    /// Close the picture of how something is made. Returns whether there was one.
-    fn close_picture(&mut self) -> bool {
-        let hud::Screen::Inventory(open) = &mut self.mode else { return false };
-        open.book.close_picture()
-    }
-
     /// See `Clicks`. With an empty cursor, the recipe book can be clicked too.
     fn click_inventory(&mut self, button: Button, pressed: bool) {
         let layout = self.layout();
         let shift = self.presses.with_shift();
         let (hud::Screen::Inventory(open), Some(layout)) = (&mut self.mode, layout) else { return };
-        if pressed && open.is_covered() {
-            return open.click_cover(&self.client.inventory, &layout, button == Button::Right);
-        }
         if open.viewer.is_open() {
+            if pressed {
+                open.click_viewer(&self.client.inventory, &layout, button == Button::Right);
+            }
             return;
         }
         let slot = layout.slot_at(open.cursor);
@@ -1274,7 +1267,7 @@ impl App {
         if was_empty
             && !layout.chest
             && button == Button::Left
-            && let Some(recipe) = open.book.click(&layout, open.cursor)
+            && let Some(recipe) = open.click_book(&layout)
         {
             self.client.act(Action::Move(Move::Craft { recipe, all: shift }));
         }
@@ -1288,13 +1281,12 @@ impl App {
         }
     }
 
-    /// While the recipe viewer or a big picture of how something is made is open, it covers all else.
-    fn do_in_cover(&mut self, what: Once) {
-        let closes_picture = what == Once::Close && self.close_picture();
+    /// While the recipe viewer is open, it covers all else.
+    fn do_in_viewer(&mut self, what: Once) {
         let hud::Screen::Inventory(open) = &mut self.mode else { return };
         match what {
-            Once::Close if !closes_picture => open.viewer.close(),
-            Once::Back => open.back(),
+            Once::Close => open.viewer.close(),
+            Once::Back => open.viewer.back(),
             Once::LookUp(side) => self.look_up(side),
             _ => {}
         }
@@ -1621,11 +1613,11 @@ impl App {
                 self.act(action, event_loop);
             }
         }
-        if let hud::Screen::Inventory(open) = &self.mode {
-            let is_for_cover = matches!(what, Once::Close | Once::Back | Once::LookUp(_));
-            if open.is_covered() && is_for_cover || open.viewer.is_open() && what != Once::FullScreen {
-                return self.do_in_cover(what);
-            }
+        if let hud::Screen::Inventory(open) = &self.mode
+            && open.viewer.is_open()
+            && what != Once::FullScreen
+        {
+            return self.do_in_viewer(what);
         }
         let is_out = self.client.out_for > 0;
         let spectates = self.client.player.is_spectating();
