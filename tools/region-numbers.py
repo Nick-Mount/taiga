@@ -26,7 +26,7 @@ SUMMER = 0.7
 # In caves, it's as warm all year.
 BELOW = {"Fungi", "Gnats"}
 # What's eaten there takes longer to grow back, by this many times, and so do trees. Grass takes less.
-LONGER = dict.fromkeys(BELOW | {"Trees"}, 1.5) | {"Grass": 1 / 1.5}
+LONGER = dict.fromkeys(BELOW | {"Trees"}, 1.5) | {"Grass": 1 / 2.25}
 
 # How well each food grows on good land, of how well it does where it's best. All caves are as good.
 GOOD = {
@@ -73,13 +73,13 @@ KINDS = [
          eats={"Trees": 0.9, "ShorePlants": 0.1}),
     dict(name="rat", goes="Walks", kcal=43.3, keeps=0.5, dies=0.08, grows=0.07, flows=1.5,
          starts=0.355, supports=0.15,
-         eats={"Roots": 0.97, "Berries": 0.03}),
+         eats={"Roots": 0.97, "Berries": 0.06}),
     dict(name="chipmunk", goes="Walks", kcal=43.3, gets=0.25, keeps=0.5, dies=0.06, grows=0.07, flows=1.5,
          starts=0.1875, supports=0.0625,
-         eats={"Nuts": 0.97, "Berries": 0.03}),
+         eats={"Nuts": 0.97, "Berries": 0.06}),
     dict(name="grouse", goes="Flies", kcal=111, keeps=0.5, dies=0.06, grows=0.07, flows=1.5,
          starts=0.185, supports=0.06,
-         eats={"Buds": 0.97, "Berries": 0.03}),
+         eats={"Buds": 0.97, "Berries": 0.06}),
     dict(name="jay", goes="Flies", kcal=12.2, keeps=0.5, dies=0.06, grows=0.07, flows=1.5,
          starts=0.3, supports=0.075,
          eats={"Acorns": 1}),
@@ -146,7 +146,7 @@ KINDS = [
 ]
 SCARCE = 0.35
 # As `grows` has it for the others. Of these, there's as much as the plants are worth, so who eats them doesn't change that.
-COUNTED = {"Grass": 46.7, "Twigs": 12.2, "Trees": 6.2, "Berries": 1.9, "Honey": 1.2, "Fungi": 1.94, "Cones": 1.44}
+COUNTED = {"Grass": 70.0, "Twigs": 12.2, "Trees": 6.2, "Berries": 3.8, "Honey": 1.2, "Fungi": 1.94, "Cones": 1.44}
 # How many times as much food each needs as where it's warm, on average over a year and all that there are: see `burns` in
 # `sim/src/cold.rs`. `taiga regions FOLDER 1 2` measures it, in year 1 of `burns.csv`: copy it from there if the climate,
 # `SHIVERS`, what a kind stands or where it shelters changes. These are from before there was more food for the cold, and
