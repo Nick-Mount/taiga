@@ -177,7 +177,7 @@ mod tests {
 
     #[test]
     fn pieces_are_as_big_as_they_can_be() {
-        let cuts = [0.0, 2.9, 43.0, 400.0, 15_600.0].map(Piece::cut_from);
+        let cuts = [0.0, 2.9, 43.0, 444.0, 15_600.0].map(Piece::cut_from);
         let expected = [(Piece::Tiny, 0), (Piece::Tiny, 2), (Piece::Small, 2), (Piece::Medium, 3), (Piece::Large, 8)];
         assert_eq!(cuts, expected);
     }
@@ -188,9 +188,9 @@ mod tests {
             let (piece, count) = Piece::cut_from(animal);
             piece.kcal() * count as f32
         };
-        let [hare, deer, moose] = [400.0, 15_600.0, 62_200.0].map(gives);
+        let [hare, deer, moose] = [800.0, 15_600.0, 62_200.0].map(gives);
         assert!(hare < deer && deer < moose);
-        assert!(deer / hare < 15_600.0 / 400.0 / 2.0 && moose / deer < 3.0, "{hare} {deer} {moose}");
+        assert!(deer / hare < 15_600.0 / 800.0 / 2.0 && moose / deer < 3.0, "{hare} {deer} {moose}");
     }
 
     #[test]

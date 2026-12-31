@@ -152,7 +152,7 @@ mod tests {
 
     #[test]
     fn no_piece_of_meat_is_more_than_a_player_can_eat() {
-        let most = Meat::Game(Piece::Large).food(Cure::Roast);
+        let most = Meat::Game(Piece::Large).food(Cure::Smoked);
         assert!(Vitals::filled_by(most) < 60.0);
     }
 

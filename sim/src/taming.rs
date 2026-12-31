@@ -16,7 +16,7 @@ use crate::young::Life;
 
 /// How much food fills a heart, of what it needs in a day.
 const HEART: f32 = 0.1;
-/// The same of a wolf. It's more, as even a small animal's meat is a lot of that: a hare fills a bit over one.
+/// The same of a wolf. It's more, as even a small animal's meat is a lot of that: a hare is one large piece, which fills one.
 const WOLF_HEART: f32 = 0.23;
 
 impl Kind {
@@ -115,11 +115,11 @@ mod tests {
     }
 
     #[test]
-    fn a_hare_fills_a_bit_over_one_heart_of_a_wolf() {
+    fn a_hare_fills_one_heart_of_a_wolf() {
         let (meat, count) = Kind::Hare.meat(&Life::default());
         let mut wolf = wild(Kind::Wolf, 0.3);
         (0..count).for_each(|_| wolf.trust(Kind::Wolf.filled_by_piece(meat.feeds())));
-        assert!((1.0..1.5).contains(&wolf.life.hearts), "{}", wolf.life.hearts);
+        assert_eq!((count, wolf.life.hearts), (1, 1.0));
     }
 
     #[test]
