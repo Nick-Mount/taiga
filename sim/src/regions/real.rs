@@ -759,7 +759,7 @@ mod tests {
             2 => with(Food::Roots, 0.5),
             _ => [0.25; FOOD],
         });
-        let world = Regions::of(crate::ways::Ways::all_land(), fits);
+        let world = Regions::on_good_land_with(crate::ways::Ways::all_land(), fits);
         let likes = |i: usize| world.likes(RAT, i) / world.likes(RAT, 0);
         assert!(likes(1) < 1.1 && (likes(2) - 2.0).abs() < 0.01, "{} {}", likes(1), likes(2));
     }

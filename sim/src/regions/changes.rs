@@ -476,6 +476,24 @@ impl Regions {
 }
 
 #[cfg(test)]
+impl Regions {
+    /// A new world that's `GOOD_LAND` but for these ways. All of a world takes a while to split, so only the first square is,
+    /// and those where its ways are others. What `fits` only matters there, and for land, only where some can't be walked on.
+    pub(crate) fn on_good_land_with(ways: Ways, fits: super::lie::Fits) -> Self {
+        let mut world = super::GOOD_LAND.clone();
+        world.fits = fits;
+        world.change(ways);
+        // Its land is only split if some of that changed.
+        let mut was = world.ways.as_it_is(chunk(0));
+        was.walk = false;
+        world.split_again(0, &Changed::from([(0, was)]));
+        // As in a new world, all that can grow there does.
+        world.all.iter_mut().for_each(|r| r.has[..FOOD].copy_from_slice(&r.full));
+        world
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::super::kinds::{DEER, Food, PERCH};
     use super::super::{GOOD_LAND, index};
@@ -534,13 +552,7 @@ mod tests {
         for x in (2..8).chain(14..26) {
             (2..12).for_each(|z| ways.see(pos(x, z), &lake(0)));
         }
-        // All of the world takes a while to split, and other tests need this one too.
-        let mut world = GOOD_LAND.clone();
-        world.fits = fits();
-        world.change(ways);
-        // As in a new world, all that can grow there does.
-        world.all.iter_mut().for_each(|r| r.has[..FOOD].copy_from_slice(&r.full));
-        world
+        Regions::on_good_land_with(ways, fits())
     });
 
     #[test]
