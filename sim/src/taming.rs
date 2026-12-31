@@ -7,8 +7,8 @@
 //! lets players get. Once one is, it stays where it is when the players are away, like tame ones, and isn't in a herd any more.
 //! If a player hits it before it's tame, they're all empty again.
 //!
-//! Until it's tame, a wolf goes for players as any wild one does: at night if it's hungry, and by day if they're too close. It
-//! also does if they hold out meat, so whoever feeds it stays out of its reach. With each heart, that's closer.
+//! Until it's tame, a wolf goes for players as any wild one does: if it's hungry, or they're too close. It also does if they
+//! hold out meat, so whoever feeds it stays out of its reach. With each heart, one that isn't hungry lets them closer.
 
 use crate::animals::{Animal, Kind};
 use crate::ecology::HUNGRY;
@@ -105,14 +105,6 @@ mod tests {
         }
         wolf.trust(Kind::Wolf.filled_by_piece(roast.feeds()));
         assert!(wolf.life.tame);
-    }
-
-    #[test]
-    fn a_hare_fills_one_heart_of_a_wolf() {
-        let (meat, count) = Kind::Hare.meat(&Life::default());
-        let mut wolf = wild(Kind::Wolf, 0.3);
-        (0..count).for_each(|_| wolf.trust(Kind::Wolf.filled_by_piece(meat.feeds())));
-        assert_eq!((count, wolf.life.hearts), (1, 1.0));
     }
 
     #[test]

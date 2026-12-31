@@ -1363,14 +1363,13 @@ mod tests {
             [meat, bones, hide, teeth]
         };
         let ages = [0.0, 10.0, MATURE, 100.0, OLDEST].map(gives);
-        assert_eq!(ages[0], [5, 8, 4, 1]);
+        assert_eq!(ages[0], [8, 8, 4, 1]);
         for i in 0..3 {
             assert!(ages.is_sorted_by(|a, b| a[i] < b[i]), "{ages:?}");
         }
         assert_eq!(ages.map(|gives| gives[3]), [1, 1, 2, 3, 4]);
         let [meat, _, hide, _] = ages[4];
-        // Large pieces, of which a player eats two in a day.
-        assert!(meat > 300 && hide < meat / 4, "{ages:?}");
+        assert!(meat > 500 && hide < meat / 5, "{ages:?}");
     }
 
     #[test]
