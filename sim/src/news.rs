@@ -14,6 +14,7 @@ use crate::advancements::Feats;
 use crate::air::Near;
 use crate::atlas::{SheetNews, SheetPlace};
 use crate::bees::Hive;
+use crate::changes::Change;
 use crate::changes::LogReader;
 use crate::chat::Said;
 use crate::chunk::chunks_from;
@@ -35,7 +36,6 @@ use crate::turning::Shaft;
 use crate::water::{Flowing, Surface};
 use crate::wind::Door;
 use crate::wire::{In, Out};
-use crate::world::Change;
 use crate::{
     Animal, Block, Boat, Character, Chest, ChunkPos, Drop, FADES, Hands, Inventory, Land, Line, Noise, OpenChest,
     Player, Point, Rules, Sim, Sled, Sleep, Theirs, Vitals, Waypoint, World, food, tables, torches, water,
@@ -322,6 +322,8 @@ pub enum Question {
     RunningWater,
     /// Where the player's bed is.
     Bed,
+    /// Where dragons live, on land that's on the map.
+    DragonNests,
     /// What's on some sheets of the map, no more than `MOST_SHEETS`, if it's not as it was by these numbers: those that the
     /// last `SheetNews` came with, or 0.
     Map(Vec<(SheetPlace, u64)>),
@@ -339,6 +341,8 @@ pub enum Answer {
     Flowing(Option<Flowing>),
     RunningWater(Vec<(IVec3, f32)>),
     Bed(Option<IVec3>),
+    /// Along x and z.
+    DragonNests(Vec<IVec2>),
     Map(Vec<SheetNews>),
     Stats(Feats),
 }
@@ -366,6 +370,7 @@ impl Sim {
             }
             Question::RunningWater => Answer::RunningWater(self.world.running_water(self.player.pos)),
             Question::Bed => Answer::Bed(self.bed()),
+            Question::DragonNests => Answer::DragonNests(self.dragon_nests_on_map()),
             Question::Stats => Answer::Stats(self.feats()),
             Question::Map(ref known) => Answer::Map(self.world.chunks.atlas.news(known)),
         }

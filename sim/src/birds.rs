@@ -80,8 +80,8 @@ pub(crate) struct Alarm {
     pub at: Point,
     /// Where the danger is.
     pub danger: Point,
-    /// Whether that's a player, whom tame ones don't mind.
-    pub is_player: bool,
+    /// Whether tame ones don't mind it: see `Creature::is_friend_of_tame`.
+    pub spares_tame: bool,
     /// Which herd it's for, if it isn't for all.
     pub herd: Option<u32>,
 }
@@ -206,10 +206,15 @@ struct Perch<'a> {
     rival: Option<Point>,
 }
 
+/// Whether nothing flies through a block.
+pub(crate) fn stops_flight(block: Block) -> bool {
+    block.is_solid() && !block.is_leaves()
+}
+
 impl World {
     /// Whether a bird can't fly through a cell. It gets through leaves.
     pub(crate) fn stops_birds(&self, p: IVec3) -> bool {
-        self.at(p).is_none_or(|b| b.is_solid() && !b.is_leaves())
+        self.at(p).is_none_or(stops_flight)
     }
 
     /// Whether something of this size, which is less than a block, flies straight from one point to another.
@@ -397,7 +402,7 @@ impl Animal {
     pub(crate) fn hear_alarm(&mut self, world: &World, alarm: &Alarm) {
         let deaf = self.kind.swims() || self.kind.fights() || self.hibernating || self.den.is_some();
         let deaf = deaf || self.kind.is_raptor() || world.is_under_snow(self);
-        let deaf = deaf || self.life.tame && alarm.is_player;
+        let deaf = deaf || self.life.tame && alarm.spares_tame;
         let far = match alarm.herd {
             Some(_) if alarm.herd != self.herd => return,
             Some(_) => herding::WARNS,
@@ -479,20 +484,22 @@ impl Animal {
         self.since_hit += TICK;
         self.airborne += TICK;
         self.velocity += (wanted - self.velocity) * eases(5.0);
+        let mut body = self.body();
+        let mut was = body.cells();
         for axis in [1, 0, 2] {
-            let mut body = self.body();
-            // It may sit in a block that isn't as wide as its cell, and gets out of that.
-            let (low, high) = body.cells();
-            let is_in = |p: IVec3| off(p, low).cmpge(IVec3::ZERO).all() && off(p, high).cmple(IVec3::ZERO).all();
+            let from = body.pos;
             body.pos.go(axis, self.velocity[axis] * TICK);
-            let (lo, hi) = body.cells();
-            let mut cells = cells_between(lo, hi);
-            if !cells.any(|p| world.stops_birds(p) && !is_in(p)) {
-                self.pos = body.pos;
-                continue;
+            let now = body.cells();
+            // It may sit in a block that isn't as wide as its cell, and gets out of that.
+            let was_in = |p: IVec3| off(p, was.0).cmpge(IVec3::ZERO).all() && off(p, was.1).cmple(IVec3::ZERO).all();
+            // In most ticks, it stays in the same cells.
+            if now == was || cells_between(now.0, now.1).all(|p| was_in(p) || !world.stops_birds(p)) {
+                was = now;
+            } else {
+                (body.pos, self.velocity[axis]) = (from, 0.0);
             }
-            self.velocity[axis] = 0.0;
         }
+        self.pos = body.pos;
         if self.velocity.with_y(0.0).length() > 0.5 {
             self.turn_to(self.velocity);
         }
@@ -810,8 +817,8 @@ impl Sim {
             // It doesn't call right after that.
             jay.until_voice = jay.until_voice.max(CALLS.0);
             self.make_noise(Sound::JayScream, jay.pos);
-            let is_player = danger.as_player().is_some();
-            self.animals.alarms.push(Alarm { at: jay.pos, danger: danger.pos, is_player, herd: None });
+            let spares_tame = danger.is_friend_of_tame();
+            self.animals.alarms.push(Alarm { at: jay.pos, danger: danger.pos, spares_tame, herd: None });
         }
     }
 }
@@ -831,20 +838,20 @@ impl Animal {
         if self.asleep {
             return None;
         }
-        let mut danger = None;
-        for (i, calm) in [(2, sitting), (1, players)] {
-            if let Some(noticed) = calm.iter().find(|c| self.notices(c)) {
-                if self.until_scream[i] <= 0.0 {
-                    danger = Some(noticed);
-                }
-                self.until_scream[i] = USED_TO;
+        // One that tame animals fear comes first, or they'd ignore the scream.
+        let worst = |all: &'a [Creature]| all.iter().filter(|c| self.notices(c)).min_by_key(|c| c.is_friend_of_tame());
+        let mut danger: Option<&Creature> = None;
+        for (i, noticed) in [hunters, players, sitting].map(worst).into_iter().enumerate() {
+            let Some(noticed) = noticed else { continue };
+            let is_due = self.until_scream[i] <= 0.0;
+            if is_due && danger.is_none_or(|d| d.is_friend_of_tame() && !noticed.is_friend_of_tame()) {
+                danger = Some(noticed);
             }
-        }
-        if self.until_scream[0] <= 0.0
-            && let Some(hunter) = hunters.iter().find(|h| self.notices(h))
-        {
-            danger = Some(hunter);
-            self.until_scream[0] = voices.between(SCREAMS.0, SCREAMS.1);
+            if i > 0 {
+                self.until_scream[i] = USED_TO;
+            } else if is_due {
+                self.until_scream[i] = voices.between(SCREAMS.0, SCREAMS.1);
+            }
         }
         danger
     }
@@ -866,6 +873,23 @@ mod tests {
         };
         assert_eq!([[&[][..]; 3], [&[], &near, &[]], [&[], &[], &near]].map(screams), [0, 1, 1]);
         assert!(screams([&near, &[], &[]]) > 1, "hunters stay dangerous");
+    }
+
+    #[test]
+    fn jays_scream_at_what_tame_animals_fear_before_a_tame_wolf() {
+        let near = |kind, tame| {
+            let mut animal = Animal::at(kind, Vec3::X * 8.0);
+            animal.life.tame = tame;
+            Creature::animal(0, &animal)
+        };
+        let [tame, wild] = [true, false].map(|tame| near(Kind::Wolf, tame));
+        let owl = near(Kind::Owl, false);
+        let spares_tame = |hunters: &[Creature], sitting: &[Creature]| {
+            let mut jay = Animal::at(Kind::Jay, Vec3::ZERO);
+            jay.screams_at(hunters, &[], sitting, &mut Random(1)).unwrap().is_friend_of_tame()
+        };
+        assert!(spares_tame(&[tame], &[]));
+        assert!(!spares_tame(&[tame, wild], &[]) && !spares_tame(&[wild, tame], &[]) && !spares_tame(&[tame], &[owl]));
     }
 
     #[test]
@@ -897,6 +921,25 @@ mod tests {
         let left = sim.animals.all[0].until_flight;
         assert!((left - 8.0).abs() < 0.1, "it stays for {left} s more");
         assert!(decided < 60, "it decided {decided} times");
+    }
+
+    #[test]
+    fn one_that_flies_stops_at_a_wall_but_gets_out_of_a_block_that_its_in() {
+        let mut world = made::world(1, 1);
+        let start = world.prepare(8, 8).floor().as_ivec3() + IVec3::Y * 20;
+        let glides = |world: &World| {
+            let mut robin = Animal::at(Kind::Robin, start.as_vec3() + Vec3::new(0.5, 0.3, 0.5));
+            let from = robin.pos;
+            (0..crate::TICK_RATE as u32).for_each(|_| robin.glide(world, Vec3::X * 6.0));
+            (robin.pos - from).x
+        };
+        assert!(glides(&world) > 3.0);
+        world.set(start, Block::Stone);
+        assert!(glides(&world) > 3.0, "out of it");
+        world.set(start + IVec3::X * 2, Block::Stone);
+        let half = Kind::Robin.size().0 / 2.0;
+        let far = glides(&world);
+        assert!(far > 1.0 && far <= 1.5 - half, "up to the wall: {far}");
     }
 
     #[test]

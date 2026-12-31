@@ -1,5 +1,5 @@
-//! Small pictures of where things are made in the world, and of what gives them, for the recipe book and the recipe viewer. They
-//! can tell what's at a point of them.
+//! Pictures of where things are made in the world, and of what gives them, for the recipe book and the recipe viewer. They can
+//! tell what's at a point of them.
 
 use crate::animals;
 use crate::hud::{Color, Painter, is_in};
@@ -18,13 +18,15 @@ use taiga_sim::{Block, Item};
 #[derive(Clone, Copy)]
 pub struct Frame {
     /// How big a block is at most, and all of it.
-    pub block: f32,
-    pub most: Vec2,
+    block: f32,
+    most: Vec2,
 }
 
-/// Next to the cursor, and in the recipe viewer: where something is made, and what gives something.
+/// Next to the cursor, and once it's clicked.
 pub const SMALL: Frame = Frame { block: 26.0, most: Vec2::new(90.0, 60.0) };
-pub const LARGE: Frame = Frame { block: 44.0, most: Vec2::new(170.0, 110.0) };
+pub const LARGE: Frame = Frame { block: 64.0, most: Vec2::new(200.0, 140.0) };
+/// In the recipe viewer: where something is made, and what gives something.
+pub const PAGE: Frame = Frame { block: 44.0, most: Vec2::new(170.0, 110.0) };
 pub const SOURCE: Frame = Frame { block: 24.0, most: Vec2::new(36.0, 34.0) };
 
 /// How much the clay of a forge hides of what's behind it, of 255, and while it's pointed at.
@@ -71,18 +73,17 @@ impl Scene {
         static MADE: LazyLock<Mutex<HashMap<Source, &'static Scene>>> = LazyLock::new(Default::default);
         let new = || match source {
             Source::Block(block) => Self::of_blocks(&[(IVec3::ZERO, block)]).framed(),
-            Source::Animal(kind) => {
-                let mut faces = animals::standing(kind, None);
-                // Facing whoever looks.
-                faces.iter_mut().for_each(|v| v.pos = [-v.pos[0], v.pos[1], -v.pos[2]]);
-                Self { faces, animal: Some(kind), ..Self::default() }.framed()
-            }
+            Source::Animal(kind) => Self::of_animal(kind).framed(),
         };
         MADE.lock().unwrap().entry(source).or_insert_with(|| Box::leak(Box::new(new())))
     }
 
     fn of_blocks(blocks: &[(IVec3, Block)]) -> Self {
         Self { faces: mesh::alone(blocks), blocks: blocks.to_vec(), ..Self::default() }
+    }
+
+    fn of_animal(kind: Kind) -> Self {
+        Self { faces: facing(kind, None), animal: Some(kind), ..Self::default() }
     }
 
     fn new(way: Way) -> Self {
@@ -111,43 +112,42 @@ impl Scene {
             }
             Way::Retort => return Self::forge(Block::Retort),
             Way::Cast => return Self::forge(Block::Cast),
-            Way::Sheep => {
-                Self { faces: animals::standing(Kind::Sheep, None), animal: Some(Kind::Sheep), ..Self::default() }
-            }
+            Way::Sheep => Self::of_animal(Kind::Sheep),
             Way::Deer => {
-                let mut faces = animals::standing(Kind::Deer, None);
+                let mut scene = Self::of_animal(Kind::Deer);
                 let beside = Vec3::new(1.1, 0.0, 0.3);
-                faces.extend(
-                    animals::standing(Kind::Deer, Some(0.55))
+                scene.faces.extend(
+                    facing(Kind::Deer, Some(0.55))
                         .into_iter()
                         .map(|v| Vertex { pos: (Vec3::from(v.pos) + beside).to_array(), ..v }),
                 );
-                Self { faces, animal: Some(Kind::Deer), ..Self::default() }
+                scene
             }
         };
         scene.framed()
     }
 
-    /// A fire and what it heats, with bellows beside them, and clay around all the rest, which is seen
-    /// through: it has to be closed.
+    /// A fire, with bellows and what it heats in the walls on both sides, and clay around all the rest, which is seen through:
+    /// it has to be closed.
     fn forge(holds: Block) -> Self {
         let at = |x, y, z| IVec3::new(x, y, z);
         let inside = [
             (at(-1, 0, 0), Block::Bellows),
             (at(0, 0, 0), Block::LitCampfire),
             (at(1, 0, 0), holds),
-            (at(0, -1, 0), Block::Clay),
-            (at(1, -1, 0), Block::Clay),
+            // Its front is towards whoever looks.
+            (at(0, 0, 1), Block::OpenForgeDoor),
         ];
-        let behind = [at(0, 0, -1), at(1, 0, -1)];
-        let front = [at(0, 0, 1), at(1, 0, 1), at(0, 1, 0), at(1, 1, 0), at(2, 0, 0)];
-        let clay = |at: &[IVec3]| at.iter().map(|&p| (p, Block::Clay)).collect::<Vec<_>>();
+        // The rest of a cube, or it wouldn't get hot enough.
+        let cube = || (0..27).map(|i| at(i % 3, i / 3 % 3, i / 9) - 1).filter(|p| inside.iter().all(|i| i.0 != *p));
+        let clay = |is: fn(IVec3) -> bool| cube().filter(|&p| is(p)).map(|p| (p, Block::Clay)).collect::<Vec<_>>();
+        let (behind, front) = (clay(|p| p.z < 0 || p.y < 0), clay(|p| p.z >= 0 && p.y >= 0));
         Self {
-            behind: mesh::alone(&clay(&behind)),
-            front: mesh::alone(&clay(&front)),
+            behind: mesh::alone(&behind),
+            front: mesh::alone(&front),
             faces: mesh::alone(&inside),
             sprites: vec![(Vec3::new(0.5, 0.1, 0.5), &FLAME)],
-            blocks: inside.into_iter().chain(clay(&behind)).chain(clay(&front)).collect(),
+            blocks: inside.into_iter().chain(behind).chain(front).collect(),
             ..Self::default()
         }
         .framed()
@@ -241,6 +241,12 @@ impl Scene {
     }
 }
 
+/// An animal that faces whoever looks. A young one is this big, next to a grown one.
+fn facing(kind: Kind, young: Option<f32>) -> Vec<Vertex> {
+    let turned = |v: Vertex| Vertex { pos: [-v.pos[0], v.pos[1], -v.pos[2]], ..v };
+    animals::standing(kind, young).into_iter().map(turned).collect()
+}
+
 /// A flame by itself, with pixels this big. Only its left is there if it's less than a whole one, 0 to 1. The rest is dark.
 pub fn paint_flame(ui: &mut Painter, at: Vec2, pixel: f32, share: f32) {
     let lit = share * FLAME[0].len() as f32;
@@ -294,7 +300,7 @@ mod tests {
     fn every_way_but_by_hand_has_a_scene_that_fits() {
         for way in Way::ALL.into_iter().filter(|w| *w != Way::Salt) {
             let scene = Scene::of(way).expect("there's one");
-            for frame in [SMALL, LARGE] {
+            for frame in [SMALL, LARGE, PAGE] {
                 assert!(!scene.faces.is_empty() && scene.size(frame).cmple(frame.most).all(), "{way:?}");
             }
         }

@@ -1,32 +1,30 @@
-//! The recipe viewer, over the open inventory: every way to get an item, and all that's done with it. Whatever is in it can be
-//! looked up in turn, also the blocks in its pictures of places.
+//! The recipe viewer, over the open inventory: where an item is found, how it's made by hand, and all that's done with it. How
+//! it's made in the world is in the recipe book's big pictures. Whatever is in it can be looked up in turn, also the blocks in its pictures of places.
 
-use crate::book::{self, Entry};
+use crate::book::{self, Entry, Pictured};
 use crate::hud::{self, CELL, GRAY, GREEN, LETTER, Layout, PANEL, POINTED_AT, Painter, SLOT, WHITE, is_in};
-use crate::scenes::{self, Frame, LARGE, SOURCE, Scene};
+use crate::scenes::{self, Frame, PAGE, SOURCE, Scene};
 use glam::Vec2;
 use taiga_sim::methods::{METHODS, Way};
 use taiga_sim::sources::{self, Source};
-use taiga_sim::{Block, Item, Need, uses};
+use taiga_sim::{Block, Item, Need, RECIPES, uses};
 
 /// What's shown of an item.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Side {
-    /// How to get it.
+    /// How to get it. Here, that's where it's found and how it's made by hand.
     Ways,
     Uses,
 }
 
-impl Side {
-    const ALL: [Self; 2] = [Side::Ways, Side::Uses];
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 struct Page {
     item: Item,
     side: Side,
     /// How many lines are scrolled past.
     scrolled: usize,
+    /// The big pictures that it was looked up from, which are there again after it.
+    from: Vec<Pictured>,
 }
 
 #[derive(Default)]
@@ -58,7 +56,7 @@ pub enum Spot {
 }
 
 impl Spot {
-    fn item(self) -> Option<Item> {
+    pub fn item(self) -> Option<Item> {
         match self {
             Spot::Item(item, _) => Some(item),
             Spot::Thing(Source::Block(block), _) => Some(sources::item_of(block)),
@@ -156,19 +154,30 @@ impl Place {
     }
 }
 
+/// What just this takes, and not what's alike.
+fn needs(entry: Entry) -> &'static [(Need, u32)] {
+    match entry {
+        Entry::Recipe(i) => RECIPES[i].needs,
+        Entry::Method(i) => &METHODS[i].needs,
+        Entry::Found(_) => &[],
+    }
+}
+
 fn rows(item: Item, side: Side) -> Vec<Row> {
-    let made = Entry::all();
     match side {
         Side::Ways => {
-            let is_found = sources::found(item).is_some();
-            let made = made.filter(|entry| entry.makes().0 == item).map(Row::Made);
-            is_found.then_some(Row::Found).into_iter().chain(made).collect()
+            let by_hand = (0..RECIPES.len()).filter(|&i| RECIPES[i].makes.0 == item);
+            let made = by_hand.map(|i| Row::Made(Entry::Recipe(i)));
+            sources::found(item).map(|_| Row::Found).into_iter().chain(made).collect()
         }
         Side::Uses => {
-            let takes = |entry: &Entry| entry.needs().iter().any(|(need, _)| need.items().contains(&item));
+            // Those that are alike take different things, so each is there by itself.
+            let recipes = Entry::all().filter(|entry| matches!(entry, Entry::Recipe(_)));
+            let made = recipes.chain((0..METHODS.len()).map(Entry::Method));
+            let takes = |entry: &Entry| needs(*entry).iter().any(|(need, _)| need.items().contains(&item));
             // What's the same in every wood is there once, unless it's of this wood.
             let is_repeated = |entry: &Entry| {
-                entry.is_of_other_wood() && entry.needs().first().is_none_or(|(need, _)| !need.items().contains(&item))
+                entry.is_of_other_wood() && needs(*entry).first().is_none_or(|(need, _)| !need.items().contains(&item))
             };
             let sown = sources::harvest(item).map(|_| Row::Sown);
             let fuel = [item.fuel().map(|_| Row::Fuel), item.engine_fuel().map(|_| Row::EngineFuel)];
@@ -177,6 +186,11 @@ fn rows(item: Item, side: Side) -> Vec<Row> {
             does.into_iter().chain(made).chain(sown).chain(fuel.into_iter().flatten()).collect()
         }
     }
+}
+
+/// Whether there's anything to show. That something is good for nothing is worth showing too.
+pub fn shows(item: Item, side: Side) -> bool {
+    side == Side::Uses || !rows(item, side).is_empty()
 }
 
 fn heading(row: Row) -> &'static str {
@@ -245,11 +259,11 @@ fn lay_out(row: Row, item: Item, wide: f32) -> (Vec<(Vec2, Part)>, f32) {
             let need = |(need, count): &(Need, u32)| {
                 Part::Item(shown(need), *count, matches!(need, Need::Any(_)).then_some(*need))
             };
-            let mut parts: Vec<_> = entry.needs().iter().map(need).collect();
+            let mut parts: Vec<_> = needs(entry).iter().map(need).collect();
             parts.push(Part::Arrow);
             if let Entry::Method(i) = entry {
                 let scene = Scene::of(METHODS[i].way);
-                parts.extend(scene.into_iter().flat_map(|scene| [Part::Scene(scene, LARGE, None), Part::Arrow]));
+                parts.extend(scene.into_iter().flat_map(|scene| [Part::Scene(scene, PAGE, None), Part::Arrow]));
                 parts.extend(gives(&METHODS[i].gives));
             } else {
                 parts.extend(gives(&[entry.makes()]));
@@ -258,14 +272,14 @@ fn lay_out(row: Row, item: Item, wide: f32) -> (Vec<(Vec2, Part)>, f32) {
         }
         Row::Sown => {
             let (ripe, harvest) = sources::harvest(item).expect("it's sown");
-            let grows = Part::Scene(Scene::alone(Source::Block(ripe)), LARGE, None);
+            let grows = Part::Scene(Scene::alone(Source::Block(ripe)), PAGE, None);
             let mut parts = vec![Part::Item(item, 1, None), Part::Arrow, grows, Part::Arrow];
             parts.extend(gives(&harvest));
             top += put_beside(parts, top, &mut out);
         }
         Row::Fuel | Row::EngineFuel => {
             let (seconds, fire) = match row {
-                Row::Fuel => (item.fuel(), Part::Scene(Scene::of(Way::Fire).expect("it's a place"), LARGE, None)),
+                Row::Fuel => (item.fuel(), Part::Scene(Scene::of(Way::Fire).expect("it's a place"), PAGE, None)),
                 _ => (item.engine_fuel(), Part::Item(Item::Block(Block::SmallEngine), 1, None)),
             };
             let flames = Part::Flames(sticks(seconds.unwrap_or_default()));
@@ -304,24 +318,41 @@ impl Viewer {
         self.pages.clear();
     }
 
-    /// Return to what was looked up before that, or close it.
-    pub fn back(&mut self) {
-        self.pages.pop();
+    /// Return to what was looked up before that, or close it. Returns the big pictures to go back to, if it's from there.
+    pub fn back(&mut self) -> Vec<Pictured> {
+        self.pages.pop().map_or_else(Vec::new, |page| page.from)
     }
 
-    /// Look something up, unless there's nothing to say about it at all.
-    pub fn open(&mut self, item: Item, side: Side) {
-        let is_known = Side::ALL.into_iter().any(|side| !rows(item, side).is_empty());
-        if is_known && self.pages.last().is_none_or(|page| (page.item, page.side) != (item, side)) {
-            self.pages.push(Page { item, side, scrolled: 0 });
-        }
+    fn has_back(&self) -> bool {
+        self.pages.len() > 1 || self.pages.last().is_some_and(|page| !page.from.is_empty())
     }
 
-    /// Show the other side of the same.
-    pub fn turn(&mut self, side: Side) {
-        if let Some(page) = self.pages.last_mut().filter(|page| page.side != side) {
-            *page = Page { side, scrolled: 0, ..*page };
+    /// What's looked up.
+    pub fn item(&self) -> Option<Item> {
+        self.pages.last().map(|page| page.item)
+    }
+
+    /// Look something up, maybe from big pictures. Returns whether there's anything to show.
+    pub fn open(&mut self, item: Item, side: Side, from: Vec<Pictured>) -> bool {
+        if !shows(item, side) {
+            return false;
         }
+        if self.pages.last().is_none_or(|page| (page.item, page.side) != (item, side)) {
+            self.pages.push(Page { item, side, scrolled: 0, from });
+        }
+        true
+    }
+
+    /// Show the other side of the same. Returns whether there's anything on it.
+    pub fn turn(&mut self, side: Side) -> bool {
+        let Some(page) = self.pages.last_mut() else { return false };
+        if !shows(page.item, side) {
+            return false;
+        }
+        if page.side != side {
+            (page.side, page.scrolled) = (side, 0);
+        }
+        true
     }
 
     /// The first line that's shown, of those that are this high: the last ones fill the room.
@@ -368,7 +399,7 @@ impl Viewer {
         if !self.is_open() {
             return None;
         }
-        if self.pages.len() > 1 && is_in(p, place.back(), BACK) {
+        if self.has_back() && is_in(p, place.back(), BACK) {
             return Some(Spot::Back);
         }
         let tiles =
@@ -388,20 +419,14 @@ impl Viewer {
         self.at(layout, pixel)?.item()
     }
 
-    /// Look up what's clicked: how to get it, or with the right button, what it's for. Anywhere else than on the panel, a click
-    /// closes it.
-    pub fn click(&mut self, layout: &Layout, pixel: Vec2, right: bool) {
+    /// Returns what's clicked. Anywhere else than on the panel, a click closes it.
+    pub fn click(&mut self, layout: &Layout, pixel: Vec2) -> Option<Spot> {
         let place = Place::new(layout);
-        match self.at(layout, pixel) {
-            Some(Spot::Back) => self.back(),
-            Some(spot) => {
-                if let Some(item) = spot.item() {
-                    self.open(item, if right { Side::Uses } else { Side::Ways });
-                }
-            }
-            None if !is_in(pixel / layout.scale, place.corner, place.size) => self.close(),
-            None => {}
+        let spot = self.at(layout, pixel);
+        if spot.is_none() && !is_in(pixel / layout.scale, place.corner, place.size) {
+            self.close();
         }
+        spot
     }
 
     pub fn paint(&self, ui: &mut Painter, layout: &Layout, cursor: Vec2) {
@@ -418,18 +443,14 @@ impl Viewer {
             let left = place.back().x - GAP - fills.len() as f32 * LETTER;
             ui.text(left, place.corner.y + 11.0, &fills, GREEN);
         }
-        if self.pages.len() > 1 {
+        if self.has_back() {
             let at = place.back();
             ui.boxed(at, BACK, None, if pointed_at == Some(Spot::Back) { POINTED_AT } else { CELL });
             ui.text(at.x + 6.0, at.y + 5.0, "Back", WHITE);
         }
         let (shown, first, count) = self.shown(&place);
         if shown.is_empty() {
-            let nothing = match page.side {
-                Side::Ways => "Nobody knows yet how to get this.",
-                Side::Uses => "Nothing is made of it.",
-            };
-            ui.text(place.rows().x + INSET, place.rows().y + INSET, nothing, GRAY);
+            ui.text(place.rows().x + INSET, place.rows().y + INSET, "Nothing is made of it.", GRAY);
         }
         let room = place.room();
         let in_view = shown.len();
@@ -469,7 +490,7 @@ impl Part {
                     hud::amount(ui, at + Vec2::new(0.0, 16.0), *count, WHITE);
                 }
             }
-            Part::Arrow => book::arrow(ui, at),
+            Part::Arrow => book::arrow(ui, at, 1.0),
             Part::Flames(count) => {
                 for i in 0..count.ceil() as usize {
                     let cell = Vec2::new((i % FLAMES) as f32, (i / FLAMES) as f32) * FLAME_CELL;
@@ -489,7 +510,7 @@ impl Part {
 }
 
 /// The name of what's pointed at, next to it, and what else would do or what helps.
-fn describe(ui: &mut Painter, layout: &Layout, spot: Spot, cursor: Vec2) {
+pub fn describe(ui: &mut Painter, layout: &Layout, spot: Spot, cursor: Vec2) {
     let (name, below, icons) = match spot {
         Spot::Back => return,
         // All that will do, side by side.
@@ -519,7 +540,7 @@ mod tests {
     /// All that can be looked up.
     fn all() -> Vec<Item> {
         let made = Entry::all().flat_map(|e| {
-            let needs = e.needs().iter().flat_map(|need| need.0.items().to_vec());
+            let needs = e.needs().into_iter().flatten().flat_map(|need| need.0.items().to_vec());
             needs.chain([e.makes().0]).collect::<Vec<_>>()
         });
         made.chain(sources::found_items()).collect()
@@ -529,7 +550,7 @@ mod tests {
     fn everything_fits() {
         let room = Place::new(&Layout::new(SMALLEST)).room();
         for item in all() {
-            for line in Side::ALL.into_iter().flat_map(|side| lines(item, side, room.x)) {
+            for line in [Side::Ways, Side::Uses].into_iter().flat_map(|side| lines(item, side, room.x)) {
                 assert!(line.high <= room.y, "{item:?}");
                 for Tile { left, wide, parts } in line.tiles {
                     let right = parts.iter().map(|(at, part)| at.x + part.size().x).fold(0.0, f32::max);
@@ -542,7 +563,10 @@ mod tests {
     #[test]
     fn whatever_a_recipe_takes_can_be_got() {
         let is_missing = |item| matches!(item, Item::Ingot(Metal::Titanium | Metal::Mystery));
-        let lost: Vec<_> = all().into_iter().filter(|&i| rows(i, Side::Ways).is_empty() && !is_missing(i)).collect();
+        let lost: Vec<_> = all()
+            .into_iter()
+            .filter(|&i| rows(i, Side::Ways).is_empty() && !sources::is_made(i) && !is_missing(i))
+            .collect();
         assert!(lost.is_empty(), "{lost:?}");
     }
 
@@ -565,6 +589,19 @@ mod tests {
     }
 
     #[test]
+    fn what_is_made_by_hand_shows_every_recipe_after_where_it_is_found() {
+        let made = |item| rows(item, Side::Ways);
+        assert!(matches!(made(Item::Bow)[..], [Row::Made(Entry::Recipe(_))]));
+        assert!(matches!(made(Item::Stick)[..], [Row::Found, Row::Made(Entry::Recipe(_))]));
+        for item in RECIPES.iter().map(|recipe| recipe.makes.0) {
+            let recipes = RECIPES.iter().filter(|recipe| recipe.makes.0 == item).count();
+            assert_eq!(made(item).iter().filter(|row| matches!(row, Row::Made(_))).count(), recipes, "{item:?}");
+        }
+        // Those have a big picture instead, so nothing may have both.
+        assert!(METHODS.iter().all(|method| made(method.makes().0).is_empty()));
+    }
+
+    #[test]
     fn a_log_burns_as_long_as_eight_sticks() {
         let log = Item::Block(Block::SpruceLog).fuel().expect("it burns");
         assert_eq!([Item::Stick.fuel().expect("it burns"), log].map(sticks), [1.0, 8.0]);
@@ -582,16 +619,29 @@ mod tests {
     fn a_block_in_a_picture_can_be_looked_up_and_left_again() {
         let layout = Layout::new((1280, 800));
         let mut viewer = Viewer::default();
-        viewer.open(Item::Charcoal, Side::Ways);
-        let bellows = Spot::Thing(Source::Block(Block::Bellows), None);
-        let at = find(&viewer, &layout, |spot| spot == bellows);
-        viewer.click(&layout, at, false);
-        assert_eq!(viewer.pages.last().map(|p| (p.item, p.side)), Some((Item::Block(Block::Bellows), Side::Ways)));
+        let log = Item::Block(Block::SpruceLog);
+        assert!(viewer.open(log, Side::Uses, Vec::new()));
+        // Fuel is the last of all that's done with it.
+        viewer.scroll(&layout, 1000);
+        let fire = Block::LitCampfire;
+        let at = find(&viewer, &layout, |spot| spot == Spot::Thing(Source::Block(fire), None));
+        let clicked = viewer.click(&layout, at).and_then(Spot::item).expect("it's an item");
+        assert_eq!(clicked, sources::item_of(fire));
+        assert!(viewer.open(clicked, Side::Uses, Vec::new()));
         let at = find(&viewer, &layout, |spot| spot == Spot::Back);
-        viewer.click(&layout, at, false);
-        assert_eq!(viewer.pages.last().map(|p| p.item), Some(Item::Charcoal));
-        viewer.click(&layout, Vec2::ONE, false);
+        assert_eq!(viewer.click(&layout, at), Some(Spot::Back));
+        assert!(viewer.back().is_empty());
+        assert_eq!(viewer.item(), Some(log));
+        viewer.click(&layout, Vec2::ONE);
         assert!(!viewer.is_open());
+    }
+
+    #[test]
+    fn what_is_only_made_in_the_world_has_no_page_of_ways() {
+        let mut viewer = Viewer::default();
+        assert!(!viewer.open(Item::Leather, Side::Ways, Vec::new()) && !viewer.is_open());
+        assert!(viewer.open(Item::Leather, Side::Uses, Vec::new()) && !viewer.turn(Side::Ways));
+        assert_eq!(viewer.pages.last().map(|page| page.side), Some(Side::Uses));
     }
 
     #[test]

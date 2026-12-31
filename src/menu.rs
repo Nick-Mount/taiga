@@ -81,6 +81,8 @@ pub enum Action {
     SwitchHardcore,
     /// Allow cheats in it, or not.
     SwitchCheats,
+    /// Have advancements in it, or not.
+    SwitchAdvancements,
     /// Start a world of this name and seed, with these rules.
     Create(String, u32, Rules),
     Load(PathBuf),
@@ -202,7 +204,7 @@ const CONTROLS: [(&str, &str); 27] = [
     ("Right button", "Use, place, eat, or name"),
     ("Scroll, 1 to 0", "Choose what's in hand"),
     ("E", "Inventory and crafting"),
-    ("R or U", "Recipes or uses, in E"),
+    ("R or U", "Ways to get it, or uses"),
     ("F", "Swap hands"),
     ("Q", "Throw what's in hand"),
     ("M", "Map"),
@@ -230,7 +232,7 @@ const CONTROLS_HEIGHT: f32 = CONTROLS.len() as f32 * CONTROLS_ROW + 14.0;
 /// How many rows of the list are shown at once, with its headings.
 const ROWS: usize = 8;
 /// Which button creates a new world, and which joins one elsewhere.
-const CREATE: usize = 5;
+const CREATE: usize = 6;
 const JOIN: usize = 1;
 /// Which button is done with a character, after its name, its features, and the one for another look.
 const DONE: usize = Feature::ALL.len() + 2;
@@ -407,6 +409,7 @@ impl Menu {
                     button("Another seed", Action::Reseed),
                     switch("Hardcore", self.rules.hardcore, Action::SwitchHardcore),
                     switch("Cheats", self.rules.cheats, Action::SwitchCheats),
+                    switch("Advancements", self.rules.advancements, Action::SwitchAdvancements),
                     button("Create world", Action::Create(name.into(), seed, self.rules)),
                     button("Back", Action::Show(Page::Play)),
                 ]
@@ -1052,7 +1055,12 @@ impl Menu {
             let is_unnamed = *action == Action::Name && self.name.is_empty();
             let is_told = matches!(
                 action,
-                Action::Choose(_) | Action::Opened | Action::Switch(_) | Action::SwitchHardcore | Action::SwitchCheats
+                Action::Choose(_)
+                    | Action::Opened
+                    | Action::Switch(_)
+                    | Action::SwitchHardcore
+                    | Action::SwitchCheats
+                    | Action::SwitchAdvancements
             );
             if is_typed_now {
                 // Where typing goes.
@@ -1295,7 +1303,7 @@ mod tests {
         let window = (1280, 800);
         let seed = |menu: &Menu| created(menu).1;
         // What's typed replaces the one there was.
-        menu.step(-4);
+        menu.step(-5);
         assert_eq!(menu.selected(), Action::Seed);
         assert!(menu.type_in("4") && menu.type_in("2") && menu.type_in("w"));
         assert_eq!(seed(&menu), 42);
@@ -1332,18 +1340,22 @@ mod tests {
     #[test]
     fn rules_are_picked() {
         let mut menu = Menu::new(Page::New, Settings::default());
-        let rules = |cheats, hardcore| Rules { cheats, hardcore };
+        let rules = |cheats, advancements| Rules { cheats, advancements, ..Rules::default() };
         let picks = |menu: &Menu, rules| matches!(menu.selected(), Action::Create(_, _, picked) if picked == rules);
         let note = |menu: &Menu| menu.buttons().swap_remove(menu.selected).note;
         assert!(picks(&menu, rules(false, false)));
+        menu.step(-1);
+        assert_eq!((menu.selected(), note(&menu).as_str()), (Action::SwitchAdvancements, "Off"));
+        menu.rules.advancements = true;
+        assert_eq!(note(&menu), "On");
         menu.step(-1);
         assert_eq!((menu.selected(), note(&menu).as_str()), (Action::SwitchCheats, "Off"));
         menu.rules.cheats = true;
         assert_eq!(note(&menu), "On");
         menu.step(-1);
         assert_eq!((menu.selected(), note(&menu).as_str()), (Action::SwitchHardcore, "Off"));
-        menu.step(2);
-        assert!(picks(&menu, rules(true, false)));
+        menu.step(3);
+        assert!(picks(&menu, rules(true, true)));
     }
 
     #[test]

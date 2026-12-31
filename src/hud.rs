@@ -13,7 +13,7 @@ use crate::models::Model;
 use crate::perspective::Viewpoint;
 use crate::signs::Writing;
 use crate::textures;
-use crate::viewer::{Side, Viewer};
+use crate::viewer::{self, Side, Viewer};
 use glam::{IVec2, IVec3, Mat3, Mat4, Vec2, Vec3, Vec4};
 use taiga_sim::character::LONGEST_NAME;
 use taiga_sim::climate::year_and_day;
@@ -116,6 +116,11 @@ pub struct Open {
 }
 
 impl Open {
+    /// Whether the recipe viewer or a big picture of how something is made is over it.
+    pub fn is_covered(&self) -> bool {
+        self.viewer.is_open() || self.book.has_picture()
+    }
+
     pub fn move_cursor(&mut self, to: Vec2) {
         self.cursor = to;
         self.has_pointed = !self.book.search.is_empty();
@@ -133,9 +138,10 @@ impl Open {
     }
 
     /// Whether a key that looks things up does so while the search is typed into: only for who has pointed at something since
-    /// they last typed or erased one. Otherwise it's a letter like any other, wherever the cursor was left.
-    pub fn looks_up_from_search(&self, inventory: &Inventory, layout: &Layout) -> bool {
-        self.has_pointed && self.pointed_at(inventory, layout).is_some()
+    /// they last typed or erased one, and if there's something to show. Otherwise it's a letter like any other.
+    pub fn looks_up_from_search(&self, inventory: &Inventory, layout: &Layout, side: Side) -> bool {
+        let has_answer = |item| viewer::shows(item, side) || book::has_picture_of(item);
+        self.has_pointed && self.pointed_at(inventory, layout).is_some_and(has_answer)
     }
 
     /// The item in a slot or in the recipe book that's pointed at, unless something is being moved.
@@ -148,17 +154,69 @@ impl Open {
         in_slot().or_else(in_book).filter(|_| inventory.on_cursor().is_none())
     }
 
-    /// Look up what's pointed at: in the viewer, a slot, or the recipe book. In the viewer, if that's nothing, it's what's
+    /// Look up what's pointed at: in the big picture, the viewer, a slot, or the recipe book. In the viewer, if that's nothing, it's what's
     /// shown already.
     pub fn look_up(&mut self, inventory: &Inventory, layout: &Layout, side: Side) {
-        if self.viewer.is_open() {
+        if self.book.has_picture() {
+            if let Some(item) = self.book.picture_at(inventory, layout, self.cursor).and_then(viewer::Spot::item) {
+                self.look_up_item(item, side);
+            }
+            return;
+        }
+        if let Some(shown) = self.viewer.item() {
             return match self.viewer.item_at(layout, self.cursor) {
-                Some(item) => self.viewer.open(item, side),
-                None => self.viewer.turn(side),
+                Some(item) => self.look_up_item(item, side),
+                None if self.viewer.turn(side) => {}
+                None => self.look_up_item(shown, side),
             };
         }
-        if let Some(item) = self.pointed_at(inventory, layout) {
-            self.viewer.open(item, side);
+        let Some(item) = self.pointed_at(inventory, layout) else { return };
+        // Of all the ways to make it, the one that's pointed at.
+        match self.book.at(layout, self.cursor).filter(|_| !layout.chest && side == Side::Ways) {
+            Some(book::Spot::Entry(book::Entry::Method(i))) => self.book.show(book::Pictured::Method(i)),
+            _ => self.look_up_item(item, side),
+        }
+    }
+
+    /// Click on the big picture or the viewer, whichever is on top: look up how to get something, or with the right button,
+    /// what it's for. Anywhere else, that closes it.
+    pub fn click_cover(&mut self, inventory: &Inventory, layout: &Layout, right: bool) {
+        let spot = if self.book.has_picture() {
+            let spot = self.book.picture_at(inventory, layout, self.cursor);
+            if spot.is_none() {
+                self.book.close_picture();
+            }
+            spot
+        } else {
+            self.viewer.click(layout, self.cursor)
+        };
+        match spot {
+            Some(viewer::Spot::Back) => self.back(),
+            Some(spot) => {
+                if let Some(item) = spot.item() {
+                    self.look_up_item(item, if right { Side::Uses } else { Side::Ways });
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Return to what the big picture or the page of the viewer was opened from.
+    pub fn back(&mut self) {
+        if !self.book.close_picture() {
+            let pictures = self.viewer.back();
+            self.book.put_back(pictures);
+        }
+    }
+
+    /// Where it's found, how it's made by hand and what it's for is in the viewer. What's made in the world has a big picture
+    /// of how.
+    pub fn look_up_item(&mut self, item: Item, side: Side) {
+        if viewer::shows(item, side) {
+            let from = self.book.take_pictures();
+            self.viewer.open(item, side, from);
+        } else {
+            self.book.picture(item);
         }
     }
 }
@@ -501,13 +559,10 @@ fn aim(ui: &mut Painter, sim: &Sim, view_proj: &Mat4, from: &Viewpoint) {
             outline_litter(ui, eye, litter, view_proj);
         }
         let is_boxy = |b: Block| {
-            !b.is_campfire()
-                && b.torch().is_none()
-                && !b.is_sign()
-                && (!b.is_plant() || b.is_litter() || b.is_nest() || b.is_hive())
+            !b.is_campfire() && b.torch().is_none() && (!b.is_plant() || b.is_litter() || b.is_nest() || b.is_hive())
         };
-        if sim.world.at(target.pos).is_some_and(|b| b == Block::Rug || b.is_animal_bed()) {
-            // Not each of its rows, or boards.
+        if sim.world.at(target.pos).is_some_and(|b| b == Block::Rug || b.is_animal_bed() || b.rails().is_some()) {
+            // Not each of its rows, boards or steps.
             let whole = sim.world.shape(target.pos).into_iter().reduce(Part::around);
             whole.into_iter().for_each(|part| outline(ui, eye, part, view_proj));
         } else if !sim.world.at(target.pos).is_some_and(is_boxy) {
@@ -914,7 +969,7 @@ fn paint_ages(ui: &mut Painter, at: Vec2, ages: &[Batch]) {
 fn describe_stored(ui: &mut Painter, layout: &Layout, block: Block, stored: &Stored) {
     // Tools wear, and only food goes bad.
     let worn = stored.wear();
-    let ages = if stored.item.keeps().is_some() { stored.pile.batches() } else { worn.batches() };
+    let ages = if stored.item.goes_bad() { stored.pile.batches() } else { worn.batches() };
     let becoming = match block {
         Block::Rack => stored.becoming(),
         Block::Cast | Block::Retort => stored.heating(block),
@@ -927,12 +982,19 @@ fn describe_stored(ui: &mut Painter, layout: &Layout, block: Block, stored: &Sto
     let molten = if stored.molten().is_some() { "molten " } else { "" };
     let title = format!("{} {molten}{}", stored.pile.count(), stored.item.name());
     let left = 30.0;
-    let wide = (title.len() as f32 * LETTER).max(ages_width(ages));
-    let ages_high = ages.len() as f32 * AGE;
-    let size = Vec2::new(left + wide + 6.0, 24.0 + ages_high + 18.0 * bars.len() as f32);
+    let holds = block.is_crate().then(|| (self::title(block), filled(stored.weight(), block.capacity())));
+    let holds_wide = holds.as_ref().map_or(0, |(name, (filled, _))| name.len() + 2 + filled.len());
+    let wide = (title.len().max(holds_wide) as f32 * LETTER).max(ages_width(ages));
+    let (ages_high, down) = (ages.len() as f32 * AGE, if holds.is_some() { 13.0 } else { 0.0 });
+    let size = Vec2::new(left + wide + 6.0, 24.0 + down + ages_high + 18.0 * bars.len() as f32);
     let hotbar = layout.slot(0);
     let at = Vec2::new(hotbar.x + (HOTBAR as f32 * SLOT - size.x) / 2.0, hotbar.y - 3.0 - size.y).round();
     ui.boxed(at, size, None, SHADE);
+    if let Some((name, (filled, color))) = holds {
+        ui.text(at.x + 6.0, at.y + 6.0, &name, WHITE);
+        ui.text(at.x + size.x - 6.0 - filled.len() as f32 * LETTER, at.y + 6.0, &filled, color);
+    }
+    let at = at + Vec2::Y * down;
     ui.item(at + Vec2::new(6.0, 3.0), 18.0, stored.item, [255; 3]);
     ui.text(at.x + left, at.y + 8.0, &title, WHITE);
     paint_ages(ui, at + Vec2::new(left, 22.0), ages);
@@ -965,7 +1027,7 @@ fn stack(ui: &mut Painter, inventory: &Inventory, at: Vec2, slot: usize) {
     }
     if count > 1 {
         // Clear of how worn a tool is, or how fresh food is.
-        let has_bar = condition.is_some() || item.keeps().is_some();
+        let has_bar = condition.is_some() || item.goes_bad();
         let y = at.y + if has_bar { 1.0 } else { 15.0 };
         amount(ui, Vec2::new(at.x, y), count, WHITE);
     }
@@ -987,9 +1049,12 @@ pub fn label(ui: &mut Painter, slot: Vec2, name: &str) {
     ui.text(x, slot.y - 13.0, name, WHITE);
 }
 
-/// How many calories are in one of these, if it can be eaten.
+/// How many calories are in one of these, if it can be eaten, or how much weight fits in it, if it's a chest or a crate.
 pub fn fills(item: Item) -> Option<String> {
-    item.food().map(|kcal| format!("{kcal} kcal"))
+    match item {
+        Item::Block(block) if block.is_chest() || block.is_crate() => Some(format!("holds {}", block.capacity())),
+        _ => item.food().map(|kcal| format!("{kcal} kcal")),
+    }
 }
 
 /// A box by the cursor, hiding what's behind it, for what's said of what's pointed at. Returns its top left.
@@ -1008,7 +1073,7 @@ fn slot(ui: &mut Painter, seen: &Inventory, layout: &Layout, i: usize, open: Opt
     if selected {
         ui.rect(at.x - 1.0, at.y - 1.0, SLOT, SLOT, YELLOW);
     }
-    let pointed_at = open.is_some_and(|o| !o.viewer.is_open() && layout.slot_at(o.cursor) == Some(i));
+    let pointed_at = open.is_some_and(|o| !o.is_covered() && layout.slot_at(o.cursor) == Some(i));
     let color = match () {
         _ if pointed_at => POINTED_AT,
         _ if selected => [40, 44, 48, 255],
@@ -1036,20 +1101,32 @@ fn hotbar(ui: &mut Painter, seen: &Inventory, layout: &Layout, open: Option<&Ope
     }
 }
 
-/// What's in the open chest, and how heavy that is.
-fn chest(ui: &mut Painter, seen: &Inventory, layout: &Layout, open: &Open) {
-    if seen.chest().is_none() {
-        return;
-    }
+/// What a chest or a crate is of, as over a list of what's in it. Which wood isn't said, as it changes nothing.
+fn title(block: Block) -> String {
+    let of = match block {
+        _ if block.is_iron_bound() => "Iron-bound",
+        _ if block.is_sturdy_store() => "Stone",
+        _ => "Wooden",
+    };
+    format!("{of} {}", if block.is_chest() { "chest" } else { "crate" })
+}
+
+/// How much of the weight that fits in something is in it, like `7.5 / 15`, which is red once it's full.
+fn filled(weight: f32, holds: f32) -> (String, Color) {
+    let tenths = |weight: f32| (weight * 10.0).round() / 10.0;
+    (format!("{} / {}", tenths(weight), tenths(holds)), if weight > 0.99 * holds { RED } else { GRAY })
+}
+
+/// What's in the open chest, which is this block, and how heavy that is.
+fn chest(ui: &mut Painter, block: Block, seen: &Inventory, layout: &Layout, open: &Open) {
+    let Some(chest) = seen.chest() else { return };
     let first = layout.slot(CHEST_FROM);
     let (corner, size) = layout.slots_panel(CHEST_FROM, CHEST_SLOTS);
     ui.boxed(corner, size, None, PANEL);
-    ui.text(first.x, first.y - 13.0, "Chest", WHITE);
+    ui.text(first.x, first.y - 13.0, &title(block), WHITE);
     let right = first.x + HOTBAR as f32 * SLOT - 2.0;
-    let filled = seen.chest_filled();
-    let color = if filled > 0.99 { RED } else { GRAY };
-    ui.text(right - AGE_BAR.x - 6.0 - 6.0 * LETTER, first.y - 13.0, "Weight", WHITE);
-    bar(ui, Vec2::new(right - AGE_BAR.x, first.y - 12.0), filled, color);
+    let (filled, color) = filled(chest.weight(), chest.capacity());
+    ui.text(right - filled.len() as f32 * LETTER, first.y - 13.0, &filled, color);
     for i in CHEST_FROM..CHEST_FROM + CHEST_SLOTS {
         slot(ui, seen, layout, i, Some(open));
     }
@@ -1058,9 +1135,9 @@ fn chest(ui: &mut Painter, seen: &Inventory, layout: &Layout, open: &Open) {
 /// The recipe book or the open chest, the slots above the hotbar, what the player wears, and what's being moved.
 fn inventory(ui: &mut Painter, sim: &Sim, seen: &Inventory, layout: &Layout, open: &Open) {
     let is_free = sim.inventory.on_cursor().is_none();
-    let pointed_at = open.book.at(layout, open.cursor).filter(|_| is_free && !layout.chest && !open.viewer.is_open());
+    let pointed_at = open.book.at(layout, open.cursor).filter(|_| is_free && !layout.chest && !open.is_covered());
     if layout.chest {
-        chest(ui, seen, layout, open);
+        chest(ui, sim.open_chest_block().unwrap_or(Block::Chest), seen, layout, open);
     } else {
         open.book.paint(ui, sim, layout, pointed_at);
     }
@@ -1072,8 +1149,16 @@ fn inventory(ui: &mut Painter, sim: &Sim, seen: &Inventory, layout: &Layout, ope
         slot(ui, seen, layout, i, Some(open));
     }
     clothes(ui, &sim.character, seen, layout, open);
+    let has_picture = open.book.has_picture();
     if open.viewer.is_open() {
-        return open.viewer.paint(ui, layout, open.cursor);
+        // Nothing is pointed at behind the picture.
+        open.viewer.paint(ui, layout, if has_picture { Vec2::MIN } else { open.cursor });
+    }
+    if has_picture {
+        open.book.paint_picture(ui, sim, layout, open.cursor);
+    }
+    if open.is_covered() {
+        return;
     }
     if sim.inventory.on_cursor().is_some() {
         // The cursor is on the middle of its picture.
@@ -1149,6 +1234,24 @@ mod tests {
     }
 
     #[test]
+    fn what_is_made_in_the_world_is_looked_up_as_a_picture_over_what_is_open() {
+        let layout = Layout::new((1280, 800));
+        let mut open = Open::default();
+        open.look_up_item(Item::Leather, Side::Ways);
+        assert!(open.book.has_picture() && !open.viewer.is_open());
+        assert!(open.book.close_picture());
+        // From its uses too, which are still there afterwards.
+        open.look_up_item(Item::Leather, Side::Uses);
+        assert!(open.viewer.is_open() && !open.book.has_picture());
+        open.look_up(&Inventory::default(), &layout, Side::Ways);
+        assert!(open.book.close_picture() && open.viewer.is_open());
+        // What's made by hand is in the viewer.
+        let mut open = Open::default();
+        open.look_up_item(Item::Bow, Side::Ways);
+        assert!(open.viewer.is_open() && !open.book.has_picture());
+    }
+
+    #[test]
     fn a_result_of_the_search_is_looked_up_only_once_it_is_pointed_at() {
         let layout = Layout::new((1280, 800));
         let inventory = Inventory::default();
@@ -1159,16 +1262,82 @@ mod tests {
         let mut pixels = (0..80).flat_map(|y| (0..128).map(move |x| Vec2::new(x as f32, y as f32) * 10.0));
         let result = pixels.find(is_result).expect("it's found");
         open.cursor = result;
-        assert!(!open.looks_up_from_search(&inventory, &layout), "they're still typing");
+        assert!(!open.looks_up_from_search(&inventory, &layout, Side::Ways), "they're still typing");
         open.move_cursor(result);
-        assert!(open.looks_up_from_search(&inventory, &layout));
+        assert!(open.looks_up_from_search(&inventory, &layout, Side::Ways));
         open.erase();
-        assert!(!open.looks_up_from_search(&inventory, &layout), "they go on typing");
+        assert!(!open.looks_up_from_search(&inventory, &layout, Side::Ways), "they go on typing");
         open.move_cursor(result);
         open.look_up(&inventory, &layout, Side::Ways);
         assert!(open.viewer.is_open());
         open.move_cursor(Vec2::ZERO);
-        assert!(!open.looks_up_from_search(&inventory, &layout), "nothing is there");
+        assert!(!open.looks_up_from_search(&inventory, &layout, Side::Ways), "nothing is there");
+    }
+
+    #[test]
+    fn a_letter_is_typed_if_it_would_look_up_nothing() {
+        let layout = Layout::new((1280, 800));
+        let mut inventory = Inventory::default();
+        inventory.add(Item::WeakPotion, 1);
+        let mut open = Open::default();
+        assert!(open.type_in("salt"));
+        open.move_cursor((layout.slot(0) + 5.0) * layout.scale);
+        let looks_up = [Side::Ways, Side::Uses].map(|side| open.looks_up_from_search(&inventory, &layout, side));
+        assert_eq!(looks_up, [false, true], "nobody can get one");
+    }
+
+    #[test]
+    fn of_two_ways_to_make_something_the_one_pointed_at_is_shown() {
+        let layout = Layout::new((1280, 800));
+        let mut open = Open::default();
+        assert!(open.type_in("dough"));
+        let pixels = (0..80).flat_map(|y| (0..128).map(move |x| Vec2::new(x as f32, y as f32) * 10.0));
+        let mut ways = Vec::new();
+        for pixel in pixels {
+            if let Some(book::Spot::Entry(book::Entry::Method(i))) = open.book.at(&layout, pixel)
+                && !ways.contains(&i)
+            {
+                ways.push(i);
+                open.move_cursor(pixel);
+                open.look_up(&Inventory::default(), &layout, Side::Ways);
+                assert_eq!(open.book.take_pictures(), [book::Pictured::Method(i)]);
+            }
+        }
+        assert!(ways.len() > 1, "at water, and in a fire");
+        // From elsewhere, it's all of them.
+        open.look_up_item(Item::Dough, Side::Ways);
+        let shown: Vec<_> = open.book.take_pictures().into_iter().flat_map(book::Pictured::methods).collect();
+        assert_eq!(shown, ways);
+    }
+
+    #[test]
+    fn what_is_in_a_big_picture_is_looked_up_and_left_again() {
+        let layout = Layout::new((1280, 800));
+        let inventory = Inventory::default();
+        let mut open = Open::default();
+        open.look_up_item(Item::Charcoal, Side::Ways);
+        let find = |open: &Open, item: Item| {
+            let mut pixels = (0..200).flat_map(|y| (0..320).map(move |x| Vec2::new(x as f32, y as f32) * 4.0));
+            let is_it =
+                |p: &Vec2| open.book.picture_at(&inventory, &layout, *p).and_then(viewer::Spot::item) == Some(item);
+            pixels.find(is_it).expect("it's in the picture")
+        };
+        let bellows = Item::Block(Block::Bellows);
+        open.cursor = find(&open, bellows);
+        open.click_cover(&inventory, &layout, false);
+        assert!(open.viewer.item() == Some(bellows) && !open.book.has_picture());
+        open.back();
+        assert!(!open.viewer.is_open() && open.book.has_picture());
+        // The same with a key, for what it's for.
+        open.look_up(&inventory, &layout, Side::Uses);
+        assert!(open.viewer.item() == Some(bellows));
+        open.back();
+        // What it makes is there already, so nothing opens over it.
+        open.cursor = find(&open, Item::Charcoal);
+        open.click_cover(&inventory, &layout, false);
+        open.cursor = Vec2::ONE;
+        open.click_cover(&inventory, &layout, false);
+        assert!(!open.is_covered());
     }
 
     #[test]
@@ -1204,6 +1373,10 @@ mod tests {
     fn only_food_says_how_many_calories_it_has() {
         assert_eq!(fills(Item::RoastTurnip).as_deref(), Some("840 kcal"));
         assert_eq!(fills(Item::Stick), None);
+        assert_eq!(fills(Item::Block(Block::IronBoundChest)).as_deref(), Some("holds 15"));
+        let titles = [Block::DeadIronBoundChest, Block::StoneCrate, Block::PineChest].map(title);
+        assert_eq!(titles, ["Iron-bound chest", "Stone crate", "Wooden chest"]);
+        assert_eq!((filled(7.51, 15.0), filled(15.0, 15.0).1), (("7.5 / 15".into(), GRAY), RED));
     }
 
     #[test]

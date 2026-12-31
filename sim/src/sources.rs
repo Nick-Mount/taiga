@@ -9,7 +9,7 @@ use crate::item::ICE;
 use crate::methods::METHODS;
 use crate::wood::Wood;
 use crate::young::Life;
-use crate::{Berry, Block, Cure, Item, Meat, Metal, RECIPES};
+use crate::{Berry, Block, Cure, EggOf, Item, Meat, Metal, RECIPES};
 use glam::{IVec3, Vec3};
 use std::sync::LazyLock;
 
@@ -84,6 +84,11 @@ fn find_all() -> HashMap<Item, Vec<Source>> {
     for ice in [Block::Ice, Block::ThickIce] {
         add(ICE, Source::Block(ice), 1);
     }
+    // Nests of all birds look the same.
+    for nest in Block::ALL.iter().filter(|b| b.is_nest() && !b.is_dragon_nest() && b.eggs() == Some(1)) {
+        let of_birds = EggOf::ALL.into_iter().filter(|of| *of != EggOf::Dragon);
+        of_birds.for_each(|of| add(Item::Egg(of), Source::Block(*nest), 1));
+    }
     let given = |kind, years: Option<f32>| {
         let mut animal = Animal::at(kind, Vec3::ZERO);
         animal.life = years.map_or_else(Life::default, Life::aged);
@@ -128,10 +133,13 @@ fn is_found(block: Block) -> bool {
         || block.ice_layers().is_some()
         || block.is_tilled()
         || block.in_engine()
-        || block.is_antlers()
+        || block.is_trophy()
+        || block.ingots().is_some()
         || is_made(Item::Block(block.as_carried()));
     // There's none in the ground yet.
     let is_missing = Metal::ALL.into_iter().any(|m| m.melts_at().is_none() && m.ore() == Some(block));
+    // Nor are these anywhere yet.
+    let is_missing = is_missing || block.loot().is_some() || block == Block::PaleLantern;
     !(is_more || is_part || is_same || is_unripe || is_placed || is_missing || block.is_spring())
 }
 
@@ -165,8 +173,9 @@ pub fn found(item: Item) -> Option<&'static str> {
         Item::Feather => "Cut up a dead bird to get some. There are some in the nests of geese too.",
         Item::Meat(Meat::Game(_), Cure::Raw) => "Cut up a dead animal to get it. Big animals give big pieces.",
         Item::Meat(Meat::Fish(_), Cure::Raw) => "Catch fish with a rod or a spear. Big fish give big pieces.",
-        Item::Egg => "Birds lay them in nests, and tame geese in their beds.",
-        Item::DragonEgg => "Ice dragons lay one at a time in their nests, high up in the far north.",
+        Item::Egg(EggOf::Goose) => "Geese lay them in nests, and tame ones in their beds.",
+        Item::Egg(EggOf::Dragon) => "Ice dragons lay one at a time in their nests, high up in the far north.",
+        Item::Egg(_) => "Birds lay them in nests.",
         Item::Honey | Item::Wax => "Bees nest on big trees near flowers, or in a hive. They're angry if it's taken.",
         Item::Cone => "They hang among the needles of big trees. Squirrels hoard some.",
         Item::Rotten => "Any food becomes this when it's kept for too long.",
@@ -198,6 +207,7 @@ fn where_found(block: Block) -> Option<&'static str> {
         Block::Mud => "It's on banks, at the bottom of water, and in bogs.",
         Block::Clay => "It's on banks, at the bottom of water, and deep under wet soil.",
         Block::Antlers => "Cut up a dead, grown moose to get them.",
+        Block::DragonTooth => "Cut up a dead ice dragon to get them.",
         Block::CopperOre => "It's in veins in the rock. Look for them where nuggets lie on the ground.",
         Block::IronOre => "It's in thick veins in the rock of the far north, and in craters.",
         Block::SpruceLog | Block::ThinSpruceLog | Block::SpruceLeaves => grows(Wood::Spruce),
@@ -224,9 +234,11 @@ mod tests {
 
     #[test]
     fn everything_but_blocks_is_made_or_found() {
-        // Nobody can melt the last metals yet.
-        let is_missing =
-            |item: Item| matches!(item, Item::Nugget(metal) | Item::Ingot(metal) if metal.melts_at().is_none());
+        // Nobody can melt the last metals yet, and what miners left is nowhere yet.
+        let is_missing = |item: Item| match item {
+            Item::Nugget(metal) | Item::Ingot(metal) => metal.melts_at().is_none(),
+            _ => matches!(item, Item::MinersHelmet | Item::WeakPotion),
+        };
         let lost: Vec<_> = Item::all()
             .filter(|&item| !matches!(item, Item::Block(_)) && !is_missing(item))
             .filter(|&item| !is_made(item) && found(item).is_none())
@@ -239,11 +251,12 @@ mod tests {
     #[test]
     fn what_gives_something_is_not_made() {
         assert_eq!(sources(Item::Salt), [Source::Block(Block::RockSalt)]);
-        assert_eq!(sources(Item::DragonEgg), [Source::Block(Block::DragonNest1)]);
+        assert_eq!(sources(Item::Egg(EggOf::Dragon)), [Source::Block(Block::DragonNest1)]);
         assert!(sources(Item::Fur).contains(&Source::Animal(Kind::Bear)));
         assert_eq!(sources(Item::Block(Block::Antlers)), [Source::Animal(Kind::Moose)]);
+        assert_eq!(sources(Item::Block(Block::DragonTooth)), [Source::Animal(Kind::IceDragon)]);
         assert!(sources(Item::Block(Block::Planks)).is_empty());
-        assert!(!sources(Item::Egg).iter().any(|s| matches!(s, Source::Block(b) if b.is_small_bed())));
+        assert!(!sources(Item::Egg(EggOf::Goose)).iter().any(|s| matches!(s, Source::Block(b) if b.is_small_bed())));
     }
 
     #[test]

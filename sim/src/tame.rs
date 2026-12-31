@@ -1,6 +1,7 @@
-//! Tame deer, moose, sheep, geese, hares and wolves. How they get tame is in `taming`. One is until a player hits it: it isn't
-//! afraid of players, and comes to those that hold out something to eat. Others that see one hit stay tame. It has to be
-//! looked after:
+//! Tame deer, moose, sheep, geese, hares and wolves. How they get tame is in `taming`. One stays tame for good. It isn't
+//! afraid of players, and comes to those that hold out something to eat: to its owner, if they do. That's who tamed it, and
+//! its young are theirs too. If a player hits it, it runs from them for a bit, and
+//! a moose kicks them first. It has to be looked after:
 //!
 //! - It's no longer in its wild herd, so it doesn't run or travel with that.
 //! - It has a collar, so that everyone sees that it's tame.
@@ -9,20 +10,20 @@
 //!   very hungry, everyone sees that, and it goes back to the nearest crate with some, however far that is.
 //! - It doesn't know where to shelter from the cold, but for the bed that it has, if someone made one: see `beds`. Hares
 //!   also dig burrows, as wild ones do, if they have no bed or it's too cold in that.
-//! - A goose that's fed lays eggs in its bed, or without one in a nest wherever it's kept, also in winter. Each
-//!   takes as much out of it as out of a wild one. It sits on them, and those that nobody takes hatch into tame ones, but
+//! - A goose that's fed lays eggs in its bed, or without one in a nest wherever it's kept, also in winter: as often as
+//!   a wild one, and each takes as much out of it. It sits on them, and those that nobody takes hatch into tame ones, but
 //!   only if there's a free bed for the gosling: see `nests`.
 //! - A deer, a moose, a sheep or a hare only has young if there's a free bed for it: see `beds`.
-//! - A grown deer or moose can be harnessed to a sled, and a moose pulls far more. It pulls it wherever it goes, so also to
-//!   who holds out something to eat,
-//!   and otherwise stands and waits with it.
+//! - Any that's grown and isn't a bird can be harnessed to a sled, also with others: see `teams`. It pulls it wherever it
+//!   goes, so also to who holds out something to eat, and otherwise stands and waits with it.
 //! - A grown moose with a saddle on can be ridden: see `riding`.
 //! - A deer that's fed gives milk while it has young: see `milk`.
 //! - A grown sheep can be shorn, and its wool grows back if it's fed: see `wool`.
 //! - A hare leaps for joy when it gets tame, and once it's full. It also does so now and then by itself if
 //!   it's well fed, as wild ones do.
 //! - A wolf eats meat and fish. When it's very hungry and gets to none, it hunts what wild ones hunt, but never players or
-//!   other tame animals. Those still fear it like any wolf. Fires and torches don't scare it. It needs no bed, and has no young.
+//!   other tame animals. Those don't fear it, but wild ones do. Fires and torches don't scare it. It needs no bed, and has no
+//!   young.
 //! - Nothing but walls and fences keeps it from walking off, and predators out, who jump over what's low, and dig under it
 //!   where the ground is soft. Geese and hares get in and out through an animal flap, but so does a wolf: see `flaps`.
 //!
@@ -42,15 +43,13 @@ use crate::sleds::Puller;
 use crate::stats::Stat;
 use crate::tally::Why;
 use crate::young::Life;
-use crate::{Block, Cure, DAY, Flat, Item, Meat, Piece, Point, Sim, Sound, TICK, TICK_RATE};
+use crate::{Block, Cure, Flat, Item, Meat, Piece, Point, Sim, Sound, TICK, TICK_RATE};
 use glam::{IVec3, Vec3, Vec3Swizzles};
 
 /// Someone who holds out something to eat is followed from this near, until this near, and how fast, in blocks.
 pub(crate) const COMES_FROM: f32 = 14.0;
 const COMES_TO: f32 = 2.2;
 const COMES: f32 = 3.2;
-/// How fast one in harness does, before the sled slows it: it trots, so it keeps up with players who walk.
-pub(crate) const PULLS: f32 = 6.0;
 /// How far off fodder is found, and how far it's eaten from.
 const FINDS_FODDER: f32 = 16.0;
 const EATS_FROM: f32 = 1.5;
@@ -61,8 +60,6 @@ const GOES_BACK: f32 = 0.5;
 const WELL_FED: f32 = 0.9;
 /// For how many ticks it eats what grows where it is after it can't get any closer to that.
 const GIVES_UP: u32 = 30 * TICK_RATE as u32;
-/// About how many days it is from one egg of a goose that's fed to the next.
-const EGGS: f32 = 1.0;
 /// It makes another nest once it's this far from the one it has, in blocks.
 pub(crate) const NEST_LEFT: f32 = 16.0;
 /// How many seconds it is between its calls.
@@ -114,16 +111,6 @@ impl Animal {
     pub(crate) fn leave_herd_if_tame(&mut self) {
         self.herd = self.herd.filter(|_| !self.life.is_kept());
     }
-
-    /// Whether it can be harnessed to a sled.
-    fn can_pull(&self) -> bool {
-        matches!(self.kind, Kind::Deer | Kind::Moose) && self.life.tame && !self.is_young()
-    }
-
-    /// How likely a tame goose is to lay an egg within this many days, which are few. It has to be as fat as a wild one.
-    fn lays(&self, days: f32) -> f32 {
-        if self.is_young() || self.food < self.kind.species().young.fat { 0.0 } else { days / EGGS }
-    }
 }
 
 /// What a click does with one of `animals.all`, by which it is. See `Sim::click_on_animal`.
@@ -140,17 +127,17 @@ pub(crate) enum AnimalClick {
 }
 
 impl Sim {
-    /// The deer or moose that's looked at and a sled, if the player would tie that to it, or else take its rope back, and whether
+    /// The animal that's looked at and a sled, if the player would tie that to it, or else take its rope back, and whether
     /// it's the former.
     pub(crate) fn to_harness(&self) -> Option<(usize, usize, bool)> {
-        // Nobody pulls a sled from up on another.
-        let i = self.animal_in_reach().filter(|&i| self.animals.all[i].can_pull() && self.player.rides.is_none())?;
+        // Nobody pulls a sled from up on another, or from where they sit in one.
+        let is_afoot = self.player.rides.is_none() && self.cart_seat().is_none();
+        let i = self.animal_in_reach().filter(|&i| self.animals.all[i].can_pull() && is_afoot)?;
         let animal = &self.animals.all[i];
-        let rope = Some(Puller::Player(self.id));
-        let id = animal.life.id;
-        let pulls = self.sleds.iter().position(|s| s.pulled == Some(Puller::Animal(id)));
-        let held = self.sleds.iter().position(|s| s.pulled == rope);
+        let has_rope = |who: Puller| self.sleds.iter().position(|s| s.is_pulled_by(who));
+        let (pulls, held) = (has_rope(Puller::Animal(animal.life.id)), has_rope(Puller::Player(self.id)));
         let tends = self.inventory.held().is_some_and(|item| animal.kind.likes(item) || item.vessel().is_some());
+        let tends = tends || self.to_shear().is_some();
         // Or else they mean to get on it.
         let tends = tends || self.could_mount(animal) && !self.player.is_crouched();
         match (pulls, held) {
@@ -220,12 +207,14 @@ impl Sim {
     /// Tie a sled that the player pulls to an animal, or take its rope back.
     fn harness(&mut self, i: usize, sled: usize, ties: bool) {
         self.let_go();
-        self.sleds[sled].pulled = if ties {
-            let Animals { all, ecology, .. } = &mut self.animals;
-            Some(Puller::Animal(ecology.name(&mut all[i].life)))
+        let Animals { all, ecology, .. } = &mut self.animals;
+        let animal = Puller::Animal(ecology.name(&mut all[i].life));
+        if ties {
+            self.sleds[sled].ropes.push(animal);
         } else {
-            Some(Puller::Player(self.id))
-        };
+            self.sleds[sled].lose_rope(animal);
+            self.sleds[sled].ropes.push(Puller::Player(self.id));
+        }
         self.hands.swing = Some(0.0);
     }
 
@@ -248,9 +237,12 @@ impl Sim {
             animal.leave_herd_if_tame();
             // One that fights is only backing off for its next bite.
             animal.fear = if animal.fights() { animal.fear } else { 0.0 };
-            animal.asleep = false;
             // So that it's seen that it's tame now, or full.
             let is_tame = animal.life.tame;
+            if is_tame {
+                // Nobody owned it if it was just tamed, or was before animals had owners.
+                animal.life.owner.get_or_insert(self.id);
+            }
             if is_tame && (!was_tame || animal.food + fills > 1.0) {
                 animal.jump_for_joy(&self.world);
             }
@@ -274,13 +266,14 @@ impl Sim {
         crate::crops::kept_around(animal.pos.floor().as_ivec3()).all(|pos| self.world.chunk(pos).is_some())
     }
 
-    /// Go to whoever holds out something to eat, if it's tame: how it moves.
+    /// Go to whoever holds out something to eat, if it's tame, and rather to its owner than others: how it moves.
     pub(crate) fn follow_feeder(&self, animal: &mut Animal, others: &[Creature]) -> Option<Vec3> {
         if !animal.life.tame {
             return None;
         }
         let near = |c: &Creature| c.offers_to(animal.kind) && c.pos.distance(animal.pos) < COMES_FROM;
-        let feeder = animal.nearest(others, near)?.pos;
+        let owns = |c: &Creature| animal.life.owner.is_some() && c.as_player() == animal.life.owner;
+        let feeder = animal.nearest(others, |c| owns(c) && near(c)).or_else(|| animal.nearest(others, near))?.pos;
         let to = (feeder - animal.pos).with_y(0.0);
         if to.length() < COMES_TO && (feeder.y - animal.pos.y).abs() < 2.0 {
             animal.turn_to(to);
@@ -289,7 +282,7 @@ impl Sim {
         if !self.gets_to(animal, Aim::Player, feeder) {
             return None;
         }
-        Some(animal.walk(&self.world, if animal.pull.is_some() { PULLS } else { COMES }))
+        Some(animal.walk(&self.world, if animal.pull.is_some() { animal.trots() } else { COMES }))
     }
 
     /// Get to fodder and eat it, if it's hungry and there's a way: how a tame animal moves.
@@ -381,8 +374,7 @@ impl Sim {
 
     /// Tame geese stay on land, and for the winter, and lay all year.
     pub(crate) fn tick_tame_goose(&mut self, goose: &mut Animal, threats: &[Creature]) {
-        let chance = goose.lays(goose.since_it_decided() / DAY as f32);
-        if chance > 0.0 && self.animals.random.next() < chance && self.is_home_loaded(goose) {
+        if goose.may_have_young() && self.is_home_loaded(goose) {
             self.lay(goose);
         }
         if !goose.asleep && !goose.is_tired(self.hour()) {
@@ -404,7 +396,7 @@ impl Sim {
             None => self.lay_in_nest(goose),
         };
         if laid {
-            goose.food = (goose.food - goose.kind.species().young.costs).max(0.0);
+            goose.had_young();
         }
     }
 
@@ -431,7 +423,7 @@ impl Sim {
         nest.mother = id;
         let has_room = nest.eggs.len() < CLUTCH.into();
         if has_room {
-            nest.eggs.push(Egg::of(true));
+            nest.eggs.push(Egg::tame(goose.life.owner));
         }
         has_room
     }
@@ -449,7 +441,7 @@ impl Sim {
             if eggs.len() >= CLUTCH.into() {
                 return false;
             }
-            eggs.push(Egg::of(true));
+            eggs.push(Egg::tame(goose.life.owner));
         } else if fits {
             if let Some(i) = old {
                 // What's in it stays there.
@@ -460,7 +452,7 @@ impl Sim {
                 }
             }
             let nest = Nest::new(goose.kind, goose.life.id, Flat::from(goose.pos.floor().xz() + 0.5));
-            ecology.nests.push(Nest { place: Some(p), built: true, eggs: vec![Egg::of(true)], ..nest });
+            ecology.nests.push(Nest { place: Some(p), built: true, eggs: vec![Egg::tame(goose.life.owner)], ..nest });
         } else {
             return false;
         }
@@ -472,11 +464,11 @@ impl Sim {
 mod tests {
     use super::*;
     use crate::birds::Alarm;
-    use crate::damage::{Damage, Harm, Victim};
+    use crate::damage::{Harm, Victim};
     use crate::ecology::Newborn;
     use crate::food::{Batch, Stored};
     use crate::made;
-    use crate::vitals::CRUSHED;
+    use crate::{PlayerId, senses::Who};
 
     /// Someone's tame animal, next to where the player starts.
     fn with(kind: Kind, food: f32) -> (Sim, Animal) {
@@ -598,19 +590,24 @@ mod tests {
     }
 
     #[test]
-    fn only_tame_grown_deer_and_moose_are_harnessed() {
-        for (kind, tame, age, can_pull) in [
-            (Kind::Deer, true, 1000.0, true),
-            (Kind::Deer, false, 1000.0, false),
-            (Kind::Deer, true, 1.0, false),
-            (Kind::Moose, true, 1000.0, true),
-            (Kind::Moose, false, 1000.0, false),
-            (Kind::Goose, true, 1000.0, false),
-            (Kind::Sheep, true, 1000.0, false),
-        ] {
-            let mut animal = Animal::at(kind, Vec3::ZERO);
-            (animal.life.tame, animal.life.age) = (tame, age);
-            assert_eq!(animal.can_pull(), can_pull, "{kind:?}, tame: {tame}, {age} days old");
+    fn one_that_lies_down_to_sleep_stays_down_when_its_fed() {
+        for kind in [Kind::Deer, Kind::Moose] {
+            let (mut sim, mut animal) = with(kind, 0.5);
+            sim.animals.spawning = false;
+            sim.time = 2.0 * crate::DAY;
+            (animal.asleep, animal.on_ground) = (true, true);
+            sim.animals.all = vec![animal];
+            sim.inventory.add(Item::Fiber, 60);
+            for tick in 0..TICK_RATE as u32 {
+                let food = sim.animals.all[0].food;
+                if tick % 10 == 5 {
+                    sim.feed(0, Item::Fiber, true);
+                    assert!(sim.animals.all[0].food > food, "{kind:?} ate");
+                }
+                assert!(sim.animals.all[0].asleep, "{kind:?} got up in tick {tick}");
+                sim.tick_animals();
+                sim.ticks += 1;
+            }
         }
     }
 
@@ -635,54 +632,91 @@ mod tests {
     }
 
     #[test]
-    fn a_jay_that_warns_of_a_player_does_not_scare_tame_ones() {
+    fn a_jay_that_warns_of_a_friend_does_not_scare_tame_ones() {
         let (sim, hare) = with(Kind::Hare, 0.9);
-        for (tame, is_player, runs) in [(true, true, false), (true, false, true), (false, true, true)] {
+        for (tame, spares_tame, runs) in [(true, true, false), (true, false, true), (false, true, true)] {
             let mut hare = hare.clone();
             hare.life.tame = tame;
             hare.hear_alarm(
                 &sim.world,
-                &Alarm { at: hare.pos, danger: hare.pos + Vec3::X * 3.0, is_player, herd: None },
+                &Alarm { at: hare.pos, danger: hare.pos + Vec3::X * 3.0, spares_tame, herd: None },
             );
-            assert_eq!(hare.fear > 0.0, runs, "tame: {tame}, of a player: {is_player}");
+            assert_eq!(hare.fear > 0.0, runs, "tame: {tame}, of a friend: {spares_tame}");
         }
     }
 
     #[test]
-    fn only_one_that_a_player_hits_is_wild_again() {
-        let (mut sim, deer) = with(Kind::Deer, 0.6);
-        sim.animals.all = vec![deer.clone(), deer];
-        let tame = |sim: &Sim| [0, 1].map(|i| sim.animals.all[i].life.tame);
-        let falls = Harm::accident(Damage::Physical, 0.1, CRUSHED, Some(sim.player.pos));
-        sim.harm(Victim::Animal(0), falls);
-        assert_eq!(tame(&sim), [true, true], "something fell on it");
+    fn one_that_a_player_hits_is_hurt_and_runs_but_stays_tame_with_its_owner_sled_and_saddle() {
+        let (mut sim, mut moose) = with(Kind::Moose, 0.6);
+        (moose.life.id, moose.life.owner, moose.life.saddled) = (1, Some(sim.id), true);
+        sim.sleds.push(crate::Sled::at(moose.pos, 0.0));
+        sim.sleds[0].ropes = vec![Puller::Animal(1)];
+        let (life, health) = (moose.life, moose.health);
+        sim.animals.all = vec![moose];
         sim.harm(Victim::Animal(0), Harm::weapon(0.1, sim.id, sim.player.pos, Vec3::X));
-        assert_eq!(tame(&sim), [false, true]);
-        assert!(sim.animals.all[0].fear > 0.0);
+        sim.tick_sleds();
+        let moose = &sim.animals.all[0];
+        assert!(moose.health < health && moose.fear > 0.0);
+        assert_eq!((moose.life, sim.sleds[0].ropes.len()), (life, 1));
     }
 
     #[test]
-    fn one_that_is_wild_again_gets_rid_of_its_sled() {
-        let (mut sim, mut deer) = with(Kind::Deer, 0.6);
-        deer.life.id = 1;
-        sim.sleds.push(crate::Sled::at(deer.pos, 0.0));
-        sim.sleds[0].pulled = Some(Puller::Animal(1));
+    fn a_tame_wolf_that_a_player_hits_runs_from_them_and_never_bites() {
+        let (mut sim, mut wolf) = with(Kind::Wolf, 0.9);
+        sim.animals.spawning = false;
+        wolf.pos += Vec3::X * 1.5;
+        sim.animals.all = vec![wolf];
+        sim.harm(Victim::Animal(0), Harm::weapon(0.1, sim.id, sim.player.pos, Vec3::X));
+        let health = sim.vitals.health;
+        for _ in 0..2 * TICK_RATE as u32 {
+            sim.tick_animals();
+            sim.ticks += 1;
+        }
+        let wolf = &sim.animals.all[0];
+        assert!(wolf.life.tame && wolf.pos.distance(sim.player.pos) > 4.0, "{}", wolf.pos);
+        assert_eq!(sim.vitals.health, health);
+    }
+
+    #[test]
+    fn it_goes_to_its_owner_if_several_hold_out_food_and_to_nobody_without() {
+        let (sim, mut deer) = with(Kind::Deer, 0.9);
+        deer.on_ground = true;
+        let [owner, other] = [PlayerId(4), PlayerId(5)];
+        let someone = Creature::player(sim.everyone().next().unwrap());
+        let there =
+            |id, x: f32, offers| Creature { who: Who::Player(id), pos: deer.pos + Vec3::X * x, offers, ..someone };
+        let hay = Some(Item::Fiber);
+        // Which way it goes, if any, with the other one nearer.
+        let goes = |whose, has, others_have| {
+            let mut deer = deer.clone();
+            deer.life.owner = whose;
+            let all = [there(owner, 6.0, has), there(other, -4.0, others_have)];
+            sim.follow_feeder(&mut deer, &all).map(|v| v.x.signum())
+        };
+        assert_eq!(goes(Some(owner), hay, hay), Some(1.0));
+        assert_eq!(goes(Some(owner), None, hay), Some(-1.0), "only the other one has some");
+        assert_eq!(goes(Some(owner), Some(Item::Rock), None), None);
+        assert_eq!(goes(None, hay, hay), Some(-1.0), "to the nearest, if it's nobody's");
+    }
+
+    #[test]
+    fn it_belongs_to_who_tamed_it_whoever_feeds_it_then() {
+        let (mut sim, mut deer) = with(Kind::Deer, 0.5);
+        deer.life.tame = false;
         sim.animals.all = vec![deer];
-        sim.tick_sleds();
-        assert!(sim.sleds[0].pulled.is_some());
-        sim.harm(Victim::Animal(0), Harm::weapon(0.1, sim.id, sim.player.pos, Vec3::X));
-        sim.tick_sleds();
-        assert!(sim.sleds[0].pulled.is_none());
-    }
-
-    #[test]
-    fn grown_geese_that_are_fed_lay_an_egg_a_day() {
-        let (_, mut goose) = with(Kind::Goose, 0.75);
-        assert_eq!(goose.lays(0.01), 0.01);
-        goose.food = 0.65;
-        assert_eq!(goose.lays(0.01), 0.0, "it's hungry");
-        (goose.food, goose.life.age) = (0.75, 0.0);
-        assert_eq!(goose.lays(0.01), 0.0, "it's young");
+        sim.inventory.add(Item::Fiber, 60);
+        sim.id = PlayerId(4);
+        while !sim.animals.all[0].life.tame {
+            assert_eq!(sim.animals.all[0].life.owner, None);
+            sim.feed(0, Item::Fiber, true);
+        }
+        sim.id = PlayerId(5);
+        sim.feed(0, Item::Fiber, true);
+        assert_eq!(sim.animals.all[0].life.owner, Some(PlayerId(4)));
+        // One from before they had owners.
+        sim.animals.all[0].life.owner = None;
+        sim.feed(0, Item::Fiber, true);
+        assert_eq!(sim.animals.all[0].life.owner, Some(PlayerId(5)));
     }
 
     #[test]
@@ -690,8 +724,15 @@ mod tests {
         let (mut sim, mut goose) = with(Kind::Goose, 0.6);
         let eggs = |sim: &Sim| sim.animals.ecology.nests.iter().map(|n| n.eggs.len()).collect::<Vec<_>>();
         sim.animals.ecology.nests.clear();
-        goose.food = 0.8;
+        (goose.food, goose.life.tame) = (0.8, true);
+        assert!(goose.may_have_young());
         sim.lay(&mut goose);
+        assert!(!goose.may_have_young(), "it has to eat");
+        goose.food = 0.8;
+        assert!(goose.may_have_young(), "it doesn't have to rest");
+        goose.life.tame = false;
+        assert!(!goose.may_have_young(), "wild ones do");
+        (goose.life.tame, goose.food) = (true, 0.45);
         assert_eq!(eggs(&sim), [1]);
         assert!((goose.food - 0.45).abs() < 1e-3, "as much as it costs wild ones: {}", goose.food);
         goose.pos.x += NEST_LEFT / 2.0;
@@ -768,7 +809,7 @@ mod tests {
     #[test]
     fn small_animals_need_less_hay() {
         // What each needs in a day, in fibers.
-        for (kind, fibers) in [(Kind::Deer, 103.7), (Kind::Goose, 8.3), (Kind::Hare, 10.7)] {
+        for (kind, fibers) in [(Kind::Deer, 103.7), (Kind::Goose, 8.3), (Kind::Hare, 21.3)] {
             let a_day = 1.0 / kind.species().endures;
             assert!((a_day / kind.filled_by_piece(Item::Fiber.feeds()) - fibers).abs() < 0.1, "{kind:?}");
         }

@@ -19,6 +19,7 @@ pub fn does(item: Item) -> Option<&'static str> {
         Item::Block(block) => return block_does(block),
         Item::Armor(_) => "Worn over clothes. It takes some of the harm out of bites and blows, but isn't warm.",
         Item::Skis => "Worn instead of boots, to glide over snow and ice. They're fast downhill, but not warm.",
+        Item::MinersHelmet => "Worn, it lights what's around, and takes half the harm out of falling blocks.",
         _ if worn_in(item).is_some() => "Worn, it keeps you warmer. Fur is the warmest, then wool, leather and linen.",
         Item::Bow => "Hold the left button to draw it, and let go to shoot an arrow.",
         Item::Arrow => "Shot with a bow.",
@@ -29,7 +30,12 @@ pub fn does(item: Item) -> Option<&'static str> {
         Item::Ribs => "Put on a keel. More of them make a boat wider.",
         Item::HidePanel => "Covers the ribs of a boat, and patches torn hide. Rocks and ice can tear it.",
         Item::WoodPanel => "Covers the ribs of a boat. Unlike hide, it doesn't tear.",
-        Item::Seat => "Goes in a boat, to sit on and row.",
+        Item::Seat => "Goes in a boat, to sit on and row, or on a sled, to drive the animals that pull it.",
+        _ if item.is_shield() => {
+            "Hold the right button to raise it. It stops bites and blows from the front, and then is down for a moment."
+        }
+        Item::WeakPotion => "Drink it to get some health back.",
+        Item::Bone => "Use it on tilled soil, and what's sown there grows faster until it's harvested.",
         Item::Saddle => "Put it on a tame, grown moose to ride it.",
         Item::Shears => "Shear a tame, grown sheep to get wool. It grows back while the sheep is well fed.",
         Item::Bucket => "Holds the milk of a tame deer.",
@@ -48,6 +54,9 @@ fn tool_does(tool: Tool) -> &'static str {
         }
         Tool::Knife => "Cuts up dead animals, and cuts through webs. It's a bad weapon.",
         Tool::Sword => "The weapon that hurts the most up close.",
+        Tool::ClimbingPick => {
+            "With one in each hand, hold the right button to climb faces of rock and ice. Let go, and you fall."
+        }
     }
 }
 
@@ -55,8 +64,12 @@ impl SledKind {
     fn does(self) -> &'static str {
         match self {
             SledKind::Sled => {
-                "Carries up to 4 crates or chests with what's in them. Pull it by its rope, or tie it to a tame deer \
-                 or moose. It glides on snow and ice."
+                "Carries up to 4 crates or chests with what's in them. Pull it by its rope, or tie it to tame animals. \
+                 It glides on snow and ice."
+            }
+            SledKind::BigSled => {
+                "Carries up to 8 crates or chests with what's in them. Pull it by its rope, or tie it to tame animals. \
+                 It glides on snow and ice."
             }
             SledKind::Cart => "Carries up to 4 crates or chests on rails. You can ride in it while it's empty.",
             SledKind::EngineCar => {
@@ -108,6 +121,13 @@ fn block_does(block: Block) -> Option<&'static str> {
         Block::StoneChest => {
             "Holds more than a wooden chest, of many kinds. Rats can't get in, but it's too heavy to go on a sled."
         }
+        Block::IronBoundCrate => {
+            "Holds the most of one kind of thing. Rats can't get in, but it's too heavy to go on a sled."
+        }
+        Block::IronBoundChest => "Holds the most of many kinds. Rats can't get in, but it's too heavy to go on a sled.",
+        Block::ForgeDoor => "Goes in the wall of a forge. Open it to light the fire and feed it, and shut it again.",
+        Block::PaleLantern => "Gives a pale light, in hand or put down.",
+        Block::DragonTooth => "Hangs on a wall or stands on the floor, as a trophy.",
         Block::Campfire => {
             "Feed it wood for warmth, light and cooking. Wolves and bears stay away from the flames. Indoors, it smokes."
         }
@@ -156,6 +176,8 @@ mod tests {
         let silent: Vec<_> = all.filter(|item| is_used(item) && does(*item).is_none()).collect();
         assert_eq!(silent, []);
         assert_eq!(does(Item::Block(Block::Planks)), None);
+        // It's worn, but not for warmth.
+        assert!(does(Item::MinersHelmet).is_some_and(|text| text.contains("lights")));
     }
 
     #[test]

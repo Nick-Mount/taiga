@@ -1,5 +1,4 @@
-//! What tame animals are called. Anyone can name one, or call it something else, and everyone sees it. One that's wild
-//! again is only called that once it's tame again.
+//! What tame animals are called. Anyone can name one, or call it something else, and everyone sees it.
 
 use crate::character::checked_name;
 use crate::{Animal, Sim};
@@ -9,7 +8,7 @@ impl Sim {
     /// is of no use to it or anything else, and there's no sled to tie to it or to take from it.
     pub fn to_name(&self) -> Option<u32> {
         let is_free = self.is_up() && self.sleep.is_none() && self.line.is_none() && !self.hands.takes_aim();
-        let does_else = || self.click_on_animal().is_some() || self.uses_held();
+        let does_else = || self.click_on_animal().is_some() || self.uses_held() || self.clicks_shield();
         let animal = &self.animals.all[self.animal_in_reach().filter(|_| is_free)?];
         (self.can_be_named(animal) && !does_else()).then_some(animal.tag)
     }
@@ -106,7 +105,7 @@ mod tests {
         let mut sim = before(Kind::Deer);
         sim.sleds.push(Sled::at(sim.player.pos + Vec3::NEG_X * 3.0, 0.0));
         for (id, puller) in [(0, Puller::Player(sim.id)), (3, Puller::Animal(3))] {
-            (sim.animals.all[0].life.id, sim.sleds[0].pulled) = (id, Some(puller));
+            (sim.animals.all[0].life.id, sim.sleds[0].ropes) = (id, vec![puller]);
             assert_eq!(sim.to_name(), None, "it's tied to the sled, or untied");
         }
     }

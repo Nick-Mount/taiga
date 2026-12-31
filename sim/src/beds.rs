@@ -98,7 +98,7 @@ impl Sim {
         let fits = |p: &IVec3| {
             self.world.at(*p).is_some_and(Block::has_room) && self.world.at(p - IVec3::Y).is_some_and(Block::is_level)
         };
-        let halves = [(p, Block::of_large_bed(way)), (p + way, Block::of_large_bed(-way))];
+        let halves = [(p, Block::LargeBed.put_to(way)), (p + way, Block::LargeBed.put_to(-way))];
         if halves.iter().all(|(p, _)| fits(p)) { halves.into() } else { Vec::new() }
     }
 
@@ -211,6 +211,7 @@ impl Sim {
 mod tests {
     use super::*;
     use crate::DAY;
+    use crate::EggOf;
     use crate::nests::{Egg, Nest};
     use crate::{Item, made};
 
@@ -318,7 +319,7 @@ mod tests {
         let mut goose = tame(Kind::Goose, p);
         (goose.bed, goose.life.id) = (Some(p), 1);
         let nest = Nest::new(Kind::Goose, 1, paths::center(p).xz());
-        sim.animals.ecology.nests = vec![Nest { place: Some(p), built: true, eggs: vec![Egg::of(true); 2], ..nest }];
+        sim.animals.ecology.nests = vec![Nest { place: Some(p), built: true, eggs: vec![Egg::tame(None); 2], ..nest }];
         sim.animals.all = vec![goose];
         sim.ticks = 0;
         sim.tick_nests();
@@ -373,7 +374,7 @@ mod tests {
         let (its, near) = (p - IVec3::X * 4, p + IVec3::X * 4);
         put_large(&mut sim, its);
         let mut deer = tame(Kind::Deer, p);
-        deer.life.id = 1;
+        (deer.life.id, deer.life.rested) = (1, Kind::Deer.species().young.every);
         sim.animals.all = vec![deer];
         assert_eq!(born(&mut sim, Expected::Of(1)), [], "she'll have that one herself");
         sim.animals.all[0].bed = Some(its);
@@ -383,7 +384,7 @@ mod tests {
         put_large(&mut sim, near);
         assert_eq!(born(&mut sim, Expected::Of(1)), [Some(near)]);
         assert!(sim.animals.all[1].life.tame && sim.animals.all[1].is_young());
-        sim.animals.all[0].food = 0.9;
+        (sim.animals.all[0].food, sim.animals.all[0].life.rested) = (0.9, Kind::Deer.species().young.every);
         assert_eq!(born(&mut sim, Expected::Of(1)), [], "the first one has it");
     }
 
@@ -393,7 +394,7 @@ mod tests {
         let [its, near] = [2, 4].map(|x| p + IVec3::X * x);
         sim.world.set(its, Block::SmallBed);
         let mut hare = tame(Kind::Hare, p);
-        hare.life.id = 1;
+        (hare.life.id, hare.life.rested) = (1, Kind::Hare.species().young.every);
         sim.animals.all = vec![hare];
         assert_eq!(claimed(&mut sim), [Some(its)]);
         assert_eq!(born(&mut sim, Expected::Of(1)), []);
@@ -485,7 +486,7 @@ mod tests {
         sim.world.loosen(p);
         sim.drop_broken();
         let lying = |item| sim.drops.iter().filter(|d| d.item == item).map(|d| d.batch.count).sum::<u32>();
-        assert_eq!([Item::Block(Block::SmallBed), Item::Egg].map(lying), [1, 2]);
+        assert_eq!([Item::Block(Block::SmallBed), Item::Egg(EggOf::Goose)].map(lying), [1, 2]);
         // Not in another that's put there at once.
         sim.world.set(p, Block::SmallBed);
         sim.tick_nests();

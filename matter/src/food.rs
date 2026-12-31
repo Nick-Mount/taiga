@@ -14,6 +14,8 @@ pub const CRATE_HOLDS: f32 = 40.0;
 pub const CHEST_HOLDS: f32 = 10.0;
 /// How much more fits in a crate or a chest of stone, as a factor.
 pub const STONE_HOLDS: f32 = 1.2;
+/// The same, of an iron-bound one.
+pub const IRON_BOUND_HOLDS: f32 = 1.5;
 /// How much hangs on a rack.
 pub const RACK_HOLDS: u32 = 10;
 /// How much is taken from one at a time, and what part of it once the button is held, if that's more.
@@ -40,7 +42,7 @@ fn spoiling(temperature: f32) -> f32 {
 }
 
 impl Item {
-    /// How long it keeps where it's warm, in seconds, if it's food.
+    /// How long it keeps where it's warm, in seconds, if it's food. Forever, if it never goes bad.
     pub fn keeps(self) -> Option<f32> {
         let days = match self {
             Item::Meat(_, Cure::Raw) | Item::Mushroom | Item::Dough | Item::Milk(_) => 1.0,
@@ -49,18 +51,24 @@ impl Item {
             Item::Turnip => 10.0,
             Item::Cabbage => 5.0,
             Item::RoastTurnip => 2.0,
-            Item::Berries(_) | Item::RoastEgg | Item::RoastDragonEgg | Item::Meat(_, Cure::Roast) => 2.0,
-            Item::Egg | Item::DragonEgg => 3.0,
+            Item::Berries(_) | Item::RoastEgg(_) | Item::Meat(_, Cure::Roast) => 2.0,
+            Item::Egg(_) => 3.0,
             Item::Grain | Item::Flour => 6.0,
             Item::Meat(_, Cure::Smoked) | Item::SmokedMushroom => 12.0,
             Item::Meat(_, Cure::Dried) | Item::DriedMushroom | Item::DriedBerries(_) => 12.0,
             // Longer than a year.
-            Item::DriedGrain | Item::Flatbread | Item::Honey => 30.0,
+            Item::DriedGrain | Item::Flatbread => 30.0,
+            Item::Honey => f32::INFINITY,
             // Longer than a winter.
             Item::Meat(_, Cure::Salted) | Item::SaltedMushroom | Item::Sauerkraut | Item::Cheese | Item::Cone => 15.0,
             _ => return None,
         };
         Some(days * DAY as f32)
+    }
+
+    /// Whether it's food that goes bad.
+    pub fn goes_bad(self) -> bool {
+        self.keeps().is_some_and(f32::is_finite)
     }
 
     /// Whether it can be hung on a rack: food that isn't flour, dough, honey, milk or sauerkraut, and hides, which don't
@@ -93,18 +101,18 @@ impl Item {
         }
     }
 
-    /// What it becomes in a fire: dough, meat, eggs and turnips are cooked, milk curdles, pots are fired, and clay, stone
-    /// and gravel become what's to build with.
+    /// What it becomes in a fire: dough, meat, eggs and turnips are cooked, milk curdles, pots are fired, clay, stone
+    /// and gravel become what's to build with, and stone bricks crack.
     pub fn roasted(self) -> Option<Self> {
         match self {
             Item::Dough => Some(Item::Flatbread),
-            Item::Egg => Some(Item::RoastEgg),
-            Item::DragonEgg => Some(Item::RoastDragonEgg),
+            Item::Egg(of) => Some(Item::RoastEgg(of)),
             Item::Turnip => Some(Item::RoastTurnip),
             Item::Milk(_) => Some(Item::Cheese),
             Item::UnfiredPot => Some(Vessel::Pot.empty()),
             Item::Block(Block::Clay) => Some(Item::Block(Block::ClayBricks)),
             Item::Block(stone) if stone.is_stone() => Some(Item::Block(Block::StoneBricks)),
+            Item::Block(Block::StoneBricks) => Some(Item::Block(Block::CrackedStoneBricks)),
             Item::Block(Block::Gravel) => Some(Item::Block(Block::Glass)),
             Item::Meat(_, Cure::Roast) => None,
             Item::Meat(meat, _) => Some(Item::Meat(meat, Cure::Roast)),
@@ -168,7 +176,9 @@ impl Batch {
     /// Let it lie for a while.
     pub fn spoil(&mut self, item: Item, temperature: f32, dt: f32) {
         if let Some(keeps) = item.keeps() {
-            self.rot = (self.rot + spoiling(temperature) * dt / keeps).min(1.0);
+            // In older worlds, honey went bad.
+            let rot = if item.goes_bad() { self.rot } else { 0.0 };
+            self.rot = (rot + spoiling(temperature) * dt / keeps).min(1.0);
         }
     }
 }
@@ -436,7 +446,8 @@ impl Stored {
             if block.heats_through() {
                 self.heat(block, around.temperature);
             }
-            let hung = if around.open { Hung::InTheOpen } else { Hung::UnderRoof };
+            // A fire keeps what hangs in its smoke as dry as a roof does.
+            let hung = if around.open && around.smoke == 0.0 { Hung::InTheOpen } else { Hung::UnderRoof };
             self.hung = (block == Block::Rack && !around.flooded).then_some(hung);
         }
         match self.hung {
@@ -574,6 +585,18 @@ mod tests {
     }
 
     #[test]
+    fn a_fire_keeps_what_hangs_in_its_smoke_dry_in_the_rain() {
+        let around = Around { rain: 1.0, open: true, smoke: 0.5, ..HUNG };
+        assert_eq!(left(Item::Hide, around, DRYING + 2.0).item, Item::Rawhide);
+        let grain = left(Item::Grain, around, RUINING + 2.0);
+        assert!(grain.pile.rotten() == 0 && grain.dried > 0.0);
+        // Also once nobody's near.
+        let mut away = grain;
+        away.leave(Around { block: None, smoke: 0.0, ..around }, RUINING + 2.0);
+        assert_eq!(away.pile.rotten(), 0);
+    }
+
+    #[test]
     fn smoke_preserves_what_is_on_a_rack() {
         let smoky = |around| Around { smoke: 1.0, ..around };
         for meat in Meat::ALL {
@@ -681,6 +704,22 @@ mod tests {
     fn any_meat_can_be_salted() {
         for meat in Meat::ALL {
             assert_eq!(Item::Meat(meat, Cure::Raw).salted(), Some(Item::Meat(meat, Cure::Salted)));
+        }
+    }
+
+    #[test]
+    fn food_keeps_in_the_cold_and_rots_where_its_warm() {
+        let rotten = |temperature: f32| left(RAW, Around { temperature, ..CRATE }, DAY as f32 + 2.0).pile.rotten();
+        assert_eq!((rotten(-5.0), rotten(WARM)), (0, 5));
+    }
+
+    #[test]
+    fn honey_never_goes_bad() {
+        // It had been going bad in older worlds.
+        for rot in [0.0, 0.5, 1.0] {
+            let mut honey = Batch { rot, count: 1 };
+            honey.spoil(Item::Honey, 30.0, 1000.0 * DAY as f32);
+            assert_eq!(honey.rot, 0.0);
         }
     }
 }

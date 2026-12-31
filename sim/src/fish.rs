@@ -12,6 +12,7 @@ use crate::players::PlayerId;
 use crate::senses::{Creature, Who};
 use crate::{Block, Flat, Land, Point, Sim, Sound, TICK, World, eases};
 use glam::{IVec3, Vec3};
+use taiga_chunks::lookup::Lookup;
 pub(crate) use taiga_chunks::terrain::DEPTH;
 
 /// How near another is for them to keep together, in blocks, and how near is near enough.
@@ -32,6 +33,8 @@ const DEEPER: f32 = 0.2;
 const FINDS_DEEPER: i32 = 5;
 /// How fast it wriggles to water over land, in blocks per second.
 const WRIGGLES: f32 = 1.0;
+/// How fast it gets back under the surface, in blocks per second.
+const SINKS: f32 = 0.5;
 /// How strong a current it holds out against, of how fast it cruises.
 const HOLDS: f32 = 2.0;
 /// Seconds that a noise scares it for.
@@ -115,6 +118,24 @@ impl World {
         }
     }
 
+    /// Whether there's water in all cells from the lowest to the highest.
+    fn is_all_wet(&self, (lo, hi): (IVec3, IVec3)) -> bool {
+        let blocks = Lookup::new(&self.chunks);
+        cells_between(lo, hi).all(|p| blocks.at(p).is_some_and(Block::is_water))
+    }
+
+    /// Whether nothing firm is in any of those cells.
+    fn is_all_open(&self, (lo, hi): (IVec3, IVec3)) -> bool {
+        cells_between(lo, hi).all(|p| self.at(p).is_some() && !self.is_firm(p))
+    }
+
+    /// Whether what's in those cells can be partly or all out of the water, as where that drops: it falls into water that's
+    /// at least so deep.
+    fn is_open_over_water(&self, (lo, hi): (IVec3, IVec3), deep: f32) -> bool {
+        let is_deep = |(x, z)| self.depth_from(IVec3::new(x, hi.y, z)) >= deep;
+        self.is_all_open((lo, hi)) && columns_between(lo, hi).all(is_deep)
+    }
+
     /// Whether a salmon can leap out of the water this way, and back into it.
     fn can_leap(&self, from: Point, heading: f32) -> bool {
         (0..=LEAPS_FAR).all(|far| {
@@ -166,29 +187,15 @@ impl World {
 }
 
 impl Animal {
-    fn is_all_wet(&self, world: &World, pos: Point) -> bool {
-        let body = crate::body::Body { pos, ..self.body() };
-        let (lo, hi) = body.cells();
-        let mut cells = cells_between(lo, hi);
-        cells.all(|p| world.at(p).is_some_and(Block::is_water))
-    }
-
     /// Whether it's all in water there, also if that's around what isn't solid, as ladders that go on down.
     fn has_room_in_water(&self, world: &World, pos: Point) -> bool {
         let (lo, hi) = crate::body::Body { pos, ..self.body() }.cells();
         cells_between(lo, hi).all(|p| world.has_water(p) && !world.at(p).is_some_and(Block::is_solid))
     }
 
-    fn is_in_the_open(&self, world: &World, pos: Point) -> bool {
-        let (lo, hi) = crate::body::Body { pos, ..self.body() }.cells();
-        cells_between(lo, hi).all(|p| world.at(p).is_some() && !world.is_firm(p))
-    }
-
-    /// Whether it can be partly or all out of the water there, as where that drops: it falls into deep enough water.
-    fn can_go_over(&self, world: &World, pos: Point) -> bool {
-        let (lo, hi) = crate::body::Body { pos, ..self.body() }.cells();
-        let is_deep = |(x, z)| world.depth_from(IVec3::new(x, hi.y, z)) >= self.size().1 / 2.0;
-        self.is_in_the_open(world, pos) && columns_between(lo, hi).all(is_deep)
+    /// Whether it can be partly or all out of the water where it is.
+    fn can_go_over(&self, world: &World) -> bool {
+        world.is_open_over_water(self.body().cells(), self.size().1 / 2.0)
     }
 
     /// Swim for a tick. Returns whether something was in its way sideways.
@@ -198,25 +205,33 @@ impl Animal {
         self.since_hit += TICK;
         // Also after a leap, or a fall.
         self.airborne = 0.0;
+        // How big it is takes a while to work out, so that's done once.
+        let mut body = self.body();
+        let to_middle = Vec3::Y * self.size().1 / 2.0;
         // It swims against the current, unless that's too strong.
-        let current = world.current(self.middle());
+        let current = world.current(self.pos + to_middle);
         let strength = wanted.length().max(self.kind.cruises() * HOLDS);
         let through = (wanted - current).clamp_length_max(strength);
         self.velocity += (current + through - self.velocity) * eases(4.0);
         self.walked += (self.velocity - current).length() * TICK;
         let mut blocked = false;
+        let mut cells = body.cells();
+        let mut is_wet = world.is_all_wet(cells);
         // If it's partly in something, like ice that just formed, it gets out of that.
-        let stuck = !self.is_in_the_open(world, self.pos);
+        let stuck = !is_wet && !world.is_all_open(cells);
         for axis in [1, 0, 2] {
-            let mut to = self.pos;
-            to.go(axis, self.velocity[axis] * TICK);
-            let middle = to + Vec3::Y * self.size().1 / 2.0;
+            body.pos = self.pos;
+            body.pos.go(axis, self.velocity[axis] * TICK);
+            let middle = body.pos + to_middle;
             let sinks = axis == 1 && self.velocity.y < 0.0;
             let covered = sinks || world.is_in_water(middle);
-            let swims = covered && (self.is_all_wet(world, to) || (stuck && world.is_wet(middle)));
+            // In most ticks, it stays in the same cells.
+            let to = body.cells();
+            let gets_wet = if to == cells { is_wet } else { world.is_all_wet(to) };
+            let swims = covered && (gets_wet || (stuck && world.is_wet(middle)));
             // Or a current would hold it against the edge.
-            if swims || ((axis != 1 || sinks) && self.can_go_over(world, to)) {
-                self.pos = to;
+            if swims || ((axis != 1 || sinks) && world.is_open_over_water(to, to_middle.y)) {
+                (self.pos, cells, is_wet) = (body.pos, to, gets_wet);
             } else {
                 self.velocity[axis] = 0.0;
                 blocked |= axis != 1;
@@ -304,6 +319,16 @@ impl Sim {
                 fish.previous_pos = under;
             } else {
                 fish.asleep = false;
+                // Its middle is just over the surface, as where that drops. It would float there like those on land.
+                if !world.is_in_water(middle) && world.is_in_water(fish.pos) && fish.can_go_over(world) {
+                    // It can't sink on the bed of what's hardly deep enough, nor with a side over an edge.
+                    let is_shallow = world.depth_from(cell) < SHALLOW;
+                    let deeper = if is_shallow { world.way_deeper(cell) } else { None };
+                    let to_middle = (cell.as_vec3() + 0.5 - middle).with_y(0.0).clamp_length_max(1.0);
+                    let way = deeper.unwrap_or(to_middle);
+                    fish.swim(world, way * WRIGGLES + Vec3::NEG_Y * SINKS);
+                    return None;
+                }
                 let way = if world.depth_from(cell) < fish.size().1 / 2.0 {
                     fish.health -= fish.life.health(fish.kind) * fish.since_it_decided() / GASPS;
                     world.way_deeper(cell).unwrap_or(Vec3::ZERO)
@@ -523,13 +548,13 @@ mod tests {
         }
         let over = Point::from(edge.as_vec3() + Vec3::new(0.1, 0.2, 0.5));
         let fish = Animal::at(Kind::Perch, over);
-        assert!(!fish.is_all_wet(&world, over) && fish.can_go_over(&world, over));
+        assert!(!world.is_all_wet(fish.body().cells()) && fish.can_go_over(&world));
         // Not onto land, nor into it.
         for (y, block) in [(-1, Block::Stone), (0, Block::Stone)] {
             let p = edge + IVec3::Y * y;
             let was = world.at(p).unwrap();
             world.set(p, block);
-            assert!(!fish.can_go_over(&world, over), "{y}");
+            assert!(!fish.can_go_over(&world), "{y}");
             world.set(p, was);
         }
     }
@@ -553,6 +578,50 @@ mod tests {
         assert!(flew && world.is_wet(fish.middle()));
         fish.swim(&world, Vec3::ZERO);
         assert!(!fish.is_in_the_air());
+    }
+
+    #[test]
+    fn a_fish_with_its_middle_over_the_surface_gets_back_under_it() {
+        let mut sim = made::sim(1, 1);
+        sim.animals.spawning = false;
+        sim.world.prepare(0, 0);
+        let surface = IVec3::Y * (made::GROUND + 20);
+        for (x, y, z) in (-6..=6i32).flat_map(|x| (-4..=0).flat_map(move |y| (-6..=6i32).map(move |z| (x, y, z)))) {
+            let is_edge = x.abs() == 6 || z.abs() == 6 || y == -4;
+            sim.world.set(surface + IVec3::new(x, y, z), if is_edge { Block::Stone } else { Block::Water });
+            if !is_edge && y == 0 {
+                sim.world.set_fill(surface + IVec3::new(x, y, z), Some(5));
+            }
+        }
+        let mut fish = Animal::at(Kind::Perch, surface.as_vec3() + 0.5);
+        fish.pos.y = surface.y as f32 + 0.3125 - fish.size().1 / 2.0 + 0.02;
+        assert!(!sim.world.is_in_water(fish.middle()));
+        for _ in 0..60 {
+            sim.tick_fish(&mut fish, &[], &[], &[], &[]);
+        }
+        assert!(sim.world.is_in_water(fish.middle()), "{}", fish.pos);
+    }
+
+    #[test]
+    fn a_pike_on_the_bed_of_water_that_barely_holds_it_gets_to_deeper_water() {
+        let mut sim = made::sim(1, 1);
+        sim.animals.spawning = false;
+        sim.world.prepare(0, 0);
+        let bed = IVec3::Y * (made::GROUND + 20);
+        for (x, y, z) in (-6..=6i32).flat_map(|x| (-3..=0).flat_map(move |y| (-6..=6i32).map(move |z| (x, y, z)))) {
+            let is_rock = x.abs() == 6 || z.abs() == 6 || y == -3 || x < 2 && y < 0;
+            let p = bed + IVec3::new(x, y, z);
+            sim.world.set(p, if is_rock { Block::Stone } else { Block::Water });
+            if !is_rock && y == 0 {
+                sim.world.set_fill(p, Some(4));
+            }
+        }
+        let mut pike = Animal::at(Kind::Pike, bed.as_vec3() + Vec3::new(0.5, 0.0, 0.5));
+        assert!(pike.size().1 == 0.5 && !sim.world.is_in_water(pike.middle()));
+        for _ in 0..240 {
+            sim.tick_fish(&mut pike, &[], &[], &[], &[]);
+        }
+        assert!(sim.world.is_in_water(pike.middle()), "{}", pike.pos);
     }
 
     #[test]

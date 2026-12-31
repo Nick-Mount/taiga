@@ -49,7 +49,11 @@ impl Sim {
             if block.is_small_bed() {
                 self.lose_eggs(p);
             }
+            if block.is_ripe_crop() {
+                self.use_up_bone(p);
+            }
             let given = combs.map_or_else(|| all_drops(block, p, self.ticks), |combs| out_of_combs(combs).into());
+            let given = self.with_its_eggs(p, block, given);
             for (item, count) in given {
                 self.drop_item(item, Batch { rot: 0.0, count }, p.as_vec3() + 0.5);
             }
@@ -91,6 +95,19 @@ mod tests {
     }
 
     #[test]
+    fn a_ripe_crop_that_is_washed_away_uses_up_the_bone_too() {
+        let mut sim = made::sim(1, 1);
+        let p = sim.world.prepare(0, 0).floor().as_ivec3();
+        for (crop, left) in [(Block::Barley3, Block::FertileSoil), (Block::RipeBarley, Block::Soil)] {
+            sim.world.set(p - IVec3::Y, Block::FertileSoil);
+            sim.world.set(p, crop);
+            sim.world.set(p, Block::Water);
+            sim.drop_broken();
+            assert_eq!(sim.world.at(p - IVec3::Y), Some(left), "{crop:?}");
+        }
+    }
+
+    #[test]
     fn what_needs_a_floor_does_not_stay_over_open_water() {
         let mut world = made::world(1, 1);
         world.prepare(0, 0);
@@ -102,6 +119,21 @@ mod tests {
         }
         assert_eq!(world.broken, [Block::SteelRailsX, fire, Block::Rug].map(|b| (p, b)));
         assert_eq!(world.at(p), Some(Block::Planks));
+    }
+
+    #[test]
+    fn what_stands_on_deep_snow_comes_down_when_that_melts() {
+        let mut world = made::world(1, 1);
+        world.prepare(0, 0);
+        let p = IVec3::Y * (made::GROUND + 20);
+        for block in [Block::DragonTooth, Block::Rug, Block::Sign] {
+            world.set(p - IVec3::Y, Block::Stone);
+            world.set(p, Block::Snow);
+            world.set(p + IVec3::Y, block);
+            world.pile(p, -1);
+            assert_eq!([p, p + IVec3::Y].map(|p| world.at(p)), [Some(Block::Snow7), Some(Block::Air)]);
+            assert_eq!(std::mem::take(&mut world.broken), [(p + IVec3::Y, block)]);
+        }
     }
 
     #[test]

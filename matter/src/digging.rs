@@ -3,7 +3,7 @@
 use crate::bees::out_of_combs;
 use crate::item::ICE;
 use crate::noise::place_hash;
-use crate::{Block, Bush, Item, Metal, Tool};
+use crate::{Block, Bush, EggOf, Item, Metal, Tool};
 use glam::IVec3;
 
 /// How hard it is to get through something, the softest first.
@@ -20,7 +20,8 @@ impl Block {
     pub fn tier(self) -> Tier {
         use Block::*;
         let is_stone = self.is_stone()
-            || matches!(self.whole(), StoneBricks | StoneWall | StoneChest | StoneCrate | Mill)
+            || matches!(self.whole(), StoneBricks | CrackedStoneBricks | StoneWall | StoneChest | StoneCrate | Mill)
+            || self.is_iron_bound()
             || self.is_ore()
             || self.is_spring()
             || self.in_engine();
@@ -52,14 +53,17 @@ pub fn dig_time(block: Block) -> (f32, Option<(Tool, f32)>) {
         Block::Ice => (3.0, Some((Tool::Pick, 0.8))),
         Block::ThickIce => (8.0, Some((Tool::Pick, 2.0))),
         _ if let Some(layers) = block.ice_layers() => (f32::from(layers), Some((Tool::Pick, 0.25 * f32::from(layers)))),
-        _ if block == Block::RockSalt || block.is_stone_store() || block.is_bricks() => (6.0, Some((Tool::Pick, 1.5))),
-        Block::Glass => (0.6, None),
+        _ if block == Block::RockSalt || block.is_sturdy_store() || block.is_bricks() => (6.0, Some((Tool::Pick, 1.5))),
+        Block::Glass | Block::PaleLantern => (0.6, None),
+        _ if block.ingots().is_some() => (0.6, None),
         Block::Mill => (1.5, Some((Tool::Pick, 0.5))),
         _ if block.is_spring() => (f32::INFINITY, None),
         _ if block.is_log() => (f32::INFINITY, Some((Tool::Axe, 0.7))),
         _ if block.is_thatch() => (0.5, None),
         _ if block.bed().is_some() || block.is_chair() || block.is_cut() || block.has_slots() => wooden,
         _ if block.is_planks() || block.is_shingles() || block.is_beehive() || block.turner().is_some() => wooden,
+        // Like all of clay.
+        _ if block.forge_door().is_some() => dig_time(Block::Cast),
         _ if block.in_fence() || block.toggled().is_some() => wooden,
         Block::Window | Block::Crate | Block::Rack | Block::Chest | Block::Bellows => wooden,
         _ if block.in_engine() => (3.0, Some((Tool::Pick, 1.0))),
@@ -80,7 +84,7 @@ pub fn dig_time(block: Block) -> (f32, Option<(Tool, f32)>) {
         _ if block.rails().is_some() || block.is_ladder() || block == Block::Rug || block.is_animal_bed() => {
             (0.4, None)
         }
-        _ if block.is_sign() || block.is_antlers() => (0.4, None),
+        _ if block.is_sign() || block.is_trophy() => (0.4, None),
         _ if block.is_plant() || block.torch().is_some() => (0.05, None),
         _ => (0.8, Some((Tool::Shovel, 0.25))),
     }
@@ -127,7 +131,7 @@ pub fn drops(block: Block, p: IVec3, now: u32) -> Vec<(Item, u32)> {
         _ if block == Block::TallGrass2 || block.snowy_grass().is_some() => vec![(Item::Fiber, half(0xF1B))],
         _ if block.is_tall_grass() => vec![],
         _ if let Some(harvest) = block.harvest() => harvest,
-        _ if block.is_dug_out() => vec![(Item::Block(Block::Dirt), 1)],
+        _ if let Some((ground, _)) = block.dug_out() => vec![(Item::Block(ground), 1)],
         Block::Lodge => vec![(Item::Stick, 1), (Item::Block(Block::Mud), third())],
         Block::Branches | Block::Sticks => vec![(Item::Stick, 2)],
         _ if block == Block::Stump || block.is_roots() => vec![(Item::Stick, 1)],
@@ -143,10 +147,10 @@ pub fn drops(block: Block, p: IVec3, now: u32) -> Vec<(Item, u32)> {
         // Never both, or putting them back and breaking them again would give sticks without end.
         _ if block.is_leaves() => vec![(Item::Block(block), 1 - twig()), (Item::Stick, twig())],
         _ if block.is_small_bed() => {
-            vec![(Item::Block(Block::SmallBed), 1), (Item::Egg, block.eggs().unwrap_or(0).into())]
+            vec![(Item::Block(Block::SmallBed), 1), (Item::Egg(EggOf::Goose), block.eggs().unwrap_or(0).into())]
         }
         _ if block.is_nest() => {
-            let twigs = (block.laid() == Some(Item::Egg)).then_some((Item::Stick, 1));
+            let twigs = (!block.is_dragon_nest()).then_some((Item::Stick, 1));
             twigs.into_iter().chain(block.laid().map(|egg| (egg, block.eggs().unwrap_or(0).into()))).collect()
         }
         _ if let Some(combs) = block.combs() => {
@@ -159,6 +163,7 @@ pub fn drops(block: Block, p: IVec3, now: u32) -> Vec<(Item, u32)> {
         Block::CopperNugget => vec![(Item::Nugget(Metal::Copper), 1)],
         Block::IronNugget => vec![(Item::Nugget(Metal::Iron), 1)],
         _ if let Some(item) = block.lone() => vec![(item, 1)],
+        _ if let Some((metal, count)) = block.ingots() => vec![(Item::Ingot(metal), count.into())],
         _ => vec![(Item::Block(block.as_carried().upright()), 1)],
     }
 }
@@ -179,6 +184,7 @@ impl Block {
                 return ICE;
             }
             _ if let Some(item) = self.lone() => return item,
+            _ if let Some((metal, _)) = self.ingots() => return Item::Ingot(metal),
             Block::ReedsTop => Block::Reeds,
             _ if self.is_tall_grass() || self.snowy_grass().is_some() => Block::TallGrass3,
             _ if self.is_snow() && self != Block::PackedSnow => Block::Snow1,

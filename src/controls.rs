@@ -14,6 +14,8 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 pub enum On {
     Playing,
     Inventory,
+    /// Of how something is made, over the inventory.
+    Picture,
     Map,
     Feats,
     /// Whatever takes the letters.
@@ -25,6 +27,7 @@ impl On {
     pub fn of(screen: &Screen) -> Self {
         match screen {
             Screen::Playing => On::Playing,
+            Screen::Inventory(open) if open.book.has_picture() => On::Picture,
             Screen::Inventory(_) => On::Inventory,
             Screen::Map(_) => On::Map,
             Screen::Feats(_) => On::Feats,
@@ -147,12 +150,14 @@ impl Once {
             (On::Menu, Enter | NumpadEnter) => Once::Choose,
             (On::Menu, Escape) => Once::Back,
             (On::Menu, Delete | Backspace) => Once::Forget,
-            (On::Map, Escape | KeyM) | (On::Feats, Escape | KeyP) | (On::Inventory, Escape | KeyE) => Once::Close,
-            (On::Inventory, KeyR) => Once::LookUp(Side::Ways),
-            (On::Inventory, KeyU) => Once::LookUp(Side::Uses),
-            (On::Inventory, Backspace) => Once::Back,
+            (On::Map, Escape | KeyM) | (On::Feats, Escape | KeyP) | (On::Inventory | On::Picture, Escape | KeyE) => {
+                Once::Close
+            }
+            (On::Inventory | On::Picture, KeyR) => Once::LookUp(Side::Ways),
+            (On::Inventory | On::Picture, KeyU) => Once::LookUp(Side::Uses),
+            (On::Inventory | On::Picture, Backspace) => Once::Back,
             // The rest would be unseen.
-            (On::Menu | On::Map | On::Feats, _) => return None,
+            (On::Menu | On::Map | On::Feats | On::Picture, _) => return None,
             (On::Playing, Escape) => Once::Pause,
             (On::Playing, KeyM) => Once::OpenMap,
             (On::Playing, KeyP) => Once::OpenFeats,
@@ -342,6 +347,10 @@ mod tests {
         for (on, key, does) in [
             (On::Playing, KeyCode::KeyE, Some(Once::OpenInventory)),
             (On::Inventory, KeyCode::KeyE, Some(Once::Close)),
+            (On::Picture, KeyCode::KeyE, Some(Once::Close)),
+            (On::Picture, KeyCode::KeyQ, None),
+            (On::Picture, KeyCode::KeyR, Some(Once::LookUp(Side::Ways))),
+            (On::Picture, KeyCode::Backspace, Some(Once::Back)),
             (On::Map, KeyCode::KeyE, None),
             (On::Typing, KeyCode::KeyE, None),
             (On::Inventory, KeyCode::KeyM, None),

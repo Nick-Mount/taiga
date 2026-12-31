@@ -88,7 +88,7 @@ pub struct Options {
     grass: Option<f64>,
     /// How far along digging what's looked at is, 0 to 1.
     dig: Option<f32>,
-    /// Seconds that the player walks ahead at the end, as up a ladder.
+    /// Seconds that the player walks ahead at the end, as up a ladder, or up a face with climbing picks.
     walk: Option<f32>,
     /// Seconds that the player has been eating what's in hand.
     eat: Option<f32>,
@@ -178,9 +178,12 @@ pub struct Options {
     /// Who those are, in the same order, and after them, the player.
     characters: Vec<Character>,
     friends_do: Option<f32>,
-    /// Where a sled is, which way its front is, in degrees, and how many crates of logs are on it. The first of `animals`
-    /// pulls it, if there are any.
+    /// Where a sled is, which way its front is, in degrees, and how many crates of logs are on it. All of `animals`
+    /// pull it, if there are any.
     sled: Option<[f32; 4]>,
+    /// Whether that's a big one, and whether it has a seat, which the player sits on, or else the first of `friends`.
+    sled_big: bool,
+    sled_driven: Option<bool>,
     /// The same for carts, which go on rails that are there.
     carts: Vec<[f32; 4]>,
     /// Where an engine car on rails is, which way its front is, in degrees, and what's in the cars behind it: `c` for a
@@ -196,7 +199,7 @@ pub struct Options {
     /// How many days ago those that are near in their lairs laid an egg.
     dragons_laid: Option<f32>,
     /// What those attack with, how many seconds ago that started, and which way.
-    dragons_attack: Option<Attack>,
+    animals_attack: Option<Attack>,
     /// Whether the last of `animals` is a dragon that comes to drive the one before it out of its nest, where that is.
     dragons_raid: bool,
     /// How they have a deer that they killed.
@@ -216,6 +219,8 @@ pub struct Options {
     animals_hearts: Option<f32>,
     /// Whether grown moose are tame, and have a saddle on.
     animals_saddled: bool,
+    /// Which of the friends owns those, from 1. Then they're tame.
+    animals_owned: Option<u128>,
     /// What those are called, in order. Then they're tame.
     animals_named: Vec<String>,
     /// The log that those have in their mouths.
@@ -350,6 +355,7 @@ impl Options {
                             "creep" => Input { walk: glam::Vec2::Y, crouch: true, ..Default::default() },
                             "dig" => Input { dig: true, ..Default::default() },
                             "use" => Input { use_held: true, ..Default::default() },
+                            "climb" => Input { walk: glam::Vec2::Y, use_held: true, ..Default::default() },
                             _ => return None,
                         };
                         let has = parts[5..].iter().copied().map(Item::named).collect::<Option<_>>()?;
@@ -378,6 +384,8 @@ impl Options {
                 "--globe-far" => options.globe_far = Some(value.parse().ok()?),
                 "--ground" => options.ground = Some(numbers(value)?),
                 "--sled" => options.sled = Some(numbers(value)?),
+                "--sled-big" => options.sled_big = value == "true",
+                "--sled-driven" => options.sled_driven = Some(by_player(value)?),
                 // Like `3.5,-2.5,90,4;5.5,-2.5,90,0`.
                 "--carts" => {
                     options.carts.extend(value.split(';').map(numbers).collect::<Option<Vec<_>>>()?);
@@ -411,24 +419,21 @@ impl Options {
                 }
                 "--dragons-laid" => options.dragons_laid = Some(value.parse().ok()?),
                 "--spiders-on" => options.spiders_on = value.parse().ok()?,
-                // Like `cold,1.5,0,-0.3,-1`.
-                "--dragons-attack" => {
+                // Like `cold,1.5,0,-0.3,-1` for a dragon, or `kick,0.15,0,0,1` for a moose.
+                "--animals-attack" => {
                     let (strike, rest) = value.split_once(',')?;
                     let numbers: Vec<f32> = rest.split(',').map(|n| n.parse().ok()).collect::<Option<_>>()?;
                     let [time, x, y, z] = numbers[..] else { return None };
                     let way = glam::Vec3::new(x, y, z).try_normalize()?;
-                    options.dragons_attack = Some(Attack { strike: Strike::named(strike)?, time, way });
+                    options.animals_attack = Some(Attack { strike: Strike::named(strike)?, time, way });
                 }
                 "--animals-ridden" => {
-                    options.animals_ridden = Some(match value.as_str() {
-                        "player" => true,
-                        "friends" => false,
-                        _ => return None,
-                    });
+                    options.animals_ridden = Some(by_player(value)?);
                 }
                 "--animals-saddled" => options.animals_saddled = value == "true",
                 "--animals-milk" => options.animals_milk = Some(value.parse().ok()?),
                 "--animals-shorn" => options.animals_shorn = Some(value.parse().ok()?),
+                "--animals-owned" => options.animals_owned = Some(value.parse().ok()?),
                 "--animals-named" => options.animals_named = value.split(',').map(Into::into).collect(),
                 "--animals-hearts" => options.animals_hearts = Some(value.parse().ok()?),
                 "--animals-fed" => options.animals_fed = Some(value.parse().ok()?),
@@ -491,6 +496,7 @@ impl Options {
                 }
                 "--group" => options.book.group = Group::ALL.into_iter().find(|g| g.name() == value)?,
                 "--search" => options.book.search = value.clone(),
+                "--how" => options.book.picture(Item::named(value)?)?,
                 "--ways" => options.looked_up.push((Item::named(value)?, Side::Ways)),
                 "--uses" => options.looked_up.push((Item::named(value)?, Side::Uses)),
                 "--only-makeable" => options.book.only_makeable = value.parse().ok()?,
@@ -577,9 +583,10 @@ impl Options {
                         }
                         "inventory" => Screen::Inventory(Open::default()),
                         "map" => Screen::Map(Map::new(glam::Vec3::ZERO, glam::Vec2::ZERO, Settings::default())),
-                        "feats" => Screen::Feats(staging::some_feats()),
+                        "feats" => Screen::Feats(staging::some_feats(true)),
+                        "only-stats" => Screen::Feats(staging::some_feats(false)),
                         "stats" => {
-                            let mut page = staging::some_feats();
+                            let mut page = staging::some_feats(true);
                             page.choose_stats();
                             Screen::Feats(page)
                         }
@@ -695,7 +702,9 @@ impl Options {
         if let Some(Screen::Inventory(open)) = &mut options.hud {
             open.book = std::mem::take(&mut options.book);
             open.cursor = options.cursor.into();
-            options.looked_up.iter().for_each(|&(item, side)| open.viewer.open(item, side));
+            for &(item, side) in &options.looked_up {
+                open.look_up_item(item, side);
+            }
         }
         if let Some(Screen::Menu(menu)) = &mut options.hud {
             menu.settings = options.settings;
@@ -733,6 +742,15 @@ pub fn put(sim: &mut Sim, boxes: &[(taiga_sim::Block, glam::IVec3, glam::IVec3)]
                 }
             }
         }
+    }
+}
+
+/// Whether it's the player who does it, rather than others.
+fn by_player(who: &str) -> Option<bool> {
+    match who {
+        "player" => Some(true),
+        "friends" => Some(false),
+        _ => None,
     }
 }
 
@@ -1121,11 +1139,15 @@ pub fn take(options: &mut Options) {
             animal.velocity = (taiga_sim::heading::ahead(animal.yaw) * 3.0).with_y(rises);
         }
         animal.life.hearts = options.animals_hearts.unwrap_or(0.0);
+        animal.attack = options.animals_attack;
         if let Some(milk) = options.animals_milk {
             (animal.life.tame, animal.life.milk) = (true, if *young { 0.0 } else { milk });
         }
         if let Some(shorn) = options.animals_shorn {
             (animal.life.tame, animal.life.shorn) = (true, if *young { 0.0 } else { shorn });
+        }
+        if let Some(owner) = options.animals_owned {
+            (animal.life.tame, animal.life.owner) = (true, Some(PlayerId(owner)));
         }
         let is_ridden = kind == Kind::Moose && !*young && health > 0.0;
         if is_ridden && (options.animals_saddled || options.animals_ridden.is_some()) {
@@ -1142,7 +1164,6 @@ pub fn take(options: &mut Options) {
         }
         if kind == Kind::IceDragon {
             animal.life = Life::aged(options.dragons_age.unwrap_or(100.0));
-            animal.attack = options.dragons_attack;
             animal.too_warm = sim.weather().outdoors(animal.pos.raw()) > 0.0;
             if let Some(grip) = options.dragons_kill {
                 let mut deer = Animal::at(Kind::Deer, animal.pos);
@@ -1174,11 +1195,17 @@ pub fn take(options: &mut Options) {
     if let Some([x, z, yaw, crates]) = options.sled {
         let y = sim.world.prepare(x.floor() as i32, z.floor() as i32).y;
         let mut sled = Sled::at(glam::Vec3::new(x, y, z), yaw.to_radians());
-        load(&mut sled, crates as usize);
-        if let Some(animal) = sim.animals.all.first_mut() {
+        if options.sled_big {
+            sled.kind = SledKind::BigSled;
+        }
+        sled.seat = options.sled_driven.is_some();
+        let first = if sled.seat { 2 } else { 0 };
+        load(&mut sled, first + crates as usize);
+        sled.crates[..first].fill(None);
+        for (i, animal) in sim.animals.all.iter_mut().enumerate() {
             // Nobody else is called that.
-            (animal.life.tame, animal.life.id) = (true, u32::MAX);
-            sled.pulled = Some(Puller::Animal(u32::MAX));
+            (animal.life.tame, animal.life.id) = (true, u32::MAX - i as u32);
+            sled.ropes.push(Puller::Animal(animal.life.id));
         }
         sim.sleds.push(sled);
     }
@@ -1218,6 +1245,10 @@ pub fn take(options: &mut Options) {
             sim.vitals.food = 50.0;
             for &item in has {
                 let slot = sim.inventory.slots().iter().position(Option::is_none).expect("there's room");
+                // One for each hand.
+                if item.tool() == Some(taiga_sim::Tool::ClimbingPick) && sim.inventory.holds(item) {
+                    sim.inventory.swap_hands();
+                }
                 sim.inventory.add(item, 1);
                 if taiga_sim::worn_in(item).is_some() {
                     sim.inventory.send_across(slot);
@@ -1233,6 +1264,13 @@ pub fn take(options: &mut Options) {
             cart.rider = riders.next();
         }
         pass(&mut sim, 0.5);
+    }
+    if let Some(by_player) = options.sled_driven {
+        let driver = if by_player { sim.id } else { PlayerId(1) };
+        let yaw = sim.sleds[0].yaw;
+        sim.sleds[0].rider = Some(driver);
+        sim.as_player(driver, |sim| (sim.player.seated, sim.player.yaw) = (true, yaw));
+        pass(&mut sim, 0.2);
     }
     if let Some(by_player) = options.animals_ridden {
         let mut riders = by_player.then_some(sim.id).into_iter().chain(&mut rowers);
@@ -1289,8 +1327,9 @@ pub fn take(options: &mut Options) {
         println!("the float is at {}, {}", line.pos, if line.bitten.is_some() { "bitten" } else { "not bitten" });
     }
     if let Some(seconds) = options.walk {
+        let use_held = sim.inventory.climbing_picks().is_some();
         for _ in 0..(seconds / TICK) as u32 {
-            sim.tick(&Input { walk: glam::Vec2::Y, ..Default::default() });
+            sim.tick(&Input { walk: glam::Vec2::Y, use_held, ..Default::default() });
         }
         // Or what draws this wouldn't be told: it would be thought to know.
         sim.player.velocity = glam::Vec3::ZERO;
@@ -1385,8 +1424,10 @@ pub fn take(options: &mut Options) {
         if let Some(i) = options.edit_waypoint {
             map.edit(i);
         }
-        map.bed = sim.bed();
         sim.finish_map();
+        // A new world only has them once it's set up to be played.
+        sim.settle_dragons();
+        Map::ASKS.iter().for_each(|question| map.learn(&sim.answer(question)));
         while !viewer.renderer.update_map(map, &viewer.seen) {
             for question in viewer.renderer.ask(&viewer.seen) {
                 viewer.renderer.learn(&sim.answer(&question));
@@ -1409,13 +1450,14 @@ pub fn take(options: &mut Options) {
             let frames_per_tick = if options.frame_ticks.is_some() { 1 } else { FRAMES_PER_TICK };
             let part = frame % frames_per_tick;
             for _ in 0..if part == 0 { options.frame_ticks.unwrap_or(1) } else { 0 } {
-                if sim.player.rides.is_some() {
+                let drives = |id: PlayerId| sim.sleds.iter().any(|sled| sled.seat && sled.rider == Some(id));
+                if sim.player.rides.is_some() || drives(sim.id) {
                     // What they ride goes, as fast as it does by itself.
                     sim.tick(&Input { walk: glam::Vec2::Y, run: speed > GALLOPS, ..Default::default() });
                     viewer.update(&sim);
                     continue;
                 }
-                let rider = sim.others().position(|p| p.player.rides.is_some());
+                let rider = sim.others().position(|p| p.player.rides.is_some() || drives(p.id));
                 if let Some(n) = rider.filter(|_| speed == 0.0) {
                     let (_, _, input, _) = &options.friends[n];
                     sim.as_player(PlayerId(n as u128 + 1), |sim| sim.tick(&Input { run: true, ..*input }));
