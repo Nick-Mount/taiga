@@ -13,7 +13,7 @@ use taiga_sim::generate::WATER_LEVEL;
 use taiga_sim::litter::{GRID, Litter};
 use taiga_sim::places::{PlaceSet, Places};
 use taiga_sim::rails::Track;
-use taiga_sim::shape::{self, Beam, CROSS, Flap, Hung, MillPart, PIXEL, Part, Steps};
+use taiga_sim::shape::{self, CROSS, Flap, Hung, MillPart, PIXEL, Part, Steps};
 use taiga_sim::torches::TorchKind;
 use taiga_sim::trapdoors::{LID, Trapdoor};
 use taiga_sim::water::{FULL, around_block, sixteenths};
@@ -1109,9 +1109,9 @@ fn add_rails(mesh: &mut Mesh, blocks: &Padded, origin: IVec3, p: IVec3, block: B
     let light = plain_light(blocks, p);
     let base = (origin + p).as_vec3();
     let [rails, wood] = [block, Block::SpruceLog].map(|block| textures::layer(block, 0));
-    for Beam { middle, half, turn, is_rail } in shape::beams(track) {
+    for (part, is_rail) in shape::rail_boxes(track) {
         let layer = if is_rail { rails } else { wood };
-        add_box(&mut mesh.solid, -half, half, layer, light, |p| base + middle + turn * p);
+        add_box(&mut mesh.solid, part.min, part.max, layer, light, |p| base + p);
     }
 }
 
@@ -1969,7 +1969,7 @@ mod tests {
     /// What isn't on the grid of pixels. Only plants that are drawn as an X, what turns, and water, which slopes, may stay here.
     fn is_off_grid(block: Block) -> bool {
         let is_x = (block.is_plant() && !block.is_litter() && !is_boxy_plant(block)) || block == Block::Web;
-        let is_to_do = block.is_sign() || block.torch().is_some() || block.is_campfire() || block.rails().is_some();
+        let is_to_do = block.is_sign() || block.torch().is_some() || block.is_campfire();
         is_x || block.turner().is_some() || block.is_water() || is_to_do
     }
 
