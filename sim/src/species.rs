@@ -121,7 +121,7 @@ pub enum Site {
 /// How it has young: one grown animal, if it's fat enough, becomes one and a baby.
 pub struct Young {
     /// How many days it takes until it can have another. 0 if it never has any. Near players, about as long as makes as many
-    /// in a year as numbers become far away, if they have enough to eat.
+    /// in a year as numbers become far away, if they have enough to eat, but fewer birds.
     pub every: f32,
     /// How fat it must be, and how much of that being born takes.
     pub fat: f32,
@@ -129,6 +129,16 @@ pub struct Young {
     pub eggs: Eggs,
     /// How many seconds those take to hatch.
     pub hatches: f64,
+}
+
+/// How much of the food that goes into something is in it then, 0 to 1: never more than all of it.
+pub struct Yields {
+    /// Its body, as it grows up.
+    pub body: f32,
+    /// What a newborn has in it, or an egg.
+    pub young: f32,
+    /// Milk, and whatever else its young get from it.
+    pub milk: f32,
 }
 
 /// How it sleeps through winter.
@@ -161,6 +171,7 @@ pub struct Species {
     pub lean: bool,
     pub hunts: Option<Hunt>,
     pub young: Young,
+    pub yields: Yields,
     /// How many years it gets to live, at most.
     pub lives: f32,
     pub hibernates: Option<Hibernation>,
@@ -199,6 +210,7 @@ const USUAL: Species = Species {
     lean: false,
     hunts: None,
     young: BORN,
+    yields: Yields { body: 0.5, young: 0.5, milk: 0.8 },
     lives: 6.0,
     hibernates: None,
     fakes: &[],

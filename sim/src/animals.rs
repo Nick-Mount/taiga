@@ -300,8 +300,7 @@ impl Kind {
         Self::ALL.into_iter().find(|k| k.name() == name)
     }
 
-    /// Its meat, by how many calories are in it. Those that aren't grown have as much less as they're smaller, also birds, which
-    /// `worth` has as whole ones.
+    /// Its meat, by how many calories are in it. Those that aren't grown have as much less as they're smaller.
     pub(crate) fn meat(self, life: &Life) -> (Item, u32) {
         let (piece, count) = Piece::cut_from(real::kcal_in(self) * self.grown(life));
         let meat = if self.swims() { Meat::Fish(piece) } else { Meat::Game(piece) };
@@ -911,7 +910,8 @@ impl Animal {
             [fine(self.yaw), fine(self.walked), time(self.airborne)],
             [since_hit, time(self.dead_for), time(leap.unwrap_or(0.0))],
             [health, fine(self.food), fine(life.milk)],
-            [fine(life.age), life.id as i32, life.mother as i32],
+            // They're only told how far it has grown.
+            [fine(life.grew_for()), life.id as i32, life.mother as i32],
             home_at,
             // Nobody carries air.
             [
@@ -965,6 +965,7 @@ impl Animal {
             food: fine(*food),
             life: Life {
                 age: fine(*age),
+                stunted: 0.0,
                 id: *id as u32,
                 mother: *mother as u32,
                 tame: is(3),
@@ -2344,7 +2345,7 @@ impl Sim {
     fn does(&mut self, animal: &mut Animal, doing: Doing, scene: Scene) -> Option<Vec3> {
         let Scene { threats, felling, was_up } = scene;
         animal.asleep &= matches!(doing, Doing::GoesToBed | Doing::Sleeps);
-        let is_hungry = animal.food < appetite(animal.kind, self.time);
+        let is_hungry = animal.food < appetite(animal.kind, &animal.life, self.time);
         match doing {
             Doing::GoesToLodge => self.go_home(animal),
             Doing::FellsTree => self.fell_for(animal, felling),
@@ -2402,7 +2403,7 @@ impl Sim {
                     kind if !kind.forages() => 0.0,
                     // In harness, it doesn't go off to eat until it has to.
                     _ if animal.pull.is_some() => HUNGRY,
-                    kind => appetite(kind, self.time),
+                    kind => appetite(kind, &animal.life, self.time),
                 };
                 let meal = if animal.food < full { self.find_meal(animal) } else { None };
                 // It may have found out just now that it's stuck.
@@ -3342,8 +3343,9 @@ impl Sim {
         } else {
             let Some(at) = self.world.place_to_stand(pos.with_y(0.0)) else {
                 if !life.tame {
-                    // It's still one of them, as its egg was.
-                    self.populations.leave(&Animal { life, ..Animal::at(kind, pos.with_y(0.0)) });
+                    // It still counts, as its egg did.
+                    let young = Animal { life, food: kind.born_with(), ..Animal::at(kind, pos.with_y(0.0)) };
+                    self.populations.leave(&young, self.time);
                     let tally = &mut self.animals.ecology.tally;
                     [Why::Hatched, Why::Left].into_iter().for_each(|why| tally.note(kind, why));
                 }
@@ -3352,7 +3354,7 @@ impl Sim {
             Animal::at(kind, at)
         };
         (young.yaw, young.bed) = (self.animals.random.between(0.0, std::f32::consts::TAU), bed);
-        (young.food, young.health, young.life) = (Newborn::FOOD, life.health(kind), life);
+        (young.food, young.health, young.life) = (kind.born_with(), life.health(kind), life);
         young.leave_herd_if_tame();
         if !life.tame {
             let why = if kind.nests().is_some() { Why::Hatched } else { Why::Born };
