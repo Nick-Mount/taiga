@@ -13,7 +13,7 @@ use crate::climate::{Season, season};
 use crate::damage::{Harm, Victim};
 use crate::dragons::{self, Attack, Rival, Strike};
 use crate::eating::{Larder, Mouthful, eat_prey, eat_unseen};
-use crate::ecology::{Around, Ecology, HUNGRY, Newborn, PECKISH, appetite, feast, would_hunt};
+use crate::ecology::{Around, Ecology, HUNGRY, HUNTS_FROM, Newborn, appetite, feast};
 use crate::fires::Fire;
 use crate::food::Holder;
 use crate::forage::Plant;
@@ -461,6 +461,9 @@ pub struct Animal {
     pub(crate) pull: Option<f32>,
     /// Where its mother is, if she's near too.
     pub(crate) mother_at: Option<Point>,
+    /// How much food fits in all its young that it brings what it catches to: see `share_catch`.
+    #[serde(skip)]
+    pub(crate) young_room: f32,
     /// Whether it's on its way to her.
     pub(crate) following: bool,
     /// Its mother's burrow, if she's near and has one.
@@ -579,6 +582,9 @@ pub struct Animal {
     raids: Option<Raid>,
     /// How much more of what doesn't make it fat it ate than it has used up since.
     pub(crate) grazed: f32,
+    /// Whether a hunter was quite hungry, and what it caught since wasn't enough. Then it goes on: see `would_hunt`.
+    #[serde(skip)]
+    pub(crate) unsated: bool,
     /// Seconds until a bird of prey hunts again.
     pub(crate) until_meal: f32,
     /// The way it's on; for each `Aim` that it can't get to, until which tick it knows that; and whether it has to
@@ -1724,6 +1730,8 @@ pub(crate) struct Others {
     prey: [Vec<Creature>; HUNTERS.len()],
     /// Where they and their homes are, by who they are.
     mothers: HashMap<u32, (Point, Option<IVec3>)>,
+    /// How much food fits in all the young of each mother that hunts, by who she is.
+    young_room: HashMap<u32, f32>,
     /// Where the cubs of bears are, and who their mothers are.
     cubs: Vec<(u32, Point)>,
     for_spiders: Vec<Creature>,
@@ -1924,7 +1932,7 @@ pub(crate) fn share_catch(all: &mut [Animal], (hunter, life): (Kind, &Life), eat
     let mut pack: Vec<_> = all.iter_mut().filter(pack).collect();
     // Those who need it most first.
     pack.sort_by_rank(|a| a.food);
-    feast(hunter, eaten, pack.into_iter().map(|a| &mut a.food));
+    feast(hunter, eaten, pack.into_iter());
 }
 
 /// Whether nothing solid is between two points.
@@ -1992,14 +2000,15 @@ impl Quarry {
 }
 
 impl Animal {
-    /// Whether it's out to hunt players now, like any other prey. Tame ones never are, and the young don't hunt.
+    /// Whether it's out to hunt players now, like any other prey. It only is once it's quite hungry. Tame ones never are, and
+    /// the young don't hunt.
     pub(crate) fn is_after_players(&self, time: f64) -> bool {
         let is_bear = self.kind == Kind::Bear;
         let gives_up = self.health < if is_bear { BEAR_GIVES_UP } else { WOLF_GIVES_UP };
         // Hungry wolves don't sleep.
         let rests = is_bear && (self.hibernating || self.is_tired(crate::climate::hour(time)));
         let may = self.kind.eats(Food::Player) && !self.life.tame && !self.is_young();
-        may && !gives_up && !rests && would_hunt(self.kind, self.food, time)
+        may && !gives_up && !rests && self.food < HUNTS_FROM && self.would_hunt(time)
     }
 }
 
@@ -2046,6 +2055,9 @@ impl Sim {
             }
             if animal.life.id > 0 {
                 around.mothers.insert(animal.life.id, (animal.pos, animal.home));
+            }
+            if animal.is_young() && animal.life.mother > 0 && kind.species().hunts.is_some() {
+                *around.young_room.entry(animal.life.mother).or_default() += animal.room();
             }
             if kind == Kind::Bear && animal.is_young() && animal.life.mother > 0 {
                 around.cubs.push((animal.life.mother, animal.pos));
@@ -2145,6 +2157,7 @@ impl Sim {
             let mother = known.mothers.get(&animal.life.mother);
             animal.mother_at = mother.map(|m| m.0);
             animal.mother_home = mother.and_then(|m| m.1);
+            animal.young_room = known.young_room.get(&animal.life.id).copied().unwrap_or(0.0);
             if animal.is_dead() {
                 animal.dead_for += TICK;
                 self.drop_log(animal);
@@ -2928,7 +2941,14 @@ impl Sim {
         if matches!(does, WolfDoes::Fights | WolfDoes::Hunts(_)) {
             wolf.skipped = 0;
         }
-        let off_ledge = if matches!(does, WolfDoes::Roams) { self.hunts_in_vain(wolf) } else { None };
+        let in_vain = matches!(does, WolfDoes::Roams) && (wolf.life.tame || wolf.would_hunt(self.time));
+        let off_ledge = if in_vain {
+            self.hunts_in_vain(wolf)
+        } else {
+            // It may have eaten on its way off.
+            wolf.route.take_if(|r| r.aim == Aim::Ledge);
+            None
+        };
         let random = &mut self.animals.random;
         let wanted = match does {
             WolfDoes::Fights => return self.fight(wolf, foe, fire, pack),
@@ -2937,7 +2957,7 @@ impl Sim {
             WolfDoes::BacksOff(from) => wolf.flee(&self.world, from, speed * 0.8, random),
             // There may be something to hunt elsewhere.
             WolfDoes::Roams => {
-                let looks = wolf.food < if wolf.life.tame { HUNGRY } else { PECKISH };
+                let looks = if wolf.life.tame { wolf.food < HUNGRY } else { wolf.would_hunt(self.time) };
                 match off_ledge {
                     Some(wanted) => wanted,
                     None => wolf.wander(
@@ -2971,7 +2991,7 @@ impl Sim {
         // It never bites players once it's tame, even if they hit it.
         let spares = wolf.life.tame && wolf.foe.is_some_and(|f| matches!(f.who, Who::Player(_)));
         let gives_up = wolf.health < WOLF_GIVES_UP || spares;
-        let is_fed = wolf.food >= if wolf.life.tame { HUNGRY } else { PECKISH };
+        let is_fed = if wolf.life.tame { wolf.food >= HUNGRY } else { !wolf.would_hunt(self.time) };
         let tired = is_fed && wolf.kind.sleeps(self.hour(), wolf.habit);
         if tired && danger.is_none() && !gives_up && wolf.foe.is_none() {
             return WolfDoes::Sleeps;
@@ -2979,8 +2999,7 @@ impl Sim {
         if !gives_up && wolf.foe.is_some() {
             return WolfDoes::Fights;
         }
-        let hunts =
-            if wolf.life.tame { self.ticks < wolf.no_store_until } else { would_hunt(wolf.kind, wolf.food, self.time) };
+        let hunts = if wolf.life.tame { self.ticks < wolf.no_store_until } else { wolf.would_hunt(self.time) };
         if !gives_up && hunts {
             let players = if wolf.is_after_players(self.time) { others } else { &[] };
             if let Some(quarry) = self.quarry_of(wolf, prey, players) {
@@ -3033,7 +3052,7 @@ impl Sim {
     fn creature_in_reach(&self, hunter: &mut Animal, prey: &[Creature]) -> Option<Creature> {
         let hunted = hunter.hunts.take();
         // Tame ones leave each other alone.
-        let hunts = |p: &&Creature| !(hunter.life.tame && p.tame) && hunter.tracks(p, hunted);
+        let hunts = |p: &&Creature| !(hunter.life.tame && p.tame) && hunter.has_room_for(p) && hunter.tracks(p, hunted);
         let mut near: Vec<_> = prey.iter().filter(hunts).collect();
         // Those by a fire are safe, but for those under water.
         let swims = hunter.kind.swims();
@@ -3184,7 +3203,7 @@ impl Sim {
         if let Some((from, left)) = bear.leaves.filter(|l| l.1 > 0.0) {
             return BearDoes::Leaves(close.map_or(from, |c| c.pos), left);
         }
-        let hungry = !bear.hibernating && !gives_up && would_hunt(bear.kind, bear.food, self.time);
+        let hungry = !bear.hibernating && !gives_up && bear.would_hunt(self.time);
         let hunts = hungry && !bear.is_tired(self.hour());
         let players = if bear.is_after_players(self.time) { others } else { &[] };
         if let Some(quarry) = hunts.then(|| self.quarry_of(bear, game, players)).flatten() {
@@ -4034,6 +4053,16 @@ mod tests {
     }
 
     #[test]
+    fn mothers_that_hunt_know_how_much_room_their_young_have() {
+        let mut sim = made::sim(1, 1);
+        let new = |food: f32, life: Life| Animal { food, life, ..Animal::at(Kind::Eagle, sim.player.pos) };
+        let young = |food: f32| new(food, Life { id: 0, ..Life::born(5, false, None) });
+        sim.animals.all = vec![new(0.4, Life { id: 5, ..Life::default() }), young(0.4), young(0.7)];
+        let room = sim.look_around().young_room;
+        assert!(room.len() == 1 && (room[&5] - 0.9).abs() < 1e-6, "{room:?}");
+    }
+
+    #[test]
     fn a_bear_without_a_cub_warns_and_then_leaves_unless_its_hungry() {
         let mut sim = made::sim(1, 3);
         (sim.animals.spawning, sim.time) = (false, DAY / 2.0);
@@ -4049,7 +4078,7 @@ mod tests {
             let danger = Some(close).filter(|_| !bear.is_after_players(sim.time));
             matches!(sim.bear_does(&mut bear, (None, danger), &[close], &[]), BearDoes::Warns(_))
         };
-        assert_eq!([0.9, 0.5].map(warns), [true, false]);
+        assert_eq!([0.9, 0.6, 0.4].map(warns), [true, true, false]);
         sim.animals.all.push(Animal { food: 0.9, ..Animal::at(Kind::Bear, at) });
         let mut far_after = |seconds: u32| {
             (0..seconds * 60).for_each(|_| sim.tick(&Input::default()));
@@ -4084,6 +4113,7 @@ mod tests {
         };
         for kind in [Kind::Wolf, Kind::Bear] {
             assert!(hunts(kind, 0.4, false, player.noise) && !hunts(kind, 0.95, false, player.noise), "{kind:?}");
+            assert!(!hunts(kind, 0.55, false, player.noise), "{kind:?} isn't quite hungry");
             assert!(!hunts(kind, 0.4, false, player.noise / 2.0), "{kind:?} doesn't notice who crouches there");
         }
         assert!(!hunts(Kind::Wolf, 0.4, true, player.noise), "it's tame");
@@ -4102,7 +4132,7 @@ mod tests {
                 let mut bear = Animal { food, on_ground: true, ..Animal::at(Kind::Bear, middle) };
                 sim.bear_does(&mut bear, (None, Some(wolf)), &[wolf], &[deer])
             };
-            assert!(matches!(does(0.3), BearDoes::Hunts(_)), "tame: {tame}");
+            assert!(matches!(does(0.2), BearDoes::Hunts(_)), "tame: {tame}");
             assert!(matches!(does(0.95), BearDoes::Warns(_)), "a fed one warns the wolf, tame: {tame}");
         }
     }
@@ -4125,7 +4155,7 @@ mod tests {
             wall_in(&mut sim, feet);
             let deer = Animal::at(Kind::Deer, middle + Vec3::NEG_X * 7.0);
             let at = deer.pos;
-            sim.animals.all = vec![Animal { food: 0.3, ..Animal::at(kind, middle) }, deer];
+            sim.animals.all = vec![Animal { food: 0.2, ..Animal::at(kind, middle) }, deer];
             let caught = (0..30 * crate::TICK_RATE as u32).any(|_| {
                 sim.ticks += 1;
                 sim.tick_animals();
@@ -4164,7 +4194,7 @@ mod tests {
             sim.player.pos = middle + Vec3::X * 9.0;
             let player = Creature::player(sim.those_up().next().expect("there's a player"));
             let deer = |x: f32| Creature::animal(0, &Animal { tag: 1, ..Animal::at(Kind::Deer, middle + Vec3::X * x) });
-            let new = || Animal { food: 0.3, on_ground: true, ..Animal::at(kind, middle) };
+            let new = || Animal { food: 0.2, on_ground: true, ..Animal::at(kind, middle) };
 
             let mut hunter = new();
             let crouched = Creature { noise: player.noise / 2.0, ..player };
