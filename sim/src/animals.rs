@@ -1116,7 +1116,7 @@ impl Animal {
         Body { pos: self.pos, width, height, in_snow, fits_flaps: self.fits_flaps() }
     }
 
-    /// All of it, as others see it, and hit it.
+    /// The same, as tall as others see it.
     pub(crate) fn upright(&self) -> Body {
         Body { height: self.tall(), ..self.body() }
     }

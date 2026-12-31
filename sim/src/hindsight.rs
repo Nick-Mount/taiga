@@ -3,7 +3,7 @@
 
 use crate::damage::Victim;
 use crate::hash::HashMap;
-use crate::{PlayerId, Point, Sim, TICK};
+use crate::{Animal, PlayerId, Point, Sim, TICK};
 use glam::Vec3;
 use std::collections::VecDeque;
 
@@ -15,8 +15,8 @@ const NEAR: f32 = 64.0;
 /// Where everyone was after a tick.
 #[derive(Default)]
 struct Then {
-    /// By tag.
-    animals: HashMap<u32, Point>,
+    /// By tag, and which way they were turned.
+    animals: HashMap<u32, (Point, f32)>,
     players: Vec<(PlayerId, Point)>,
 }
 
@@ -39,7 +39,7 @@ impl Sim {
         then.animals.clear();
         let crowd = self.whereabouts();
         let near = self.animals.all.iter().filter(|a| a.tag != 0 && crowd.distance(a.pos.xz()) < NEAR);
-        then.animals.extend(near.map(|a| (a.tag, a.pos)));
+        then.animals.extend(near.map(|a| (a.tag, (a.pos, a.yaw))));
         // Not where the dead lie: they may start again elsewhere.
         then.players = self.those_up().map(|p| (p.id, p.body().pos)).collect();
         self.past.0.push_back(then);
@@ -53,7 +53,7 @@ impl Sim {
                 let animal = &self.animals.all[i];
                 // Geese that were just taken out of their flock weren't among those.
                 let was = then.animals.get(&animal.tag);
-                Some(was.map_or_else(|| flown_since(animal.velocity, ago), |was| animal.pos - *was))
+                Some(was.map_or_else(|| flown_since(animal.velocity, ago), |was| animal.pos - was.0))
             }
             Victim::Player(id) => {
                 let was = then.players.iter().find(|p| p.0 == id).map(|p| p.1);
@@ -62,9 +62,15 @@ impl Sim {
         };
         moved.unwrap_or(Vec3::ZERO)
     }
+
+    /// Which way an animal was turned so many ticks ago, or is now if that isn't known.
+    pub(crate) fn yaw_then(&self, animal: &Animal, ago: u32) -> f32 {
+        let then = self.past.ago(ago).filter(|_| ago > 0);
+        then.and_then(|then| then.animals.get(&animal.tag)).map_or(animal.yaw, |was| was.1)
+    }
 }
 
-/// The same for what flies straight on at this speed.
+/// From where something was so many ticks ago to where it is, if it flies straight on at this speed.
 pub(crate) fn flown_since(velocity: Vec3, ago: u32) -> Vec3 {
     velocity * ago as f32 * TICK
 }
@@ -73,7 +79,7 @@ pub(crate) fn flown_since(velocity: Vec3, ago: u32) -> Vec3 {
 mod tests {
     use super::*;
     use crate::animals::Kind;
-    use crate::{Animal, made};
+    use crate::made;
 
     #[test]
     fn it_is_known_where_an_animal_was_but_not_from_too_long_ago() {
@@ -88,6 +94,20 @@ mod tests {
         let since = |ago: u32| sim.moved_since(Victim::Animal(0), ago).x;
         assert_eq!([0, 1, 8, MOST].map(since), [0.0, 0.125, 1.0, MOST as f32 * 0.125]);
         assert_eq!(since(MOST + 1), 0.0);
+    }
+
+    #[test]
+    fn an_animal_that_turned_is_hit_as_it_was_seen() {
+        let mut sim = made::sim(1, 1);
+        let mut deer = Animal::at(Kind::Deer, sim.player.pos + Vec3::X * 5.0);
+        (deer.tag, deer.life.age) = (7, 1000.0);
+        sim.animals.all = vec![deer];
+        (0..20).for_each(|_| sim.remember());
+        // Its head was at -z.
+        sim.animals.all[0].yaw = std::f32::consts::PI;
+        let over_head = sim.animals.all[0].pos + Vec3::new(0.0, 5.0, -1.0);
+        let hit = |ago| sim.first_hit(over_head, Vec3::NEG_Y, ago, |who| who.as_animal().is_none());
+        assert!(hit(10).is_some() && hit(0).is_none());
     }
 
     #[test]

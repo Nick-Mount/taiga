@@ -174,7 +174,8 @@ impl Sim {
         // Rather than put them back to where they were, it comes from as far off.
         let from = |who: Victim| from + self.moved_since(who, ago);
         let animals = animals.map(|(i, a)| (Victim::Animal(i), a));
-        let animals = animals.filter_map(|(who, a)| Some((who, a.hit(from(who), direction)?)));
+        let animals =
+            animals.filter_map(|(who, a)| Some((who, a.hit_turned(from(who), direction, self.yaw_then(a, ago))?)));
         let players = self.those_up().map(|p| (Victim::Player(p.id), p));
         let players = players.filter_map(|(who, p)| Some((who, p.hit(from(who), direction)?)));
         animals.chain(players).filter(|(who, _)| !spared(*who)).min_by(|a, b| a.1.total_cmp(&b.1))
