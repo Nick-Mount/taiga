@@ -38,7 +38,7 @@ use crate::water::{Flowing, Surface};
 use crate::wind::Door;
 use crate::wire::{In, Out};
 use crate::{
-    Animal, Block, Boat, Character, Chest, ChunkPos, Drop, Entities, FADES, Hands, Inventory, Land, Line, Noise,
+    Animal, Block, Boat, Character, Chest, ChunkPos, Drop, Entities, FADES, Hands, Inventory, Land, Line, List, Noise,
     OpenChest, Person, Player, Point, Rules, Setting, Sim, Sled, Sleep, Theirs, Vitals, Waypoint, World, food, tables,
     torches, water,
 };
@@ -144,11 +144,11 @@ same! {
     tables: Places<IVec3, tables::Laid> = tables,
     signs: Places<IVec3, String> = signs,
     open_chest: Option<OpenChest> = entities.me.open_chest,
-    sleds: Vec<Sled> = entities.sleds,
+    sleds: List<Sled> = entities.sleds,
     bolts: Vec<Bolt> = entities.bolts,
     hives: Vec<Hive> = hives,
     line: Option<Line> = entities.me.line,
-    boats: Vec<Boat> = entities.boats,
+    boats: List<Boat> = entities.boats,
     drops: Vec<Drop> = entities.drops,
     falling_blocks: Vec<FallingBlock> = entities.falling_blocks,
     creaks: Vec<Creak> = creaks,
@@ -722,7 +722,8 @@ impl News {
             seen.entities.me.here = here;
         }
         (seen.world.told_current, seen.world.told_aurora) = (self.current, self.aurora);
-        (seen.entities.animals, seen.animals.flocks, seen.noises) = (self.animals.all(), self.flocks, self.noises);
+        (seen.entities.animals, seen.animals.flocks, seen.noises) =
+            (self.animals.all().into(), self.flocks, self.noises);
         seen.moved.learn(self.swung);
     }
 }

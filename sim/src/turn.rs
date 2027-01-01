@@ -3,7 +3,7 @@
 
 use crate::dragons::Bolt;
 use crate::players::Players;
-use crate::{Animal, Apart, Boat, Drop, PlayerId, Setting, Sim, Sled};
+use crate::{Animal, Apart, Boat, Drop, List, PlayerId, Setting, Sim, Sled};
 use std::ops::{Deref, DerefMut};
 
 /// All that moves but the animal whose turn it is, if it's one's.
@@ -12,8 +12,8 @@ pub(crate) struct AllOthers<'a> {
     pub animals: Apart<'a, Animal>,
     /// Those that doze while everyone sleeps.
     pub aside: &'a [Animal],
-    pub sleds: &'a mut Vec<Sled>,
-    pub boats: &'a mut Vec<Boat>,
+    pub sleds: &'a mut List<Sled>,
+    pub boats: &'a mut List<Boat>,
     pub drops: &'a mut Vec<Drop>,
     pub bolts: &'a mut Vec<Bolt>,
 }
@@ -70,7 +70,8 @@ impl Turn<'_> {
 #[cfg(test)]
 mod tests {
     use crate::animals::{Biter, Kind};
-    use crate::damage::{Harm, Victim};
+    use crate::damage::Harm;
+    use crate::senses::Who;
     use crate::{Animal, made};
     use glam::Vec3;
 
@@ -84,8 +85,9 @@ mod tests {
             sim.entities.animals.push(animal);
         }
         let me = sim.entities.me.id;
+        let deer = sim.entities.animals[1].id;
         let (wolf, mut turn) = sim.turn_of(0);
-        for victim in [Victim::Animal(1), Victim::Player(me)] {
+        for victim in [Who::Animal(deer), Who::Player(me)] {
             let bite = Harm::bite(Biter::of(wolf, 1000.0), Vec3::ZERO);
             turn.strike(wolf, victim, bite);
         }

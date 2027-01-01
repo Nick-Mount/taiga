@@ -1134,13 +1134,16 @@ impl Sim {
         match part {
             SledPart::Crate(n) if self.entities.sleds[i].crates[n].as_ref().is_some_and(|l| l.chest.is_some()) => {
                 if pressed {
-                    self.entities.me.open_chest = Some(OpenChest::On(i, n));
+                    self.entities.me.open_chest = Some(OpenChest::On(self.entities.sleds[i].id, n));
                     self.around.block_noise(Sound::Place, Block::Chest, self.entities.sleds[i].cell());
                 }
             }
-            SledPart::Crate(n) => {
-                self.use_stored(Holder::Sled(i, n), Block::Crate, self.entities.sleds[i].cell(), pressed)
-            }
+            SledPart::Crate(n) => self.use_stored(
+                Holder::Sled(self.entities.sleds[i].id, n),
+                Block::Crate,
+                self.entities.sleds[i].cell(),
+                pressed,
+            ),
             SledPart::Seat if pressed && self.entities.sleds[i].rider.is_none() => self.get_in_cart(i),
             SledPart::Frame | SledPart::Motor if pressed => {
                 let sled = &self.entities.sleds[i];
@@ -1174,14 +1177,6 @@ impl Sim {
             SledPart::Frame if !sled.is_empty() => return false,
             SledPart::Frame => {
                 let item = self.entities.sleds.remove(i).item();
-                // They're known by which they are.
-                self.each(|sim| {
-                    if let Some(OpenChest::On(on, _)) = &mut sim.entities.me.open_chest
-                        && *on > i
-                    {
-                        *on -= 1;
-                    }
-                });
                 self.turn().drop_item(item, one, from);
             }
             SledPart::Seat => {
@@ -1260,6 +1255,28 @@ mod tests {
     }
 
     #[test]
+    fn more_is_taken_from_the_same_crate_though_a_sled_before_it_is_gone() {
+        let mut sim = crate::made::sim(1, 1);
+        let mut sled = Sled::at(Vec3::ZERO, 0.0);
+        let mut stored = Stored::new(Item::Cone);
+        stored.pile.add(Batch { rot: 0.0, count: 200 });
+        sled.crates[0] = Some(Loaded { stored: Some(stored), ..Default::default() });
+        sim.entities.sleds = [sled.clone(), sled.clone(), sled].into();
+        let left = |sim: &Sim| {
+            sim.entities.sleds.iter().map(|sled| sim.count_in(Holder::Sled(sled.id, 0))).collect::<Vec<_>>()
+        };
+        sim.use_sled(1, SledPart::Crate(0), true);
+        let after_one = left(&sim)[1];
+        assert!(after_one < 200);
+        sim.entities.sleds.remove(0);
+        // It's not in the place of the other one that's held on to.
+        sim.use_sled(1, SledPart::Crate(0), false);
+        assert_eq!(left(&sim), [after_one, 200]);
+        sim.use_sled(0, SledPart::Crate(0), false);
+        assert!(left(&sim)[0] < after_one);
+    }
+
+    #[test]
     fn deer_haul_faster_than_players() {
         let weight = full().0.weight();
         let deer = Animal::at(Kind::Deer, Vec3::ZERO);
@@ -1334,7 +1351,7 @@ mod tests {
             sim.world.set(p + IVec3::new(x, -1, z), Block::PackedSnow);
         }
         let at = p.as_vec3() + Vec3::new(0.5, GAP, 0.1);
-        sim.entities.sleds = vec![Sled { kind: SledKind::BigSled, seat: true, ..Sled::at(at, 0.0) }];
+        sim.entities.sleds = vec![Sled { kind: SledKind::BigSled, seat: true, ..Sled::at(at, 0.0) }].into();
         let roof = p + IVec3::Y;
         sim.world.set(roof, Block::Stone);
         assert!(sim.entities.sleds[0].has_room_for_driver(&sim.world), "it's only over the middle");
