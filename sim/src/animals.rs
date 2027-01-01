@@ -434,7 +434,6 @@ impl Kind {
 pub struct Animal {
     pub entity: Entity,
     pub kind: Kind,
-    pub health: f32,
     /// The `Herd::tag` of its herd, if it's in one.
     pub(crate) herd: Option<u32>,
     /// Whether there was nothing to eat around when it last looked.
@@ -997,8 +996,8 @@ impl Animal {
                 velocity: Vec3::from_array(v.map(fine)),
                 yaw: fine(*yaw),
                 on_ground: false,
+                health: fine(*health),
             },
-            health: fine(*health),
             walked: fine(*walked),
             airborne: time(*airborne),
             since_hit: if *since_hit == i32::MAX { f32::MAX } else { time(*since_hit) },
@@ -1066,8 +1065,7 @@ impl Animal {
         let pos = pos + Vec3::Y * GAP;
         Self {
             kind,
-            entity: Entity::at(pos),
-            health: kind.health(),
+            entity: Entity { health: kind.health(), ..Entity::at(pos) },
             since_hit: f32::MAX,
             food: FED,
             feels: COMFORTABLE,
@@ -1124,10 +1122,6 @@ impl Animal {
             || kind.is_raptor()
             || kind.swims()
             || matches!(kind, Kind::Goose | Kind::CaveSpider)
-    }
-
-    pub fn is_dead(&self) -> bool {
-        self.health <= 0.0
     }
 
     /// How low it gets, to get through somewhere. The size of a frost walker is that already.
@@ -3507,10 +3501,10 @@ impl Sim {
             _ => pos,
         };
         let until_voice = self.animals.voices.between(0.0, HOWL_INTERVAL.1);
-        let Animal { kind, food, health, hibernating, life, .. } = *r;
+        let Animal { kind, food, hibernating, life, .. } = *r;
         let new = Animal::at(kind, pos);
-        let mut animal = Animal { heading, until_voice, food, health, hibernating, life, ..new };
-        animal.yaw = heading;
+        let mut animal = Animal { heading, until_voice, food, hibernating, life, ..new };
+        (animal.yaw, animal.health) = (heading, r.health);
         // Big ones don't fit everywhere.
         if !kind.swims() && !kind.flies() && !animal.body().touched(&self.world.chunks).is_empty() {
             return None;
@@ -3675,9 +3669,9 @@ mod tests {
         wolf.pos.y += 2.0 - wolf.floats_deep();
         let hurts = |sim: &mut Sim| {
             sim.player.pos = paths::center(there) + Vec3::Y * 2.0;
-            sim.vitals.health = 100.0;
+            sim.player.health = 100.0;
             assert!(sim.bite(&wolf, sim.id));
-            100.0 - sim.vitals.health
+            100.0 - sim.player.health
         };
         let bare = hurts(&mut sim);
         sim.inventory.add(Item::Armor(Metal::Copper), 1);
@@ -3941,7 +3935,7 @@ mod tests {
             let rat = Animal::at(Kind::Rat, paths::center(middle));
             sim.animals.all = vec![Animal { food: 1.0, ..rat }];
             let left = (0..60 * 20).any(|_| {
-                sim.vitals = Default::default();
+                sim.heal();
                 sim.tick(&Input::default());
                 let off = (sim.animals.all[0].pos - paths::center(middle)).with_y(0.0);
                 off.abs().max_element() > 3.6
@@ -3959,7 +3953,7 @@ mod tests {
                 assert!(!is_whole(&sim));
                 let hole = middle.as_vec3() + (sim.animals.all[0].pos - paths::center(middle)).with_y(0.0) * 0.4;
                 let closes = (0..60 * 60).any(|tick| {
-                    sim.vitals = Default::default();
+                    sim.heal();
                     // Nothing caves in near a player, so it has to try again once they leave.
                     let up = if tick < 60 * 15 { 0.0 } else { 40.0 };
                     sim.player.pos = Point::from(hole) + Vec3::Y * up;
@@ -4109,7 +4103,7 @@ mod tests {
         sim.animals.all.push(Animal { food: 0.9, ..Animal::at(Kind::Bear, at) });
         let mut far_after = |seconds: u32| {
             (0..seconds * 60).for_each(|_| sim.tick(&Input::default()));
-            assert_eq!(sim.vitals.health, 100.0);
+            assert_eq!(sim.player.health, 100.0);
             sim.animals.all[0].pos.distance(sim.player.pos)
         };
         let (warns, leaves) = (far_after(8), far_after(7));
