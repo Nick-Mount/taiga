@@ -14,9 +14,10 @@ use crate::damage::{Harm, Victim};
 use crate::dragons::{self, Attack, Rival, Strike};
 use crate::eating::{Larder, Mouthful, eat_prey, eat_unseen};
 use crate::ecology::{Around, Ecology, HUNGRY, HUNTS_FROM, Newborn, appetite, feast};
+use crate::feeding::TREE;
 use crate::fires::Fire;
 use crate::food::Holder;
-use crate::forage::Plant;
+use crate::forage::{Plant, eaten_at_once};
 use crate::geese::{Flock, Plan, Raft};
 use crate::hands::march;
 use crate::hash::{HashMap, HashSet};
@@ -30,7 +31,7 @@ use crate::lodges::Den;
 use crate::meat::{Cure, Meat, Piece};
 use crate::metal::Tool;
 use crate::noise::{Random, place_hash01, smoothstep};
-use crate::paths::{self, AIMS, Aim, FEARS_FIRE, LOOKS, LOOKS_FOR_WAY_OUT, LOOKS_QUICKLY, Route, Through};
+use crate::paths::{self, AIMS, Aim, BEYOND_UP, FEARS_FIRE, LOOKS, LOOKS_FOR_WAY_OUT, LOOKS_QUICKLY, Route, Through};
 use crate::places::{PlaceSet, Places, same};
 use crate::player::GRAVITY;
 use crate::players::{PlayerId, Someone};
@@ -1642,7 +1643,7 @@ impl Animal {
         self.amble(world, from + ahead * far, ticks + STROLL_TICKS, |p| {
             !(dreads && world.has_water(p) || stays_in && world.sees_sky(p))
         });
-        if let Some(end) = self.route.as_ref().and_then(Route::end) {
+        if let Some(end) = self.route.as_ref().and_then(|r| r.end()) {
             let to = paths::center(end) - self.pos;
             self.heading = heading::yaw(to);
         }
@@ -1682,7 +1683,7 @@ impl Animal {
             return self.flee_to_water(world, self.pos - from, speed, random);
         }
         self.until_turn -= self.since_it_decided();
-        let way = self.next_to(Aim::Away).zip(self.route.as_ref().and_then(Route::end));
+        let way = self.next_to(Aim::Away).zip(self.route.as_ref().and_then(|r| r.end()));
         let leads_off = way.map(|(next, end)| leads_off(from, self.pos, paths::center(next), paths::center(end)));
         if leads_off.is_none_or(|leads_off| !flees_on(leads_off, FLEEING_TURNS - self.until_turn)) {
             let gait = self.gait().fleeing(from, self.pos);
@@ -1815,6 +1816,11 @@ impl Biter {
             fights: animal.foe.is_some(),
         }
     }
+}
+
+/// How much of something with so many kcal these are, 0 to 1.
+fn part_of(kcal: f32, whole: f32) -> f32 {
+    if whole > 0.0 { (kcal / whole).min(1.0) } else { 0.0 }
 }
 
 /// What the bite of an animal does to another one.
@@ -2497,12 +2503,13 @@ impl Sim {
         if !self.gets_at(animal, (p, meal)) {
             return animal.walk(&self.world, animal.strolls(&self.world));
         }
+        let chews = self.part_of_bite(animal.kind, (p, meal));
         let time = match meal {
             Meal::Tree => EATS_BARK,
             Meal::Nest => EATS_COMB,
             // Snow may have fallen since it was found.
             Meal::Plant | Meal::Cones => {
-                EATS_PLANT / animal.kind.species().finds_under(f32::from(self.world.snow_hiding(p)))
+                chews * EATS_PLANT / animal.kind.species().finds_under(f32::from(self.world.snow_hiding(p)))
             }
         };
         animal.turn_to(toward(animal, p));
@@ -2513,27 +2520,47 @@ impl Sim {
         if self.animals.random.next() < animal.since_it_did() / time {
             let eaten = self.eat_meal(animal, (p, meal));
             animal.eats(eaten);
-            // It takes the next comb right away, if there's one.
-            if meal != Meal::Nest || self.world.at(p).and_then(Block::combs).is_none_or(|n| n == 0) {
-                animal.finish_meal(self.ticks + SWALLOWS);
+            // It takes the next comb right away, if there's one, and goes on with a tree until it's bare.
+            let goes_on = match meal {
+                Meal::Nest => true,
+                Meal::Tree => animal.kind.wants_bark(animal.food),
+                Meal::Plant | Meal::Cones => false,
+            };
+            if !goes_on || !self.has_meal_left(animal, (p, meal)) {
+                animal.finish_meal(self.ticks + (chews * SWALLOWS as f32) as u32);
             }
         }
         Vec3::ZERO
     }
 
-    /// An animal eats its meal, if others weren't there first.
+    /// How much of a whole bite a meal is, 0 to 1. A small plant is less than that for a big animal, which is done with it
+    /// that much sooner.
+    fn part_of_bite(&self, kind: Kind, (p, meal): (IVec3, Meal)) -> f32 {
+        match meal {
+            Meal::Plant | Meal::Cones => {
+                part_of(eaten_at_once(self.world.at(p).unwrap_or_default()), kind.bite_of_plants())
+            }
+            Meal::Tree | Meal::Nest => 1.0,
+        }
+    }
+
+    /// An animal takes a bite of its meal, if others weren't there first: at most the whole plant.
     fn eat_meal(&mut self, animal: &mut Animal, (p, meal): (IVec3, Meal)) -> Mouthful {
         if meal == Meal::Nest {
             self.make_noise(Sound::Eat, animal.middle());
             return self.eat_comb(p);
         }
-        let used_up = self.animals.random.next() < animal.kind.uses_up();
+        let kind = animal.kind;
+        let bite = kind.bite_of_plants();
         if meal == Meal::Tree {
-            return self.world.eat_bark(p, used_up);
+            let used_up = self.animals.random.next() < kind.uses_up() * part_of(bite, TREE);
+            return self.world.eat_bark(p, used_up).up_to(bite);
         }
         let plant = self.world.plant_at(p);
-        let eaten = self.world.eat_plant(p, used_up);
-        if !animal.kind.fattens_on(plant) {
+        let used_up = self.animals.random.next()
+            < kind.uses_up() * part_of(bite, eaten_at_once(self.world.at(p).unwrap_or_default()));
+        let eaten = self.world.eat_plant(p, used_up).up_to(bite);
+        if !kind.fattens_on(plant) {
             animal.grazed += eaten.kcal();
         }
         eaten
@@ -2851,13 +2878,13 @@ impl Sim {
         // One that has to wait goes on as it does.
         if rat.looks_again(Aim::Out, self.ticks) && !self.has_to_wait(rat) {
             let gait = rat.gait();
-            let (pen, looked) = self.world.pen_around(&gait, rat.pos);
+            let (pen, looked) = self.world.paths().pen_around(&gait, rat.pos);
             self.animals.looks.set(self.animals.looks.get() + looked);
             let next_look = self.ticks + LOOKS_FOR_WAY_OUT;
             if let Some(pen) = pen {
                 let at = rat.pos;
                 let goals = || {
-                    let (goals, looked) = self.world.beyond(&gait, at, &pen);
+                    let (goals, looked) = self.world.paths().beyond(&gait, at, &pen, BEYOND_UP);
                     self.animals.looks.set(self.animals.looks.get() + looked);
                     goals
                 };
@@ -2883,15 +2910,16 @@ impl Sim {
         Some(self.dig_on(rat, next))
     }
 
-    /// A rat eats from a piece of food, which takes a while. Returns whether the piece is gone now. One that's too big is as
+    /// A rat takes a bite of a piece of food, which takes a while. Returns whether the piece is gone now. One that's too big is as
     /// likely gone as much of it was eaten.
     fn nibble(&mut self, rat: &mut Animal, larder: Larder) -> bool {
         if !self.finishes(rat, EATS_FOOD) {
             return false;
         }
         let Some(item) = self.piece_in(larder) else { return false };
-        let gone = self.animals.random.next() < rat.kind.eats_of(item.feeds(), rat.food);
-        rat.eats(self.eat_piece(larder, gone));
+        let bite = rat.kind.bite_of_plants();
+        let gone = self.animals.random.next() < part_of(bite, item.feeds());
+        rat.eats(self.eat_piece(larder, gone).up_to(bite));
         // It looks for what's nearest again.
         rat.route = None;
         gone
@@ -3489,7 +3517,7 @@ impl Sim {
             return None;
         }
         // Nor do any get into a fenced garden, or out of it, that walk.
-        if !kind.swims() && !kind.flies() && self.world.may_be_shut_in(&animal.gait(), pos) {
+        if !kind.swims() && !kind.flies() && self.world.paths().may_be_shut_in(&animal.gait(), pos) {
             return None;
         }
         // It's been in its burrow for a while.
@@ -3713,7 +3741,7 @@ mod tests {
         for kind in Kind::ALL.into_iter().filter(|&kind| !matches!(kind, Kind::IceDragon | Kind::FrostWalker)) {
             let kcal = |age| {
                 let (item, count) = kind.meat(&Life { age, ..Life::default() });
-                item.food().expect("it's food") * count as f32
+                item.kcal().expect("it's food") * count as f32
             };
             let grown = Life::default().age;
             let ages = [0.0, 0.3, 0.6, 1.0].map(|share| kcal(share * grown));
@@ -3863,8 +3891,8 @@ mod tests {
         }
         let at = paths::center(middle + IVec3::X * 2);
         let gait = Animal::at(Kind::Rat, at).gait();
-        let pen = sim.world.pen_around(&gait, at).0.expect("it's shut in");
-        let (goals, _) = sim.world.beyond(&gait, at, &pen);
+        let pen = sim.world.paths().pen_around(&gait, at).0.expect("it's shut in");
+        let (goals, _) = sim.world.paths().beyond(&gait, at, &pen, BEYOND_UP);
         let is_in = |x: i32, z: i32| goals.contains(&(middle + IVec3::new(x, 0, z)));
         assert!(is_in(0, 5) && !is_in(5, 0) && !is_in(0, 0));
     }
@@ -4363,6 +4391,23 @@ mod tests {
         for plant in [Block::Barley1, Block::TallGrass3] {
             assert!((goes(Kind::Hare, plant) - Kind::Hare.uses_up()).abs() < 0.1, "{plant:?}");
             assert_eq!(goes(Kind::Deer, plant), 1.0, "{plant:?}");
+        }
+    }
+
+    #[test]
+    fn a_bite_is_one_plant_at_most_and_bigger_animals_are_done_with_it_sooner() {
+        let (mut sim, top) = at_noon();
+        let mut last = f32::INFINITY;
+        for kind in [Kind::Rat, Kind::Hare, Kind::Deer, Kind::Moose] {
+            clear_around(&mut sim, top);
+            [top, top + IVec3::X].into_iter().for_each(|p| grow(&mut sim, p));
+            let (meal, grass) = ((top, Meal::Plant), Block::TallGrass3.worth());
+            let part = sim.part_of_bite(kind, meal);
+            let eaten = sim.eat_meal(&mut Animal::at(kind, paths::center(top)), meal).kcal();
+            assert!((eaten - kind.bite_of_plants().min(grass)).abs() < 0.01, "{kind:?} ate {eaten}");
+            assert!((part - eaten / kind.bite_of_plants()).abs() < 0.01, "{kind:?} takes {part} of a bite's time");
+            assert!(part < last && sim.world.at(top + IVec3::X) == Some(Block::TallGrass3), "{kind:?}");
+            last = part;
         }
     }
 

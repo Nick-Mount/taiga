@@ -208,11 +208,18 @@ impl Sim {
     /// The same, and how far that is.
     fn victim_at(&self, ago: u32) -> Option<(Victim, f32)> {
         let (eye, direction) = (self.player.eye(1.0), self.player.look_direction());
-        // They'd often look down on what they ride.
-        let spared = [Some(Victim::Player(self.id)), self.mount().map(Victim::Animal)];
-        let (who, distance) = self.first_hit(eye, direction, ago, |who| spared.contains(&Some(who)))?;
+        let (who, distance) = self.first_looked_at(ago)?;
         (distance <= self.weapon_reach() && is_clear(&self.world, eye, eye + direction * distance))
             .then_some((who, distance))
+    }
+
+    /// The first one that the player's look meets, by where everyone was so many ticks ago, and how far off, whatever is in
+    /// between.
+    pub(crate) fn first_looked_at(&self, ago: u32) -> Option<(Victim, f32)> {
+        // They'd often look down on what they ride.
+        let spared = [Some(Victim::Player(self.id)), self.mount().map(Victim::Animal)];
+        let (eye, direction) = (self.player.eye(1.0), self.player.look_direction());
+        self.first_hit(eye, direction, ago, |who| spared.contains(&Some(who)))
     }
 
     /// The animal that a click is for, by where it is in `animals.all`: not one behind a sled or a boat, which can still be hit.
