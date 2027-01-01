@@ -106,16 +106,12 @@ impl Animal {
 
     /// How far along a ray any of it is hit, if it is and is in this pose. The direction is 1 long.
     pub(crate) fn hit_posed(&self, from: Point, direction: Vec3, pose: Pose) -> Option<f32> {
-        let is_long = long(self.kind, false).is_some();
         // Most are nowhere near.
         let to = self.pos + Vec3::Y * pose.over - from;
-        if is_long && to.cross(direction).length() > FARTHEST {
+        if long(self.kind, false).is_some() && to.cross(direction).length() > FARTHEST {
             return None;
         }
-        // Who stands at its head may be inside of a box: it isn't in their way if they look away from it, or at their feet.
-        let is_ahead = direction.with_y(0.0).dot(self.middle() - from) > 0.0;
-        let hits = self.hitboxes(pose).into_iter().filter_map(|b| b.hit(from, direction));
-        hits.filter(|far| *far > 0.0 || is_ahead || !is_long).min_by(f32::total_cmp)
+        self.hitboxes(pose).iter().filter_map(|b| b.hit(from, direction)).min_by(f32::total_cmp)
     }
 
     /// The same, as it is now.
@@ -215,20 +211,6 @@ mod tests {
         grouse.life.age = 1000.0;
         grouse.dive(top);
         assert!(grouse.hit(&sim.world, top + Vec3::new(-5.0, 0.2, 0.0), Vec3::X).is_none());
-    }
-
-    #[test]
-    fn who_stands_at_its_head_hits_it_only_if_they_look_at_it() {
-        let sim = made::sim(1, 1);
-        let mut moose = Animal::at(Kind::Moose, Vec3::Y * 100.0);
-        moose.life.age = 1000.0;
-        // It looks at them, along -z.
-        let eye = moose.pos + Vec3::new(0.0, 1.62, -1.6);
-        let is_hit = |way| moose.hit(&sim.world, eye, way).is_some();
-        assert!(is_hit(Vec3::Z) && is_hit(Vec3::new(0.0, -0.8, 0.6)));
-        for away in [Vec3::NEG_Z, Vec3::new(0.0, -0.8, -0.6), Vec3::NEG_Y] {
-            assert!(!is_hit(away), "{away}");
-        }
     }
 
     #[test]
