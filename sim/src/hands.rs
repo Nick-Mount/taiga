@@ -397,8 +397,10 @@ impl Sim {
         let in_water = self.world.has_water(eye.floor().as_ivec3());
         let target = self.look(reach, !in_water)?;
         let pos = target.pos;
-        let distance = eye.distance(pos.as_vec3() + 0.5);
-        let is_behind_animal = self.animals.living().any(|a| a.hit(eye, dir).is_some_and(|at| at < distance));
+        let (distance, mount) = (eye.distance(pos.as_vec3() + 0.5), self.mount());
+        // They look at the ground past the head of what they ride.
+        let mut others = self.animals.all.iter().enumerate().filter(|&(i, a)| !a.is_dead() && Some(i) != mount);
+        let is_behind_animal = others.any(|(_, a)| a.hit(eye, dir).is_some_and(|at| at < distance));
         let is_behind_sled = self.sled_before(Some(target), distance).is_some();
         let is_behind_boat = self.boat_to_dig(Some(target), distance).is_some();
         (!is_behind_animal && !is_behind_sled && !is_behind_boat).then_some(pos)
@@ -1933,7 +1935,7 @@ mod tests {
         use Block::*;
         let stony = [PackedSnow, Campfire, Mill, Bellows, ClayStairs, StoneWall];
         let metal = [CopperRails, SteelRails, WaterWheel, Windmill, SmallEngine];
-        let others = [Item::Hatchet, Item::Spear, crate::LIT_TORCH, Item::Cart];
+        let mut others = [Item::Hatchet, Item::Spear, crate::LIT_TORCH, Item::Cart];
         for item in others.into_iter().chain(stony.into_iter().chain(metal).map(Item::Block)) {
             assert_eq!(item.fuel(), None, "{item:?}");
         }

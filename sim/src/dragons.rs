@@ -309,7 +309,7 @@ fn flat(v: Vec3) -> Vec3 {
 }
 
 impl Animal {
-    fn facing(&self) -> Vec3 {
+    pub(crate) fn facing(&self) -> Vec3 {
         Vec3::new(self.yaw.sin(), 0.0, -self.yaw.cos())
     }
 

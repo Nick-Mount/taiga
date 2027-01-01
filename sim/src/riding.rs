@@ -406,6 +406,17 @@ mod tests {
     }
 
     #[test]
+    fn who_rides_sees_the_ground_past_its_head() {
+        let mut sim = riding();
+        sim.tick(&Input::default());
+        let moose = &sim.animals.all[0];
+        let (eye, ground) = (sim.player.eye(1.0), moose.pos + moose.facing() * 5.0 + Vec3::NEG_Y * 0.5);
+        assert!(moose.hit(eye, (ground - eye).normalize()).is_some(), "its head is in between");
+        sim.player.look_at(ground);
+        assert!(sim.looked_at(9.0).is_some());
+    }
+
+    #[test]
     fn whoever_gets_off_is_beside_it() {
         let mut sim = riding();
         sim.tick(&Input::default());
