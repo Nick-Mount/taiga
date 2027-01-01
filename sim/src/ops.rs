@@ -207,7 +207,7 @@ impl Sim {
         }
         // Nothing happens to whoever still looks at the end of the winter.
         self.carry_on();
-        self.damage_player(Damage::Pure, f32::MAX, vitals::STRUCK_DOWN);
+        self.turn().damage_player(Damage::Pure, f32::MAX, vitals::STRUCK_DOWN);
     }
 }
 

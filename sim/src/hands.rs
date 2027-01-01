@@ -20,7 +20,7 @@ use crate::sound::Material;
 use crate::stats::{Stat, Stats};
 use crate::tame::AnimalClick;
 use crate::vitals::{MOST, Vitals};
-use crate::{Block, ChunkPos, EggOf, Input, OpenChest, Sim, Sound, Sown, TICK};
+use crate::{Block, ChunkPos, EggOf, Input, OpenChest, Setting, Sim, Sound, Sown, TICK, Turn};
 use glam::{IVec3, Vec3};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
@@ -485,7 +485,7 @@ impl Sim {
         let in_hand = in_hand.filter(|_| input.use_held && !input.dig);
         let Person { hands, inventory, player, vitals, stats, .. } = &mut *self.entities.me;
         if let Some(sound) = hands.eat(in_hand, inventory, &mut player.health, vitals, stats) {
-            self.make_noise(sound, self.entities.me.player.eye(1.0));
+            self.around.make_noise(sound, self.entities.me.player.eye(1.0));
         }
         let chewed = CHEW_FROM + CHEW_TIME * CHEWS;
         let raises = self.entities.me.hands.eating.is_some_and(|(_, time)| time < chewed);
@@ -803,7 +803,7 @@ impl Sim {
             return;
         }
         self.block_noise(Sound::PickUp, block, pos);
-        for (item, batch) in self.gather(pos, block) {
+        for (item, batch) in self.turn().gather(pos, block) {
             self.entities.me.inventory.add_food(item, batch);
         }
     }
@@ -850,7 +850,7 @@ impl Sim {
         let tool = self.entities.me.inventory.held().filter(|&held| time_with(dug, Some(held)).1 && wears_tools(dug));
         self.sound_broken(dug, pos);
         self.count_dug(dug, pos);
-        self.dig_out(pos);
+        self.turn().dig_out(pos);
         if let Some(tool) = tool {
             self.wear_tool(tool, 1);
         }
@@ -877,7 +877,9 @@ impl Sim {
             self.block_noise(Sound::Break, block, pos);
         }
     }
+}
 
+impl Turn<'_> {
     /// Take away what has to be dug first in a cell, and leave what it gives lying there: the block, or a layer of snow.
     pub(crate) fn dig_out(&mut self, pos: IVec3) {
         let buried = self.world.buried(pos);
@@ -968,7 +970,9 @@ impl Sim {
         }
         given
     }
+}
 
+impl Setting {
     /// The bottom of the grass or reeds that a cell has the top of, unless snow buried the grass.
     fn under_grass_top(&self, p: IVec3) -> Option<Block> {
         let bottom = self.world.at(p - IVec3::Y)?;
@@ -978,7 +982,9 @@ impl Sim {
         let is_grass = bottom.is_tall_grass() || bottom.snowy_grass().is_some();
         (is_grass && self.world.at(p)?.is_grass_top()).then_some(bottom)
     }
+}
 
+impl Sim {
     /// What the button does, if anything, when it's used on this target. `pressed` is whether it was only just pressed,
     /// rather than held. Only this decides it: `use_held` does it, and a client goes by it to place blocks ahead of the server.
     /// The first of these that there is comes first.
@@ -1130,7 +1136,7 @@ impl Sim {
             Click::FillPot => {
                 if self.entities.me.inventory.take(Item::Block(Block::Pot), 1) {
                     self.entities.me.inventory.add(Item::Block(Block::PotOfWater), 1);
-                    self.make_noise(Sound::Place(Material::Water), self.entities.me.player.eye(1.0));
+                    self.around.make_noise(Sound::Place(Material::Water), self.entities.me.player.eye(1.0));
                 }
             }
             Click::Pump(pos) => self.pump(pos),
@@ -1144,7 +1150,7 @@ impl Sim {
                 self.entities.me.hands.picking = true;
                 self.block_noise(Sound::Break, block, pos);
                 // Picked by hand, so that's where it goes.
-                for (item, batch) in self.gather(pos, block) {
+                for (item, batch) in self.turn().gather(pos, block) {
                     self.entities.me.inventory.add_food(item, batch);
                 }
             }
@@ -1208,7 +1214,7 @@ impl Sim {
             Click::TakeComb(pos, block) => {
                 // The hive stays.
                 if block.combs() > Some(0) {
-                    self.anger_bees(pos);
+                    self.turn().anger_bees(pos);
                 }
                 let combs = self.take_comb(pos);
                 if combs > 0 {
@@ -1262,7 +1268,7 @@ impl Sim {
                 self.entities.me.inventory.take(snow, 1);
             }
             self.entities.me.inventory.add(Item::Dough, 1);
-            self.make_noise(Sound::Place(Material::Water), self.entities.me.player.eye(1.0));
+            self.around.make_noise(Sound::Place(Material::Water), self.entities.me.player.eye(1.0));
         }
     }
 
@@ -1602,7 +1608,7 @@ impl Sim {
         cells.into_iter().flatten().any(|p| {
             let sled = self.entities.sleds.iter().any(|s| s.overlaps(p));
             let boat = self.entities.boats.iter().any(|b| b.overlaps(p));
-            self.someone_overlaps_under(p, top) || self.entities.animal_overlaps(p) || sled || boat
+            self.entities.me.someone_overlaps_under(p, top) || self.entities.animal_overlaps(p) || sled || boat
         })
     }
 
@@ -1637,7 +1643,7 @@ impl Sim {
             None if gives_way && self.carries_snow(pos - IVec3::Y) => Block::Snow1,
             None => return None,
         };
-        let in_the_way = self.someone_overlaps_under(pos, pos.y as f32 + block.standing_height());
+        let in_the_way = self.entities.me.someone_overlaps_under(pos, pos.y as f32 + block.standing_height());
         if !(0..HEIGHT).contains(&pos.y) || in_the_way || !self.entities.me.inventory.take(Item::Block(Block::Snow1), 1)
         {
             return None;
@@ -1723,7 +1729,7 @@ mod tests {
         sim.world.freeze(p, Block::Ice);
         assert_eq!(sim.look(9.0, false).map(|t| t.pos), Some(p));
         sim.world.pile(p, 3);
-        sim.gather(p, Block::Fence);
+        sim.turn().gather(p, Block::Fence);
         assert_eq!((sim.world.at(p), sim.world.snow_on(p)), (Some(Block::Ice), 3));
     }
 

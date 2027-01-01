@@ -146,6 +146,7 @@ pub mod torches;
 pub mod trains;
 pub mod trapdoors;
 mod trees;
+mod turn;
 pub mod turning;
 mod turns;
 mod twigs;
@@ -216,8 +217,9 @@ pub use taiga_chunks::{
 pub(crate) use taiga_chunks::{by_chunk, terrain, wire};
 
 // How everything that moves bumps into blocks.
+pub(crate) use taiga_entities::{Apart, body, falling};
 pub use taiga_entities::{Entity, is_entity};
-pub(crate) use taiga_entities::{body, falling};
+pub(crate) use turn::Turn;
 
 // What things are, with no world around them.
 #[cfg(debug_assertions)]
@@ -326,6 +328,8 @@ pub struct Setting {
     pub noises: Vec<Noise>,
     /// What made one in the tick before, after the animals had listened.
     late_noises: Vec<Noise>,
+    /// What animals did to others in their turns. No animal hears it: it's only added to `noises` after all turns.
+    fights: Vec<Noise>,
     /// How many of `noises` they've heard.
     heard: usize,
     /// How many of those can be public, for each player.
@@ -446,6 +450,7 @@ impl Sim {
             forced_weather: None,
             noises: Vec::new(),
             late_noises: Vec::new(),
+            fights: Vec::new(),
             heard: 0,
             most_public: MOST_PUBLIC,
             theirs: Vec::new(),
@@ -459,12 +464,16 @@ impl Sim {
         };
         Self { entities: Entities::only(me), around }
     }
+}
 
+impl Setting {
     /// The time of day, from 0 up to 24.
     pub fn hour(&self) -> f32 {
         climate::hour(self.time)
     }
+}
 
+impl Sim {
     /// Counted from the start of the world, from 1. To show it, see `climate::year_and_day`.
     pub fn day(&self) -> u32 {
         climate::day(self.time)
@@ -614,7 +623,7 @@ impl Sim {
         if wears && self.felt() < vitals::COMFORTABLE {
             let tore = self.entities.me.inventory.wear_clothes();
             if tore {
-                self.make_noise(Sound::Tear, self.entities.me.player.pos + glam::Vec3::Y);
+                self.around.make_noise(Sound::Tear, self.entities.me.player.pos + glam::Vec3::Y);
             }
         }
         if wears {
@@ -632,7 +641,7 @@ impl Sim {
             let warming = self.warming();
             let Person { player, vitals, .. } = &mut *self.entities.me;
             for (hurts, by) in vitals.tick(&mut player.health, warming, burning, smoke, smothered, exertion) {
-                self.damage_player(Damage::Pure, hurts, by);
+                self.turn().damage_player(Damage::Pure, hurts, by);
             }
         }
         self.entities.me.death = self.entities.me.player.is_dead().then_some(self.entities.me.hurt_by);
@@ -689,7 +698,9 @@ impl Sim {
     pub fn carry_on(&mut self) {
         self.entities.me.won = false;
     }
+}
 
+impl Setting {
     pub fn season(&self) -> Season {
         climate::season(self.time)
     }
@@ -697,7 +708,9 @@ impl Sim {
     pub fn weather(&self) -> Weather {
         self.world.weather_at(self.time).forced(self.forced_weather)
     }
+}
 
+impl Sim {
     /// How fast the player warms up, per second. Less than 0 is getting colder.
     pub fn warming(&self) -> f32 {
         let felt = self.felt();
@@ -760,11 +773,11 @@ impl Sim {
     fn land(&mut self) {
         let damage = vitals::fall_damage(self.entities.me.player.fell);
         if damage > 0.0 {
-            self.damage_player(Damage::Pure, damage, vitals::FELL);
+            self.turn().damage_player(Damage::Pure, damage, vitals::FELL);
         }
         let damage = vitals::crash_damage(self.entities.me.player.crashed);
         if damage > 0.0 {
-            self.damage_player(Damage::Physical, damage, vitals::CRASHED);
+            self.turn().damage_player(Damage::Physical, damage, vitals::CRASHED);
         }
     }
 
@@ -804,12 +817,16 @@ impl Sim {
         let fires = self.all_fires().map(Warm::from);
         players.chain(fires).chain(animals).chain(colds).filter(|w| w.heat != 0.0)
     }
+}
 
+impl Setting {
     /// How high the flames of a fire are, 0 to 1. Coals have none.
     pub fn flames(&self, fire: IVec3) -> f32 {
         self.fires.get(&fire).map_or(0.0, |fuel| (fuel / FADES).clamp(0.0, 1.0))
     }
+}
 
+impl Sim {
     /// Have the player be as well as anyone can be.
     pub fn heal(&mut self) {
         self.entities.me.vitals = Vitals::default();
