@@ -52,12 +52,14 @@ fn long(kind: Kind, flying: bool) -> Option<([f32; 2], f32, &'static [Out])> {
     })
 }
 
-/// What of how an animal is its boxes depend on, and can change from one tick to the next: which way it's turned, and whether
-/// it's asleep.
+/// What its boxes go by that can change from one tick to the next.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Pose {
     yaw: f32,
     asleep: bool,
+    flying: bool,
+    /// How far over its feet it's drawn.
+    over: f32,
 }
 
 impl Animal {
@@ -72,22 +74,18 @@ impl Animal {
         !self.is_on_trunk() && !tilts && !(self.kind == Kind::Owl && self.is_flying())
     }
 
-    pub(crate) fn pose(&self) -> Pose {
-        Pose { yaw: self.yaw, asleep: self.asleep }
-    }
-
-    /// How far over where it is it's drawn in this pose: those that are asleep lie on top of snow that they'd sink into,
-    /// but for a grouse that sleeps under it.
-    fn lies_over(&self, world: &World, pose: Pose) -> Vec3 {
-        let lies = pose.asleep && !self.is_on_trunk() && !self.is_flying() && !world.is_under_snow(self);
-        if lies { Vec3::Y * (world.on_snow(self.pos) - self.pos.y) } else { Vec3::ZERO }
+    pub(crate) fn pose(&self, world: &World) -> Pose {
+        let (asleep, flying) = (self.asleep, self.is_flying());
+        // Those that are asleep lie on top of snow that they'd sink into, but for a grouse that sleeps under it.
+        let on_snow = asleep && !self.is_on_trunk() && !flying && !world.is_under_snow(self);
+        let over = if on_snow { world.on_snow(self.pos) - self.pos.y } else { 0.0 };
+        Pose { yaw: self.yaw, asleep, flying, over }
     }
 
     /// All that can be hit of it in this pose.
-    fn hitboxes(&self, world: &World, Pose { yaw, asleep }: Pose) -> Vec<Hitbox> {
-        let over = self.lies_over(world, Pose { yaw, asleep });
-        let Some(([front, back], lies, out)) =
-            long(self.kind, self.is_flying()).filter(|_| self.is_level() && !self.is_chick())
+    fn hitboxes(&self, Pose { yaw, asleep, flying, over }: Pose) -> Vec<Hitbox> {
+        let over = Vec3::Y * over;
+        let Some(([front, back], lies, out)) = long(self.kind, flying).filter(|_| self.is_level() && !self.is_chick())
         else {
             return self.bodies().map(|body| Hitbox::of(body, over)).collect();
         };
@@ -107,22 +105,22 @@ impl Animal {
     }
 
     /// How far along a ray any of it is hit, if it is and is in this pose. The direction is 1 long.
-    pub(crate) fn hit_posed(&self, world: &World, from: Point, direction: Vec3, pose: Pose) -> Option<f32> {
+    pub(crate) fn hit_posed(&self, from: Point, direction: Vec3, pose: Pose) -> Option<f32> {
         let is_long = long(self.kind, false).is_some();
         // Most are nowhere near.
-        let to = self.pos + self.lies_over(world, pose) - from;
+        let to = self.pos + Vec3::Y * pose.over - from;
         if is_long && to.cross(direction).length() > FARTHEST {
             return None;
         }
-        // Who stands at its head may be inside of a box: it isn't in their way if they look away from it.
-        let is_ahead = direction.dot(self.middle() - from) > 0.0;
-        let hits = self.hitboxes(world, pose).into_iter().filter_map(|b| b.hit(from, direction));
+        // Who stands at its head may be inside of a box: it isn't in their way if they look away from it, or at their feet.
+        let is_ahead = direction.with_y(0.0).dot(self.middle() - from) > 0.0;
+        let hits = self.hitboxes(pose).into_iter().filter_map(|b| b.hit(from, direction));
         hits.filter(|far| *far > 0.0 || is_ahead || !is_long).min_by(f32::total_cmp)
     }
 
     /// The same, as it is now.
     pub(crate) fn hit(&self, world: &World, from: Point, direction: Vec3) -> Option<f32> {
-        self.hit_posed(world, from, direction, self.pose())
+        self.hit_posed(from, direction, self.pose(world))
     }
 }
 
@@ -132,7 +130,7 @@ impl Sim {
         let flying = self.animals.flocks.iter().flat_map(|flock| &flock.geese);
         let animals = self.entities.living().chain(flying).flat_map(|animal| {
             let moved = animal.drawn_at(t) - animal.pos;
-            animal.hitboxes(&self.world, animal.pose()).into_iter().map(move |b| Hitbox { at: b.at + moved, ..b })
+            animal.hitboxes(animal.pose(&self.world)).into_iter().map(move |b| Hitbox { at: b.at + moved, ..b })
         });
         let players = self.others().filter(|p| p.is_up).flat_map(|p| {
             let pos = p.body().pos;
@@ -227,7 +225,10 @@ mod tests {
         // It looks at them, along -z.
         let eye = moose.pos + Vec3::new(0.0, 1.62, -1.6);
         let is_hit = |way| moose.hit(&sim.world, eye, way).is_some();
-        assert!(is_hit(Vec3::Z) && !is_hit(Vec3::NEG_Z));
+        assert!(is_hit(Vec3::Z) && is_hit(Vec3::new(0.0, -0.8, 0.6)));
+        for away in [Vec3::NEG_Z, Vec3::new(0.0, -0.8, -0.6), Vec3::NEG_Y] {
+            assert!(!is_hit(away), "{away}");
+        }
     }
 
     #[test]
@@ -236,7 +237,7 @@ mod tests {
         let is_plain = |kind, airborne, leap| {
             let mut animal = Animal::at(kind, Vec3::Y * 100.0);
             (animal.life.age, animal.airborne, animal.leap) = (1000.0, airborne, leap);
-            let boxes = animal.hitboxes(&sim.world, animal.pose());
+            let boxes = animal.hitboxes(animal.pose(&sim.world));
             boxes.len() == 1 && boxes[0].turn == Quat::IDENTITY
         };
         assert!(is_plain(Kind::Owl, 1.0, None) && !is_plain(Kind::Goose, 1.0, None));
@@ -250,7 +251,7 @@ mod tests {
             let mut animal = Animal::at(kind, Vec3::Y * 100.0);
             animal.life.age = 1000.0;
             let far = |b: &Hitbox| b.min.abs().max(b.max.abs()).length();
-            assert!(animal.hitboxes(&sim.world, animal.pose()).iter().all(|b| far(b) < FARTHEST), "{kind:?}");
+            assert!(animal.hitboxes(animal.pose(&sim.world)).iter().all(|b| far(b) < FARTHEST), "{kind:?}");
         }
     }
 }

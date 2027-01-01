@@ -39,7 +39,7 @@ impl Sim {
         then.animals.clear();
         let crowd = self.entities.me.whereabouts();
         let near = self.entities.animals.iter().filter(|a| a.id != 0 && crowd.distance(a.pos.xz()) < NEAR);
-        then.animals.extend(near.map(|a| (a.id, (a.pos, a.pose()))));
+        then.animals.extend(near.map(|a| (a.id, (a.pos, a.pose(&self.world)))));
         // Not where the dead lie: they may start again elsewhere.
         then.players = self.those_up().map(|p| (p.id, p.body().pos)).collect();
         self.past.0.push_back(then);
@@ -62,7 +62,7 @@ impl Sim {
     /// How an animal stood or lay so many ticks ago, or does now if that isn't known.
     pub(crate) fn pose_then(&self, animal: &Animal, ago: u32) -> Pose {
         let then = self.past.ago(ago).filter(|_| ago > 0);
-        then.and_then(|then| then.animals.get(&animal.id)).map_or(animal.pose(), |was| was.1)
+        then.and_then(|then| then.animals.get(&animal.id)).map_or_else(|| animal.pose(&self.world), |was| was.1)
     }
 }
 
@@ -76,7 +76,8 @@ mod tests {
     use super::*;
     use crate::animals::Kind;
     use crate::senses::Who;
-    use crate::{Animal, made};
+    use crate::{Animal, Block, made};
+    use glam::IVec3;
 
     #[test]
     fn it_is_known_where_an_animal_was_but_not_from_too_long_ago() {
@@ -110,6 +111,24 @@ mod tests {
         sim.entities.animals[0].yaw = 0.0;
         sim.entities.animals[0].asleep = true;
         assert_eq!(hits(&sim, Vec3::new(-5.0, 1.0, 0.0), Vec3::X), [true, false]);
+    }
+
+    #[test]
+    fn an_animal_that_leapt_out_of_the_snow_it_slept_in_is_hit_as_it_was_seen() {
+        let mut sim = made::sim(1, 1);
+        let cell = sim.entities.me.player.pos.floor().as_ivec3() + IVec3::Y * 30;
+        sim.world.set(cell - IVec3::Y, Block::Planks);
+        sim.world.set(cell, Block::Snow6);
+        let slept = Point::from(cell.as_vec3() + Vec3::new(0.5, 0.0, 0.5));
+        let mut deer = Animal::at(Kind::Deer, slept);
+        (deer.id, deer.life.age, deer.asleep) = (7, 1000.0, true);
+        sim.entities.animals = vec![deer].into();
+        (0..20).for_each(|_| sim.remember());
+        sim.entities.animals[0].asleep = false;
+        sim.entities.animals[0].pos = slept + Vec3::Y * 3.0;
+        let from = slept + Vec3::new(-5.0, 1.1, 0.0);
+        let hit = |ago| sim.first_hit(from, Vec3::X, ago, |who| who.as_animal().is_none());
+        assert!(hit(10).is_some() && hit(0).is_none());
     }
 
     #[test]

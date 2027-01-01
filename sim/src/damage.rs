@@ -155,7 +155,7 @@ impl Sim {
         let animals = animals.map(|a| (Who::Animal(a.id), a));
         let animals = animals.filter_map(|(who, a)| {
             let from = from + self.moved_since(a, ago);
-            Some((who, a.hit_posed(&self.world, from, direction, self.pose_then(a, ago))?))
+            Some((who, a.hit_posed(from, direction, self.pose_then(a, ago))?))
         });
         let players = self.those_up().map(|p| (Who::Player(p.id), p));
         let players =
