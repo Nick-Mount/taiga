@@ -3,9 +3,9 @@
 
 use crate::animals::{Animal, DECIDES, Kind, RAIDS, SMELLS_FOOD, SWIMS};
 use crate::body::STEP;
+use crate::falling::height_for;
 use crate::heading;
 use crate::places::PlaceSet;
-use crate::player::GRAVITY;
 use crate::{Point, Sim, World};
 use glam::{IVec2, IVec3, Vec3};
 use serde::{Deserialize, Serialize};
@@ -157,7 +157,7 @@ impl Animal {
             fits_flaps: self.fits_flaps(),
             leaps: self.leaps(),
             leaps_out: self.leaps_out(),
-            leaps_from_shallows: (self.jump_speed() - SLOWED).powi(2) / (2.0 * GRAVITY),
+            leaps_from_shallows: height_for(self.jump_speed() - SLOWED),
             wet,
             stems,
             swims: self.kind.swims(),

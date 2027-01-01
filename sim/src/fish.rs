@@ -6,7 +6,6 @@ use crate::body::{cells_between, columns_between};
 use crate::heading::{self, ahead};
 use crate::noise::Random;
 use crate::paths::Aim;
-use crate::player::GRAVITY;
 use crate::players::PlayerId;
 use crate::senses::{Creature, Who};
 use crate::{Block, Flat, Land, Point, Sim, Sound, TICK, World, eases};
@@ -252,7 +251,7 @@ impl Animal {
             self.entity.velocity += (wanted - self.entity.velocity) * eases(12.0);
         } else {
             self.airborne += TICK;
-            self.velocity.y -= GRAVITY * TICK;
+            self.fall(TICK, 50.0);
         }
         let mut blocked = false;
         for axis in [1, 0, 2] {
