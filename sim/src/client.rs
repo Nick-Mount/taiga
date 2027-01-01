@@ -818,9 +818,11 @@ mod tests {
                         && seen.entities.me.hands.is_as_told(&sim.entities.me.hands)
                 );
                 assert!(seen.entities.me.inventory == sim.entities.me.inventory);
-                let rows = |sim: &Sim| sim.animals.all.iter().map(crate::Animal::row).collect::<Vec<_>>();
+                let rows = |sim: &Sim| sim.entities.animals.iter().map(crate::Animal::row).collect::<Vec<_>>();
                 assert_eq!(rows(seen), rows(sim));
-                assert!(seen.noises == sim.noises && seen.drops == sim.drops && seen.fires == sim.fires);
+                assert!(
+                    seen.noises == sim.noises && seen.entities.drops == sim.entities.drops && seen.fires == sim.fires
+                );
                 assert_eq!(
                     (seen.time, seen.entities.me.death, seen.entities.me.open_chest),
                     (sim.time, sim.entities.me.death, sim.entities.me.open_chest)
@@ -1082,14 +1084,14 @@ mod tests {
         let seat = boat.place(boat.room_at(1, 0)) + Vec3::Y * 0.3;
         sim.entities.me.player.pos = boat.place(Vec3::new(2.0, 0.0, 0.0));
         sim.entities.me.player.hold_still();
-        sim.boats.push(boat);
+        sim.entities.boats.push(boat);
         sim.entities.me.player.look_at(seat);
         let mut test = Test::new(sim);
         test.tick(Input::default());
         test.tick(Input { use_held: true, ..Input::default() });
         let check = |test: &Test, right: f32, up: f32| {
             for sim in [&test.server.sim, &test.seen.sim, &test.far.sim] {
-                let (player, yaw) = (&sim.entities.me.player, test.server.sim.boats[0].yaw + right);
+                let (player, yaw) = (&sim.entities.me.player, test.server.sim.entities.boats[0].yaw + right);
                 assert!(player.seated && (player.yaw - yaw).abs() < 1e-3 && (player.pitch - up).abs() < 1e-3);
             }
         };
@@ -1155,7 +1157,7 @@ mod tests {
         ] {
             sim.act(&action);
         }
-        assert!(sim.entities.me.inventory == before && sim.drops.is_empty());
+        assert!(sim.entities.me.inventory == before && sim.entities.drops.is_empty());
     }
 
     /// Frames at this rate, with news that comes this unevenly, in seconds. Returns how far each of them gets, in ticks,
@@ -1296,7 +1298,7 @@ mod tests {
         let mut known = NewsKnown::default();
         let mut roll = Roll::default();
         let mut tell = |sim: &Sim| {
-            roll.update(&sim.animals.all, sim.ticks);
+            roll.update(&sim.entities.animals, sim.ticks);
             teller.tell_with(sim, Vec::new(), usize::MAX, Some(&roll)).write(&mut known).len()
         };
         let first = tell(&sim);
@@ -1316,7 +1318,7 @@ mod tests {
         sim.world.set(fire, Block::of_fire(60.0));
         sim.fires.insert(fire, 40.0);
         sim.world.set(torch, Block::Torch);
-        sim.drops.push(crate::Drop::at(
+        sim.entities.drops.push(crate::Drop::at(
             Item::Stick,
             crate::food::Batch { rot: 0.0, count: 1 },
             sim.entities.me.player.pos + Vec3::Z * 3.0,
@@ -1326,11 +1328,14 @@ mod tests {
             party.play(1.0);
             let (real, seen) = (&party.server.sim, &party.all[1].client);
             assert!((real.flames(fire) - seen.flames(fire)).abs() < 0.02);
-            assert_eq!((real.torches.len(), real.drops.len()), (seen.torches.len(), seen.drops.len()));
+            assert_eq!(
+                (real.torches.len(), real.entities.drops.len()),
+                (seen.torches.len(), seen.entities.drops.len())
+            );
             let flame = |sim: &Sim| sim.torches.values().map(|t| t.flame()).sum::<f32>();
             assert!((flame(real) - flame(seen)).abs() < 0.02);
-            assert_eq!(real.drops[0].item, seen.drops[0].item);
-            assert!(real.drops[0].pos.distance(seen.drops[0].pos) < 0.1);
+            assert_eq!(real.entities.drops[0].item, seen.entities.drops[0].item);
+            assert!(real.entities.drops[0].pos.distance(seen.entities.drops[0].pos) < 0.1);
             let theirs = real.someone(PlayerId(1)).unwrap();
             assert_eq!(theirs.player.pos, seen.entities.me.player.pos);
         }
@@ -1847,13 +1852,13 @@ mod tests {
         let mut deer = crate::Animal::at(crate::animals::Kind::Deer, start);
         // It goes nowhere by itself.
         (deer.asleep, deer.life.tame) = (true, true);
-        party.server.sim.animals.all = vec![deer];
+        party.server.sim.entities.animals = vec![deer];
         party.server.sim.as_player(PlayerId(1), |sim| {
             sim.entities.me.inventory = Inventory::default();
             sim.entities.me.inventory.add(Item::Spear, 1);
         });
         let frame = |party: &mut Party, dig: bool| {
-            if let Some(deer) = party.server.sim.animals.all.first_mut().filter(|deer| !deer.is_dead()) {
+            if let Some(deer) = party.server.sim.entities.animals.first_mut().filter(|deer| !deer.is_dead()) {
                 deer.pos += Vec3::X * SPEED * TICK;
             }
             party.does(1, Input { dig, ..Input::default() }, 1.01 / 60.0);
@@ -1864,7 +1869,7 @@ mod tests {
         }
         (0..60).for_each(|i| frame(&mut party, i > 30));
         let client = &mut party.all[1].client;
-        let (eye, seen) = (client.entities.me.player.eye(1.0), client.animals.all[0].middle());
+        let (eye, seen) = (client.entities.me.player.eye(1.0), client.entities.animals[0].middle());
         let ahead = Vec3::X * SPEED * FAR / 28.0 + Vec3::Y * 0.2;
         let mut aimed = client.entities.me.player.clone();
         aimed.look_at(seen + ahead);
@@ -1879,10 +1884,10 @@ mod tests {
             frame(&mut party, false);
             let client = &party.all[1].client;
             assert!(
-                client.drops.len() <= 1 && client.entities.me.inventory.count(Item::Spear) == 0,
+                client.entities.drops.len() <= 1 && client.entities.me.inventory.count(Item::Spear) == 0,
                 "there's only one"
             );
-            if let Some(drop) = client.drops.iter().find(|drop| drop.flying) {
+            if let Some(drop) = client.entities.drops.iter().find(|drop| drop.flying) {
                 flew = flew.or(Some(party.now - from));
                 at.push(drop.drawn_at(client.between()));
             }
@@ -1895,7 +1900,7 @@ mod tests {
         (
             flew.unwrap_or(f64::INFINITY),
             farthest,
-            party.server.sim.animals.all.first().is_none_or(|deer| deer.health < whole),
+            party.server.sim.entities.animals.first().is_none_or(|deer| deer.health < whole),
         )
     }
 
@@ -1917,7 +1922,7 @@ mod tests {
             let mut deer = crate::Animal::at(crate::animals::Kind::Deer, party.pos(who) + Vec3::NEG_Z * 1.8);
             let (whole, at) = (deer.health, deer.pos);
             (deer.asleep, deer.life.tame) = (true, true);
-            party.server.sim.animals.all = vec![deer];
+            party.server.sim.entities.animals = vec![deer];
             party.play(0.5);
             // 30 ticks a second.
             party.takes = 1.0 / 30.0;
@@ -1932,7 +1937,7 @@ mod tests {
             let mut hits = 0;
             for i in 0..900 {
                 party.does(who as usize, Input { dig: i < 870, ..Input::default() }, 1.01 / 60.0);
-                let deer = &mut party.server.sim.animals.all[0];
+                let deer = &mut party.server.sim.entities.animals[0];
                 hits += usize::from(deer.health < whole);
                 // It gets well at once, and stays there.
                 (deer.health, deer.pos, deer.velocity, deer.asleep, deer.fear) = (whole, at, Vec3::ZERO, true, 0.0);
@@ -1972,16 +1977,16 @@ mod tests {
         let rails = |p: IVec3| if p.x == 2 && p.y == 0 { Block::Rails } else { on_dirt(p) };
         fill(&mut sim, middle, (-3, -2, -14), (3, 3, 6), rails);
         let start = middle.as_vec3() + Vec3::new(2.5, 0.1, 0.5);
-        sim.sleds.push(crate::Sled::cart_at(start, 0.0));
+        sim.entities.sleds.push(crate::Sled::cart_at(start, 0.0));
         let mut party = Party::of_two(sim, 0.05, 0.0);
         party.put(1, start + Vec3::Z * 1.5);
         party.play(1.0);
         party.does(1, WALK, 2.0);
         party.does(1, Input::default(), 10.0);
-        let at = party.server.sim.sleds[0].pos;
+        let at = party.server.sim.entities.sleds[0].pos;
         assert!((at - Point::from(start)).z < -4.0, "{start} to {at}");
         for friend in &party.all {
-            assert_eq!(friend.client.sleds[0], party.server.sim.sleds[0]);
+            assert_eq!(friend.client.entities.sleds[0], party.server.sim.entities.sleds[0]);
         }
     }
 
@@ -2006,7 +2011,7 @@ mod tests {
             boat.sections[s].room[0] = Some(Fitting::Seat);
         }
         boat.rowers = vec![(sim.entities.me.id, (2, 0)), (PlayerId(1), (1, 0))];
-        sim.boats.push(boat);
+        sim.entities.boats.push(boat);
         party.play(2.0);
         party.does(0, Input { walk: Vec2::X, ..Input::default() }, 3.0);
         for rate in [50.0, 60.0, 144.0] {
@@ -2018,7 +2023,7 @@ mod tests {
                 party.play(1.5 / rate);
                 for (friend, seen) in party.all.iter().zip(&mut seen) {
                     let (client, t) = (&friend.client, friend.client.between());
-                    let yaw = client.boats[0].drawn(t).1;
+                    let yaw = client.entities.boats[0].drawn(t).1;
                     let rowers = client.everyone().filter(|p| p.player.seated);
                     let mut beside: Vec<_> = rowers.map(|p| (p.id, angle(p.player.facing(t) - yaw))).collect();
                     beside.sort_by_key(|b| b.0);
@@ -2249,7 +2254,7 @@ mod tests {
     #[test]
     fn who_takes_a_sled_can_dig_on_once_they_let_go() {
         let (mut party, who, at) = digger(Some(0.4));
-        party.server.sim.sleds.push(crate::Sled::at(at.as_vec3() + Vec3::new(0.5, 1.0, 0.5), 0.0));
+        party.server.sim.entities.sleds.push(crate::Sled::at(at.as_vec3() + Vec3::new(0.5, 1.0, 0.5), 0.0));
         party.play(2.0);
         party.all[who].input = Input { dig: true, ..Input::default() };
         let from = party.now;
@@ -2257,7 +2262,7 @@ mod tests {
             assert!(party.now < from + 5.0, "it's never taken");
             party.play(1.0 / 60.0);
         }
-        assert!(party.server.sim.sleds.is_empty());
+        assert!(party.server.sim.entities.sleds.is_empty());
         party.play(0.5);
         assert!(
             party.all[who].client.entities.me.hands.digging().is_none(),
@@ -2464,7 +2469,7 @@ mod tests {
             let (mut party, who, at) = digger(Some(delay));
             fill(&mut party.server.sim, at, (0, -30, 0), (0, 0, 0), |_| Block::Dirt);
             let from = party.pos(party.all[who].id);
-            party.server.sim.animals.all = (0..300)
+            party.server.sim.entities.animals = (0..300)
                 .map(|i| Animal::at(Kind::Deer, from + Vec3::new((i % 20) as f32 + 9.0, 0.0, (i / 20) as f32)))
                 .collect();
             party.play(2.0);
@@ -2889,7 +2894,7 @@ mod tests {
         // Who's alone hears of their animals, too.
         let mut deer = Animal::at(Kind::Deer, party.server.sim.entities.me.player.pos);
         (deer.life.tame, deer.food, deer.health) = (true, 0.0, 0.0);
-        party.server.sim.animals.all.push(deer);
+        party.server.sim.entities.animals.push(deer);
         party.play(0.5);
         assert_eq!(party.all[0].client.said(), [event("A tame deer starved.")]);
     }

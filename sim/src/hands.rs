@@ -399,7 +399,7 @@ impl Sim {
         let target = self.look(reach, !in_water)?;
         let pos = target.pos;
         let distance = eye.distance(pos.as_vec3() + 0.5);
-        let is_behind_animal = self.animals.living().any(|a| a.hit(eye, dir).is_some_and(|at| at < distance));
+        let is_behind_animal = self.entities.living().any(|a| a.hit(eye, dir).is_some_and(|at| at < distance));
         let is_behind_sled = self.sled_before(Some(target), distance).is_some();
         let is_behind_boat = self.boat_to_dig(Some(target), distance).is_some();
         (!is_behind_animal && !is_behind_sled && !is_behind_boat).then_some(pos)
@@ -730,9 +730,9 @@ impl Sim {
     /// For a client: dig that out as the server is about to. What it drops comes with the news.
     pub(crate) fn dig_ahead(&mut self, pos: IVec3) {
         if self.is_dug_ahead(pos) {
-            let drops = self.drops.len();
+            let drops = self.entities.drops.len();
             self.finish_digging(pos);
-            self.drops.truncate(drops);
+            self.entities.drops.truncate(drops);
         }
     }
 
@@ -773,7 +773,8 @@ impl Sim {
                 .any(|slot| self.entities.me.inventory.slots()[slot].is_some_and(|(item, _)| burns(item)))
         };
         let engine = target.and_then(|t| self.engine_at(t.pos)).and_then(|(at, _)| self.engines.get(&at));
-        let motor = self.sled_in_reach().and_then(|(i, part)| self.sleds[i].motor.filter(|_| part == SledPart::Motor));
+        let motor =
+            self.sled_in_reach().and_then(|(i, part)| self.entities.sleds[i].motor.filter(|_| part == SledPart::Motor));
         let is_out = engine.is_some_and(|engine| !engine.burns()) || motor.is_some_and(|motor| !motor.burns());
         if is_out && !holds(|item| item.engine_fuel().is_some()) {
             return Some(Item::Coal);
@@ -863,7 +864,7 @@ impl Sim {
         }
         // Not if it was only snow on it.
         if self.world.buried(pos) == 0
-            && let Some(stored) = self.crates.get(&pos)
+            && let Some(stored) = self.around.crates.get(&pos)
         {
             self.entities.me.stats.add_of(Stat::Smelted, stored.item.name(), stored.smelted.into());
         }
@@ -1599,9 +1600,9 @@ impl Sim {
         let height = block.standing_height();
         let top = pos.y as f32 + if height > 0.0 { height } else { 1.0 };
         cells.into_iter().flatten().any(|p| {
-            let sled = self.sleds.iter().any(|s| s.overlaps(p));
-            let boat = self.boats.iter().any(|b| b.overlaps(p));
-            self.someone_overlaps_under(p, top) || self.animals.overlap(p) || sled || boat
+            let sled = self.entities.sleds.iter().any(|s| s.overlaps(p));
+            let boat = self.entities.boats.iter().any(|b| b.overlaps(p));
+            self.someone_overlaps_under(p, top) || self.entities.animal_overlaps(p) || sled || boat
         })
     }
 
@@ -1623,7 +1624,7 @@ impl Sim {
             if !self.entities.me.inventory.take(Item::Block(Block::Snow1), 1) {
                 return None;
             }
-            self.world.bury(p, self.world.buried(p) + 1);
+            self.around.world.bury(p, self.around.world.buried(p) + 1);
             self.world.log_change(p, false);
             return Some((p, Block::Snow1));
         }
@@ -2000,11 +2001,11 @@ mod tests {
                 sim.crates.insert(p, stored);
             }
             // It doesn't go on that.
-            sim.sleds.push(crate::Sled::at(p.as_vec3() + Vec3::new(2.0, 0.0, 0.5), 0.0));
+            sim.entities.sleds.push(crate::Sled::at(p.as_vec3() + Vec3::new(2.0, 0.0, 0.5), 0.0));
             sim.finish_digging(p);
-            let count = |item| sim.drops.iter().filter(|d| d.item == item).map(|d| d.batch.count).sum::<u32>();
+            let count = |item| sim.entities.drops.iter().filter(|d| d.item == item).map(|d| d.batch.count).sum::<u32>();
             assert_eq!((count(Item::Block(block)), count(Item::Rock)), (1, 3), "{block:?}");
-            assert_eq!((sim.world.at(p), sim.sleds[0].crates[0].is_none()), (Some(Block::Air), true));
+            assert_eq!((sim.world.at(p), sim.entities.sleds[0].crates[0].is_none()), (Some(Block::Air), true));
             assert!(sim.chests.is_empty() && sim.crates.is_empty());
         }
     }

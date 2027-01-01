@@ -157,7 +157,7 @@ fn is_under(sim: &Sim, animal: &Animal) -> bool {
 /// the eye.
 pub fn tags(sim: &Sim, screen: &Screen, t: f32) -> Vec<(Vec3, Tag)> {
     let mut tags = Vec::new();
-    for animal in sim.animals.all.iter().filter(|a| !is_under(sim, a)) {
+    for animal in sim.entities.animals.iter().filter(|a| !is_under(sim, a)) {
         let (name, has_bars) = (sim.name_of(animal), screen.has_bars(animal));
         if name.is_none() && !has_bars || !is_seen(sim, screen, animal, t) {
             continue;
@@ -172,7 +172,7 @@ pub fn tags(sim: &Sim, screen: &Screen, t: f32) -> Vec<(Vec3, Tag)> {
 /// They face the eye.
 pub fn paint(sim: &Sim, lights: &Lights, screen: &Screen, t: f32) -> Vec<Vertex> {
     let mut out = Vec::new();
-    for animal in &sim.animals.all {
+    for animal in &sim.entities.animals {
         let pos = animal.drawn_at(t);
         let (item, hearts) = (need(animal), hearts(animal));
         if item.is_none() && hearts.is_none() || pos.distance(screen.eye) >= SEEN || is_under(sim, animal) {
