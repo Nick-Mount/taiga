@@ -627,15 +627,19 @@ impl Teller {
 const SUMMARIES: usize = 4;
 /// How exact a client elsewhere knows how long flames last, a part of a second, and how the player is, of 100.
 const FLAME_STEPS: f32 = 8.0;
-const VITALS_STEPS: f32 = 32.0;
+pub(crate) const VITALS_STEPS: f32 = 32.0;
 /// The same for how much fuel is in an engine, in seconds.
 const ENGINE_STEP: f32 = 30.0;
+
+/// A number as exact as so many steps to one, and never less than it is: nobody who's alive has no health left.
+pub(crate) fn part(v: f32, steps: f32) -> f32 {
+    (v * steps).ceil() / steps
+}
 
 impl News {
     /// Leave out what isn't seen, for a client elsewhere, and what changes all the time though nobody sees it.
     pub(crate) fn thin(&mut self) {
         let same = &mut self.same;
-        let part = |v: f32, steps: f32| (v * steps).ceil() / steps;
         // Their flames no longer grow with this much left to burn.
         let burns = |left: f32, fades: f32| part(left.min(fades), FLAME_STEPS);
         for fuel in same.fires.iter_mut().flat_map(|fires| fires.0.values_mut()) {
@@ -654,8 +658,9 @@ impl News {
         }
         same.hands.iter_mut().for_each(|hands| hands.0.thin());
         same.drops.iter_mut().flat_map(|drops| &mut drops.0).for_each(|drop| drop.age = 0.0);
+        same.player.iter_mut().for_each(|player| player.0.thin());
         if let Some((vitals,)) = &mut same.vitals {
-            for v in [&mut vitals.health, &mut vitals.warmth, &mut vitals.food] {
+            for v in [&mut vitals.warmth, &mut vitals.food] {
                 *v = part(*v, VITALS_STEPS);
             }
         }

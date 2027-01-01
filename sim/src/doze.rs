@@ -33,7 +33,7 @@ impl Animals {
         for animal in &mut self.all {
             animal.dozes = animal.may_doze(sleepers.distance(animal.pos.xz()), time);
             if animal.dozes {
-                animal.previous_pos = animal.pos;
+                animal.hold_still();
             }
         }
         // The others stay in order.
@@ -134,7 +134,7 @@ mod tests {
         let mut dozed = Vec::new();
         for _ in 0..TICK_RATE as u32 {
             let before: Vec<_> = sim.animals.all.iter().filter(|a| a.dozes).map(|a| (a.tag, a.pos)).collect();
-            sim.vitals = Default::default();
+            sim.heal();
             sim.pass();
             assert!(sim.all_sleep() && sim.animals.all.len() == 2 && !sim.animals.are_aside());
             for (tag, pos) in &before {

@@ -19,8 +19,8 @@ use crate::shape::in_snow;
 use crate::sleds::Puller;
 use crate::stats::{Stats, Trek};
 use crate::{
-    Action, Character, ChunkPos, Flat, Hands, Inventory, Line, OpenChest, Player, Point, Sim, Sleep, TICK, Vitals,
-    Waypoint, vitals,
+    Action, Character, ChunkPos, Entity, Flat, Hands, Inventory, Line, OpenChest, Player, Point, Sim, Sleep, TICK,
+    Vitals, Waypoint, vitals,
 };
 use glam::{IVec2, IVec3, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -83,7 +83,8 @@ pub struct Motion {
 
 impl Motion {
     pub(crate) fn of(player: &Player) -> Self {
-        let Player { pos, velocity, on_ground, fell, crashed, rise, stood, came_down, crouched, hold, .. } = *player;
+        let Entity { pos, velocity, on_ground, .. } = player.entity;
+        let Player { fell, crashed, rise, stood, came_down, crouched, hold, .. } = *player;
         Self { pos, velocity, on_ground, fell, crashed, rise, stood, came_down, crouched, hold }
     }
 
@@ -337,6 +338,7 @@ impl Look {
 
     pub fn thin(&mut self) {
         self.hands.thin();
+        self.player.thin();
     }
 
     /// Someone of whom no more than this is known.
@@ -620,13 +622,13 @@ impl Sim {
         if self.walks() {
             self.get_unstuck();
         }
-        self.player.previous_pos = self.player.pos;
+        self.player.hold_still();
     }
 
     /// Something may have been built where they are since they left, or a tree stands at the start. They duck if that's
     /// enough, as they may have before, or else they're put on top.
     fn get_unstuck(&mut self) {
-        let is_stuck = |sim: &Self| !sim.player.body().touched(&sim.world).is_empty();
+        let is_stuck = |sim: &Self| !sim.player.body().touched(&sim.world.chunks).is_empty();
         if is_stuck(self) {
             self.player.crouched = 1.0;
         }
@@ -682,7 +684,7 @@ impl Sim {
         self.steps.clear();
         self.arriving = false;
         self.player.velocity = Vec3::new(0.0, self.player.velocity.y.min(0.0), 0.0);
-        self.player.previous_pos = self.player.pos;
+        self.player.hold_still();
     }
 
     /// Let go of what the player pulls.
@@ -950,7 +952,7 @@ mod tests {
     fn players_can_hit_shoot_and_kill_each_other() {
         let mut sim = two(2.0);
         sim.character.name = "Max".into();
-        let health = |sim: &mut Sim| friend(sim, |sim| sim.vitals.health);
+        let health = |sim: &mut Sim| friend(sim, |sim| sim.player.health);
         let at = friend(&mut sim, |sim| sim.player.pos) + Vec3::Y;
         sim.player.look_at(at);
         let dig = Input { dig: true, ..Input::default() };
@@ -970,8 +972,8 @@ mod tests {
             ticks(&mut sim, 30);
             assert!(health(&mut sim) < before - 10.0, "{item:?}");
         }
-        assert_eq!(sim.vitals.health, 100.0, "neither hit who let it go");
-        friend(&mut sim, |sim| sim.vitals.health = 1.0);
+        assert_eq!(sim.player.health, 100.0, "neither hit who let it go");
+        friend(&mut sim, |sim| sim.player.health = 1.0);
         let Some(who) = sim.victim_in_reach() else { panic!("they're still close") };
         sim.strike(who);
         ticks(&mut sim, 1);
@@ -1021,13 +1023,13 @@ mod tests {
             if beside != IVec3::ZERO {
                 sim.world.set(bed[half] + beside, Block::Air);
             }
-            let before = friend(&mut sim, |sim| sim.vitals.health);
+            let before = friend(&mut sim, |sim| sim.player.health);
             sim.drop_block(Block::Stone, over);
             let mut hits = 0;
             let mut last = before;
             for _ in 0..90 {
                 sim.tick_falling_blocks();
-                let health = friend(&mut sim, |sim| sim.vitals.health);
+                let health = friend(&mut sim, |sim| sim.player.health);
                 hits += u32::from(health < last);
                 last = health;
             }
@@ -1047,9 +1049,9 @@ mod tests {
         sim.player.pitch = std::f32::consts::FRAC_PI_2;
         sim.shoot(0.0, 0);
         ticks(&mut sim, 30);
-        assert_eq!(sim.vitals.health, 100.0);
+        assert_eq!(sim.player.health, 100.0);
         ticks(&mut sim, 60 * 8);
-        assert!(sim.vitals.health < 100.0);
+        assert!(sim.player.health < 100.0);
         assert_eq!(sim.hurt_by, crate::damage::KILLED_BY_OWN);
     }
 
@@ -1168,16 +1170,16 @@ mod tests {
         wolf.food = 0.2;
         sim.animals.all.push(wolf);
         let mut seconds = 0;
-        while friend(&mut sim, |sim| sim.vitals.health) > 99.0 {
+        while friend(&mut sim, |sim| sim.player.health) > 99.0 {
             ticks(&mut sim, 60);
             seconds += 1;
             assert!(seconds < 20, "it never bit them");
         }
-        assert!(sim.vitals.health > 99.0);
+        assert!(sim.player.health > 99.0);
         // Once they're dead, it's the other's turn.
         friend(&mut sim, |sim| sim.damage_player(Damage::Pure, 1000.0, vitals::FROZE));
         ticks(&mut sim, 1200);
-        assert!(sim.vitals.health < 99.0);
+        assert!(sim.player.health < 99.0);
     }
 
     #[test]

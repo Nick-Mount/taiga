@@ -108,10 +108,10 @@ fn read_some(from: &mut In) -> Option<Row> {
 type Undergoes = ([f32; 7], [bool; 6], Option<IVec3>, Option<Block>);
 
 fn undergoes(animal: &Animal) -> Undergoes {
-    let Animal { health, food, cut, asleep, hibernating, in_nest, eaten, home, carries, .. } = *animal;
+    let Animal { food, cut, asleep, hibernating, in_nest, eaten, home, carries, .. } = *animal;
     let life = &animal.life;
     (
-        [health, food, cut, life.age, life.milk, life.shorn, life.hearts],
+        [animal.health, food, cut, life.age, life.milk, life.shorn, life.hearts],
         [life.tame, life.saddled, asleep, hibernating, in_nest, eaten],
         home,
         carries,
@@ -511,14 +511,14 @@ mod tests {
     }
 
     fn walk(animal: &mut Animal, by: f32) {
-        animal.previous_pos = animal.pos;
+        animal.hold_still();
         animal.pos += Vec3::X * by;
         animal.walked += by.abs();
         animal.skipped = 0;
     }
 
     fn idle(animal: &mut Animal) {
-        animal.previous_pos = animal.pos;
+        animal.hold_still();
         animal.skipped += 1;
     }
 

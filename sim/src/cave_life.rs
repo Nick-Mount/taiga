@@ -66,7 +66,7 @@ impl Animal {
     pub fn hang_up(&mut self, world: &World) {
         if let Some(cell) = world.ceiling(self.middle().floor().as_ivec3()) {
             self.pos = self.hung_in(cell);
-            self.previous_pos = self.pos;
+            self.hold_still();
         }
     }
 
@@ -266,7 +266,7 @@ impl Sim {
         if !hangs {
             return bat.step(&self.world, Vec3::ZERO, false);
         }
-        bat.previous_pos = bat.pos;
+        bat.hold_still();
         bat.since_hit += TICK;
         (bat.velocity, bat.airborne) = (Vec3::ZERO, 0.0);
     }
@@ -341,9 +341,9 @@ impl Sim {
         (new.life, new.yaw, new.heading) = (like.life, yaw, yaw);
         if like.kind == Kind::Bat {
             new.pos = new.hung_in(cell) + Vec3::Y * GAP;
-            new.previous_pos = new.pos;
+            new.hold_still();
         }
-        let fits = is_open && new.body().touched(&self.world).is_empty();
+        let fits = is_open && new.body().touched(&self.world.chunks).is_empty();
         (fits && !self.would_see(new.middle())).then_some(new)
     }
 }
@@ -522,9 +522,9 @@ mod tests {
         let (mut sim, middle) = hall(4);
         sim.player.pos = center(middle - IVec3::X);
         sim.animals.all.push(Animal::at(Kind::Beetle, center(middle + IVec3::X)));
-        assert!(!until(&mut sim, 5.0, |sim| sim.vitals.health < 100.0 || sim.animals.all[0].foe.is_some()));
+        assert!(!until(&mut sim, 5.0, |sim| sim.player.health < 100.0 || sim.animals.all[0].foe.is_some()));
         sim.harm(Victim::Animal(0), Harm::weapon(5.0, sim.id, sim.player.pos, Vec3::X));
-        assert!(until(&mut sim, 10.0, |sim| sim.vitals.health < 100.0));
+        assert!(until(&mut sim, 10.0, |sim| sim.player.health < 100.0));
     }
 
     #[test]

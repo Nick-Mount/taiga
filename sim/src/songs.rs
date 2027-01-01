@@ -263,9 +263,9 @@ impl Sim {
     }
 
     fn next_song(&mut self, bird: &mut Animal) -> Song {
-        let (kind, seed, singer) = (bird.kind, self.world.seed(), &mut bird.singer);
-        singer.pick_tune(kind, seed, bird.pos, &mut self.animals.voices);
-        let way = way(seed, kind, singer.tune, bird.pos, self.time);
+        let (kind, at, seed, singer) = (bird.kind, bird.pos, self.world.seed(), &mut bird.singer);
+        singer.pick_tune(kind, seed, at, &mut self.animals.voices);
+        let way = way(seed, kind, singer.tune, at, self.time);
         Song { kind, who: singer.who, tune: singer.tune, way, heat: (singer.heat * 100.0) as u8 }
     }
 
@@ -470,7 +470,7 @@ mod tests {
             for bird in &mut sim.animals.all {
                 (bird.until_flight, bird.until_nest) = (100.0, 100.0);
             }
-            sim.vitals = Default::default();
+            sim.heal();
             sim.tick(&crate::Input::default());
             let heat = |s: Sound| if let Sound::Song(song) = s { song.heat } else { 0 };
             hottest = sim.noises.iter().map(|n| heat(n.sound)).fold(hottest, u8::max);
