@@ -150,14 +150,14 @@ fn unhidden(sim: &Sim, eye: Point, at: Point, side: Vec3) -> f32 {
 
 /// Whether the player rides it: then all that's over it would be in their face.
 fn is_under(sim: &Sim, animal: &Animal) -> bool {
-    sim.player.rides == Some(animal.life.id)
+    sim.entities.me.player.rides == Some(animal.life.id)
 }
 
 /// What tame animals that the eye can see are called, and how the one that's looked at is doing, and where that goes, from
 /// the eye.
 pub fn tags(sim: &Sim, screen: &Screen, t: f32) -> Vec<(Vec3, Tag)> {
     let mut tags = Vec::new();
-    for animal in sim.animals.all.iter().filter(|a| !is_under(sim, a)) {
+    for animal in sim.entities.animals.iter().filter(|a| !is_under(sim, a)) {
         let (name, has_bars) = (sim.name_of(animal), screen.has_bars(animal));
         if name.is_none() && !has_bars || !is_seen(sim, screen, animal, t) {
             continue;
@@ -172,7 +172,7 @@ pub fn tags(sim: &Sim, screen: &Screen, t: f32) -> Vec<(Vec3, Tag)> {
 /// They face the eye.
 pub fn paint(sim: &Sim, lights: &Lights, screen: &Screen, t: f32) -> Vec<Vertex> {
     let mut out = Vec::new();
-    for animal in &sim.animals.all {
+    for animal in &sim.entities.animals {
         let pos = animal.drawn_at(t);
         let (item, hearts) = (need(animal), hearts(animal));
         if item.is_none() && hearts.is_none() || pos.distance(screen.eye) >= SEEN || is_under(sim, animal) {
@@ -304,7 +304,7 @@ mod tests {
     #[test]
     fn a_sign_in_a_ceiling_is_drawn_in_front_of_it() {
         let mut sim = taiga_sim::made::sim(1, 1);
-        let floor = sim.player.pos.raw().floor();
+        let floor = sim.entities.me.player.pos.raw().floor();
         let eye = Point::from(floor + Vec3::new(0.5, 1.6, 0.5));
         let at = eye + Vec3::new(0.0, 1.5, -8.0);
         assert_eq!(unhidden(&sim, eye, at, Vec3::X * SIGN.x), 1.0, "it's in the open");
@@ -338,7 +338,7 @@ mod tests {
     #[test]
     fn the_snow_that_one_is_in_is_no_ceiling() {
         let mut sim = taiga_sim::made::sim(1, 1);
-        let floor = sim.player.pos.raw().floor();
+        let floor = sim.entities.me.player.pos.raw().floor();
         for layers in [4, 6, 8] {
             sim.world.set(floor.as_ivec3(), Block::of_snow(layers));
             let surface = floor.y + f32::from(layers) / 8.0;

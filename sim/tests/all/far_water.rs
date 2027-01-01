@@ -32,14 +32,14 @@ fn start(x: i32, z: i32) -> Sim {
     let mut sim = common::new(4);
     sim.time = 1.4 * DAY;
     sim.animals.spawning = false;
-    sim.animals.all.clear();
-    sim.player.pos = sim.world.prepare(x, z);
+    sim.entities.animals.clear();
+    sim.entities.me.player.pos = sim.world.prepare(x, z);
     settle(&mut sim);
     sim
 }
 
 fn go(sim: &mut Sim, x: i32, z: i32) {
-    sim.player.pos = sim.world.prepare(x, z);
+    sim.entities.me.player.pos = sim.world.prepare(x, z);
     settle(sim);
 }
 

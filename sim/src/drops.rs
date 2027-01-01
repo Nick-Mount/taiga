@@ -4,10 +4,10 @@ use crate::body::GAP;
 use crate::food::Batch;
 use crate::item::Item;
 use crate::noise::hash01;
-use crate::player::{GRAVITY, HEIGHT};
-use crate::players::PlayerId;
+use crate::player::HEIGHT;
+use crate::players::{Person, PlayerId};
 use crate::water::FULL;
-use crate::{Block, Entity, ON_CURSOR, Player, Point, Sim, TICK, World, is_entity};
+use crate::{Block, Entity, ON_CURSOR, Player, Point, Sim, TICK, Turn, World, is_entity};
 use glam::{IVec3, Vec3};
 use serde::{Deserialize, Serialize};
 
@@ -122,7 +122,7 @@ impl Drop {
             self.entity.velocity += (world.current(self.entity.pos) - self.entity.velocity) * 0.1;
             self.velocity = self.velocity.with_y(up.clamp(-RISES, RISES));
         } else {
-            self.velocity.y = (self.velocity.y - GRAVITY * TICK).max(-MAX_SPEED);
+            self.fall(TICK, MAX_SPEED);
         }
         for axis in [1, 0, 2] {
             let mut to = self.pos;
@@ -197,12 +197,12 @@ impl Drop {
     }
 }
 
-impl Sim {
+impl Turn<'_> {
     /// One of what's lying there is gone.
     pub(crate) fn lose_drop(&mut self, i: usize) {
-        self.drops[i].batch.count -= 1;
-        if self.drops[i].batch.count == 0 {
-            self.drops.remove(i);
+        self.entities.drops[i].batch.count -= 1;
+        if self.entities.drops[i].batch.count == 0 {
+            self.entities.drops.remove(i);
         }
     }
 
@@ -211,44 +211,46 @@ impl Sim {
         let from = from.into();
         self.drop_worn(item, batch, 0, from);
     }
+}
 
+impl Sim {
     /// Drop all that the player carries where they are.
     pub(crate) fn drop_inventory(&mut self) {
-        let mut carried = std::mem::take(&mut self.inventory);
+        let mut carried = std::mem::take(&mut self.entities.me.inventory);
         carried.douse_torches();
-        let from = self.player.pos + Vec3::Y * 0.5;
+        let from = self.entities.me.player.pos + Vec3::Y * 0.5;
         for (item, batch) in carried.take_spilled() {
-            self.drop_item(item, batch, from);
+            self.turn().drop_item(item, batch, from);
         }
         for (item, batch) in carried.take_all_bait() {
-            self.drop_item(item, batch, from);
+            self.turn().drop_item(item, batch, from);
         }
         let slots = carried.slots().iter().copied().zip(*carried.worn()).collect::<Vec<_>>();
         for (item, count, worn) in slots.into_iter().filter_map(|(slot, worn)| slot.map(|s| (s.0, s.1, worn))) {
             if item.is_food() {
                 for batch in carried.take_food(item, count) {
-                    self.drop_item(item, batch, from);
+                    self.turn().drop_item(item, batch, from);
                 }
             } else {
-                self.drop_worn(item, Batch { rot: 0.0, count }, worn, from);
+                self.turn().drop_worn(item, Batch { rot: 0.0, count }, worn, from);
             }
         }
     }
 
     /// Throw one of what's in hand, or all that's in that slot, to where it isn't picked up again right away.
     pub fn throw(&mut self, all: bool) {
-        self.throw_from(self.inventory.selected(), all);
+        self.throw_from(self.entities.me.inventory.selected(), all);
     }
 
     /// The same, from any slot.
     pub fn throw_from(&mut self, slot: usize, all: bool) {
-        if !self.is_up() || self.sleep.is_some() {
+        if !self.is_up() || self.entities.me.sleep.is_some() {
             return;
         }
-        let first = self.drops.len();
-        self.drop_slot(slot, if all { u32::MAX } else { 1 }, self.player.eye(1.0) + Vec3::NEG_Y * 0.3);
-        let velocity = self.player.look_direction() * THROWN + Vec3::Y * 2.0;
-        for drop in &mut self.drops[first..] {
+        let first = self.entities.drops.len();
+        self.drop_slot(slot, if all { u32::MAX } else { 1 }, self.entities.me.player.eye(1.0) + Vec3::NEG_Y * 0.3);
+        let velocity = self.entities.me.player.look_direction() * THROWN + Vec3::Y * 2.0;
+        for drop in &mut self.entities.drops[first..] {
             drop.velocity += velocity;
             drop.age = -STAYS;
         }
@@ -257,20 +259,22 @@ impl Sim {
     /// Have as much as that of what's in a slot come out of a point in the world.
     fn drop_slot(&mut self, slot: usize, most: u32, from: impl Into<Point>) {
         let from = from.into();
-        let Some((item, batches, worn)) = self.inventory.take_from(slot, most) else { return };
+        let Some((item, batches, worn)) = self.entities.me.inventory.take_from(slot, most) else { return };
         // It goes out.
         let item = item.put_out();
         for batch in batches {
-            self.drop_worn(item, batch, worn, from);
+            self.turn().drop_worn(item, batch, worn, from);
         }
     }
 
     /// Put what the cursor holds back in the inventory, as it's closed. If there's no room, it's dropped.
     pub fn clear_cursor(&mut self) {
-        self.inventory.clear_cursor();
-        self.drop_slot(ON_CURSOR, u32::MAX, self.player.pos + Vec3::Y * 0.5);
+        self.entities.me.inventory.clear_cursor();
+        self.drop_slot(ON_CURSOR, u32::MAX, self.entities.me.player.pos + Vec3::Y * 0.5);
     }
+}
 
+impl Turn<'_> {
     /// Have items come out of a point in the world, of tools and torches that may have been used. Of several, one has.
     pub(crate) fn drop_worn(&mut self, item: Item, batch: Batch, worn: u32, from: impl Into<Point>) {
         let from = from.into();
@@ -284,47 +288,54 @@ impl Sim {
         if batch.count == 0 {
             return;
         }
-        let n = self.drops.len() as i32;
+        let n = self.entities.drops.len() as i32;
         let random = |salt: u32| hash01(0xD0 + salt, self.ticks as i32, n) * 2.0 - 1.0;
         let aside = Vec3::new(random(0), 0.0, random(1));
         let mut drop = Drop::at(item, batch, from + aside * 0.2);
         drop.worn = worn;
         drop.velocity = aside * 0.8 + Vec3::Y * 2.0;
-        self.drops.push(drop);
+        self.entities.drops.push(drop);
     }
+}
 
+impl Sim {
     pub(crate) fn tick_drops(&mut self) {
         self.each(|sim| {
-            for (item, batch) in sim.inventory.take_spilled() {
-                sim.drop_item(item, batch, sim.player.pos + Vec3::Y * 0.5);
+            for (item, batch) in sim.entities.me.inventory.take_spilled() {
+                let at = sim.entities.me.player.pos + Vec3::Y * 0.5;
+                sim.turn().drop_item(item, batch, at);
             }
         });
         self.tick_flying();
-        for drop in self.drops.iter_mut().filter(|d| !d.flying) {
+        for drop in self.entities.drops.iter_mut().filter(|d| !d.flying) {
             let was_at_rest = drop.is_at_rest();
-            drop.step(&self.world);
+            drop.step(&self.around.world);
             // Only what just landed can be new to a heap.
             drop.landed = drop.is_at_rest() && !was_at_rest;
         }
         self.heap_up();
-        self.drops.retain(|drop| drop.age < LASTS);
+        self.entities.drops.retain(|drop| drop.age < LASTS);
         self.each_up(|sim| {
-            let (player, inventory) = (&sim.player, &mut sim.inventory);
-            sim.drops.retain(|drop| !(drop.is_in_reach(player) && inventory.pick_up(drop.item, drop.batch, drop.worn)));
+            let Person { player, inventory, .. } = &mut *sim.entities.me;
+            sim.entities
+                .drops
+                .retain(|drop| !(drop.is_in_reach(player) && inventory.pick_up(drop.item, drop.batch, drop.worn)));
         });
     }
 
     fn heap_up(&mut self) {
         let mut i = 0;
-        while i < self.drops.len() {
-            let new = &self.drops[i];
-            let heap = new.landed.then(|| (0..self.drops.len()).find(|&j| j != i && self.drops[j].goes_with(new)));
+        while i < self.entities.drops.len() {
+            let new = &self.entities.drops[i];
+            let heap = new
+                .landed
+                .then(|| (0..self.entities.drops.len()).find(|&j| j != i && self.entities.drops[j].goes_with(new)));
             if let Some(heap) = heap.flatten() {
-                let (batch, age) = (self.drops[i].batch, self.drops[i].age);
-                self.drops[heap].batch.merge(batch);
+                let (batch, age) = (self.entities.drops[i].batch, self.entities.drops[i].age);
+                self.entities.drops[heap].batch.merge(batch);
                 // It lasts as long as the newest of it.
-                self.drops[heap].age = self.drops[heap].age.min(age);
-                self.drops.remove(i);
+                self.entities.drops[heap].age = self.entities.drops[heap].age.min(age);
+                self.entities.drops.remove(i);
             } else {
                 i += 1;
             }

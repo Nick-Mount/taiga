@@ -2,8 +2,8 @@
 //! block that they come down makes them faster, and each that they get up slower. How they're drawn, and what they see, goes
 //! along a plane through the steps around them.
 
+use crate::falling::GRAVITY;
 use crate::load::CARRIES;
-use crate::player::GRAVITY;
 use crate::sound::Sound;
 use crate::{Block, Player, Point, Sim, TICK, World};
 use glam::{IVec3, Vec2, Vec3};
@@ -256,12 +256,15 @@ impl Player {
 impl Sim {
     /// Wear the skis that the player moves on, for a second.
     pub(crate) fn wear_skis(&mut self) {
-        if !self.walks() || !self.player.on_ground || self.player.velocity.with_y(0.0).length() < 1.0 {
+        if !self.walks()
+            || !self.entities.me.player.on_ground
+            || self.entities.me.player.velocity.with_y(0.0).length() < 1.0
+        {
             return;
         }
-        let by = if self.world.is_skied(self.player.pos) { 1 } else { DRY_WEARS };
-        if self.inventory.wear_skis(by) {
-            self.make_noise(Sound::Snap, self.player.pos);
+        let by = if self.world.is_skied(self.entities.me.player.pos) { 1 } else { DRY_WEARS };
+        if self.entities.me.inventory.wear_skis(by) {
+            self.around.make_noise(Sound::Snap, self.entities.me.player.pos);
         }
     }
 }
