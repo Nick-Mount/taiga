@@ -76,9 +76,10 @@ impl Animal {
         Pose { yaw: self.yaw, asleep: self.asleep }
     }
 
-    /// How far over where it is it's drawn in this pose: those that are asleep lie on top of snow that they'd sink into.
+    /// How far over where it is it's drawn in this pose: those that are asleep lie on top of snow that they'd sink into,
+    /// but for a grouse that sleeps under it.
     fn lies_over(&self, world: &World, pose: Pose) -> Vec3 {
-        let lies = pose.asleep && !self.is_on_trunk() && !self.is_flying();
+        let lies = pose.asleep && !self.is_on_trunk() && !self.is_flying() && !world.is_under_snow(self);
         if lies { Vec3::Y * (world.on_snow(self.pos) - self.pos.y) } else { Vec3::ZERO }
     }
 
@@ -209,6 +210,13 @@ mod tests {
         (deer.life.age, deer.asleep) = (1000.0, true);
         let is_hit = |up| deer.hit(&sim.world, deer.pos + Vec3::new(-5.0, up, 0.0), Vec3::X).is_some();
         assert!(!is_hit(0.5) && is_hit(0.85) && is_hit(1.2) && !is_hit(1.4));
+        // A grouse is out of sight in there.
+        sim.world.set(cell, Block::Snow);
+        let top = deer.pos + Vec3::Y;
+        let mut grouse = Animal::at(Kind::Grouse, top);
+        grouse.life.age = 1000.0;
+        grouse.dive(top);
+        assert!(grouse.hit(&sim.world, top + Vec3::new(-5.0, 0.2, 0.0), Vec3::X).is_none());
     }
 
     #[test]
